@@ -4,7 +4,7 @@
 #
 #   pwsh scripts/start-run.ps1                    start the run in Claude Code (the latest Opus)
 #   pwsh scripts/start-run.ps1 -Runner agy        start it in Antigravity on Gemini 4 Neon (medium effort)
-#   pwsh scripts/start-run.ps1 -InstallShortcut   write "<Name> Claude campaign" and "<Name> Carbon campaign" shortcuts,
+#   pwsh scripts/start-run.ps1 -InstallShortcut   write "<Name> Claude campaign" and "<Name> Gemini campaign" shortcuts,
 #                                                 each running the line above for its runner
 #   pwsh scripts/start-run.ps1 -DryRun            print what would run or be written, and change nothing
 #   pwsh scripts/start-run.ps1 -Model sonnet      start on another model
@@ -80,7 +80,7 @@ if (-not $ShortcutDir) {
 $shortcuts = @(
   @{ Runner = 'claude'; Name = "$name Claude campaign"; Icon = "$slug-campaign-claude.ico"
      Description = "Start the $name campaign in Claude Code (the latest Opus)" },
-  @{ Runner = 'agy'; Name = "$name Carbon campaign"; Icon = "$slug-campaign-carbon.ico"
+  @{ Runner = 'agy'; Name = "$name Gemini campaign"; Icon = "$slug-campaign-carbon.ico"
      Description = "Start the $name campaign in Google Antigravity on Gemini 4 Neon (medium effort)" }
 )
 $title = ($shortcuts | Where-Object { $_.Runner -eq $Runner }).Name
