@@ -3,12 +3,12 @@
 # closes, it crashes or the machine restarts: nothing here starts or resumes it on its own.
 #
 #   pwsh scripts/start-run.ps1                    start the run in Claude Code (the latest Opus)
-#   pwsh scripts/start-run.ps1 -Runner agy        start it in Antigravity on Orchestrator (Carbon)
+#   pwsh scripts/start-run.ps1 -Runner agy        start it in Antigravity on Gemini 4 Neon (medium effort)
 #   pwsh scripts/start-run.ps1 -InstallShortcut   write "<Name> Claude campaign" and "<Name> Carbon campaign" shortcuts,
 #                                                 each running the line above for its runner
 #   pwsh scripts/start-run.ps1 -DryRun            print what would run or be written, and change nothing
 #   pwsh scripts/start-run.ps1 -Model sonnet      start on another model
-#   pwsh scripts/start-run.ps1 -Effort high       start the Claude runner at another effort (default medium)
+#   pwsh scripts/start-run.ps1 -Effort high       start the runner at another effort (default medium)
 #   pwsh scripts/start-run.ps1 -TakeOver          take over a held run guard without being asked
 #
 # What differs between repositories is in .conclave/campaign.json, never in this file: the project's name, its icon
@@ -69,7 +69,7 @@ $name = if ($project) { [string]$project.name } else { '' }
 if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,48}$') { '.conclave/campaign.json has no usable "name" (letters, digits, spaces, dots, hyphens and underscores)'; exit 1 }
 $slug = ($name.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
 
-if (-not $Model) { $Model = if ($Runner -eq 'agy') { 'gemini-pro-orchestrator' } else { 'opus' } }
+if (-not $Model) { $Model = if ($Runner -eq 'agy') { 'gemini-4-neon-medium' } else { 'opus' } }
 if (-not $GuardFile) { $GuardFile = Join-Path $repo 'build\claude-campaign-guard.json' }
 if (-not $IconDir) { $IconDir = Join-Path $env:LOCALAPPDATA $name }
 if (-not $ShortcutDir) {
@@ -81,7 +81,7 @@ $shortcuts = @(
   @{ Runner = 'claude'; Name = "$name Claude campaign"; Icon = "$slug-campaign-claude.ico"
      Description = "Start the $name campaign in Claude Code (the latest Opus)" },
   @{ Runner = 'agy'; Name = "$name Carbon campaign"; Icon = "$slug-campaign-carbon.ico"
-     Description = "Start the $name campaign in Google Antigravity on Orchestrator (Carbon)" }
+     Description = "Start the $name campaign in Google Antigravity on Gemini 4 Neon (medium effort)" }
 )
 $title = ($shortcuts | Where-Object { $_.Runner -eq $Runner }).Name
 
@@ -150,7 +150,8 @@ if ($Goal.Length -gt 4000) { "the goal is $($Goal.Length) characters; Claude Cod
 if ($Runner -eq 'agy') {
   # Antigravity takes its flags as --name=value; --prompt-interactive runs the goal and keeps the session open.
   $agent = 'agy'
-  $arguments = @("--model=$Model", '--dangerously-skip-permissions', "--prompt-interactive=$Goal")
+  $agyEffort = if ($Model -match '^(gemini-pro-orchestrator|Orchestrator\b)') { @() } else { @("--effort=$Effort") }
+  $arguments = @("--model=$Model") + $agyEffort + @('--dangerously-skip-permissions', "--prompt-interactive=$Goal")
 } else {
   $agent = 'claude'
   $session = [guid]::NewGuid().ToString()
