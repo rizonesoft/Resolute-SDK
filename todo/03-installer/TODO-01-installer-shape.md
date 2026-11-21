@@ -326,11 +326,11 @@ The operator decided on 2026-11-18: feeds and setup downloads are served from a 
 1. Vendor the v1 feed schema and the public key, and publish from `package.ps1`. Done when: a fixture build validates its feed against the vendored schema and calls the publisher in dry-run.
 
 - [ ] Copy `schema/feed-v1.schema.json` and `keys/feed-ed25519.pub` from the Updates repository into `installer/feed/`, recording their source commit in `installer/feed/SOURCE`. Done when: both files and the commit are present. Cheaper substitute: a second hand-written schema in the SDK that drifts.
-- [ ] Set `feedUrl` in `installer.json` to `https://updates.rizonesoft.com/v1/<product>/<channel>/feed.json`, with `<channel>` filled at run time. Done when: `scripts/installer_config.py` refuses any other host.
+- [ ] Set `links.updatesFeed` in each program's `product.json` (D04 T01 §9) to `https://updates.rizonesoft.com/v1/<product>/<channel>/feed.json`, with `<channel>` filled at run time. Done when: `scripts/product_config.py check` refuses any other host.
 - [ ] Add `-Publish` and `-Channel stable|beta` to `scripts/package.ps1`, calling the Updates repository's `scripts/publish.py` after a successful build. Done when: `-Publish -WhatIf` prints the upload it would make.
 - [ ] Commit: `installer: the Updates feed contract and publish step`
 
-**Test checkpoint:** `python -m unittest scripts.tests.test_package` passes with a case validating a written feed against `installer/feed/feed-v1.schema.json`, and fails when `feedUrl` names another host.
+**Test checkpoint:** `python -m unittest scripts.tests.test_package` passes with a case validating a written feed against `installer/feed/feed-v1.schema.json`, and fails when `links.updatesFeed` names another host.
 
 ## 14. Notify-Only Update Check in the UI Library
 
@@ -348,16 +348,16 @@ An installed program checks its feed at most once a day and shows a notice with 
 
 1. Add the check and the notice to `shared/resolute-ui`. Done when: with a fixture feed newer than the build the notice shows, and with it equal or older nothing shows.
 
-- [ ] Add `rui::UpdateCheck` fetching `feedUrl` and its `.sig` over HTTPS with WinHTTP on a background thread, at most once per 24 hours, silent on any network or parse failure. Done when: an offline run shows nothing and logs one line.
+- [ ] Add `rui::UpdateCheck` fetching the feed named by the generated product constants (`resolute/product_info.h`, D04 T01 §10) and its `.sig` over HTTPS with WinHTTP on a background thread, at most once per 24 hours, silent on any network or parse failure. Done when: an offline run shows nothing and logs one line.
 - [ ] Verify the feed's Ed25519 signature against the public key embedded from `installer/feed/feed-ed25519.pub`, and open only `releaseUrl` values on `rizonesoft.com`. Done when: a tampered fixture feed shows no notice and logs the refusal. Cheaper substitute: trusting HTTPS alone.
 - [ ] Add an "Update channel" setting (`Stable` default, `Beta`) beside "Check for updates". Done when: switching to Beta reads the beta feed, read back after restart.
 - [ ] When the running version is listed in `yanked`, show the notice with the yank reason even if it was dismissed. Done when: a fixture with the running version yanked shows the reason.
 - [ ] Add the notice and the "Check for updates" setting, persisted with the tool's other settings. Done when: turning it off stops the request, read back from settings after restart.
 - [ ] Open `releaseUrl` in the default browser on "View release" and remember a dismissed version. Done when: a dismissed version never shows again and a newer one does.
-- [ ] Add unit tests for version comparison, throttling and dismissal. Done when: `ctest -L update` passes and fails if a download path is added.
+- [ ] Add unit tests for version comparison, throttling and dismissal. Done when: `ctest -L update` passes on the shared fixtures in `installer/feed/fixtures/` (D04 T01 §15) and fails if a download path is added.
 - [ ] Commit: `ui: notify-only update check`
 
-**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L update` passes, including a case that the check makes exactly one GET to `feedUrl` and writes no file outside settings.
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L update` passes, including a case that the check makes exactly one GET to the feed URL and writes no file outside settings.
 
 ## 15. MemBoost Pilot, End to End
 

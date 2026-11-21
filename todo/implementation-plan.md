@@ -64,7 +64,7 @@ Sections: 1 | Checklist items: 4
 
 ### Phase 5: The installer
 
-Sections: 53 | Checklist items: 312
+Sections: 54 | Checklist items: 320
 
 | Status | Reference   | Deliverable                                          | Needs                         | Items |
 | ------ | ----------- | ---------------------------------------------------- | ----------------------------- | ----- |
@@ -121,7 +121,8 @@ Sections: 53 | Checklist items: 312
 | [ ]    | D04 T01 §12 | Launcher Adopts Version, Layout and Identity         | windows-host                  | 7     |
 | [ ]    | D04 T01 §13 | The SDK Adopts Its Own Version, Layout and Identity  | windows-host                  | 7     |
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
+| [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 0/74 verified sections, 11 ready to run now.
+Progress: 0/75 verified sections, 11 ready to run now.
 
-Checklist: 6/426 items completed (includes Commit items).
+Checklist: 6/434 items completed (includes Commit items).

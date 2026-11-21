@@ -60,6 +60,7 @@ title: "TODO-01 -- Opt-in release modules: version, layout, identity"
 | 12 | §12 | Launcher adopts version, layout and identity | §5, §7, §10 | [ ] |
 | 13 | §13 | The SDK adopts its own version, layout and identity | §4, §7, §9, D00 T01 §3 | [ ] |
 | 14 | §14 | Rollout of the release modules to every consumer | §11, §12, D03 T02 §14 | [ ] |
+| 15 | §15 | Updates module: the .NET notify-only update check | §2, §10, D03 T01 §13 | [ ] |
 
 ## 1. Module Contract and the sdk.json Modules List
 
@@ -74,8 +75,8 @@ One contract says what a module is and how a consumer names the ones it wants, s
 1. Write the contract and the catalogue. Done when: `modules/README.md` and one `modules/<name>/module.json` per module exist and validate.
 2. Extend `sdk.json` with `modules` and validate it. Done when: an unknown module, a duplicate, or a C++-only module in a .NET consumer is refused by name.
 
-- [ ] Write `modules/README.md`: a module is `modules/<name>/` holding `module.json` (`name`, `summary`, `languages` of `cpp` and or `dotnet`, `requires` naming other modules) plus a `cmake/` and or `msbuild/` adapter folder, one per language it lists. Done when: the file states each rule and the six names `version`, `layout`, `identity`, `installer`, `ui`, `toolchain-cpp`.
-- [ ] Add `modules/module.schema.json` and one `module.json` per module: `ui` and `toolchain-cpp` list `cpp` only and `ui` requires `toolchain-cpp`; `version`, `layout`, `identity` and `installer` list both. Done when: each file validates against the schema. Cheaper substitute: a hard-coded name list in each entry point, which lets the two drift.
+- [ ] Write `modules/README.md`: a module is `modules/<name>/` holding `module.json` (`name`, `summary`, `languages` of `cpp` and or `dotnet`, `requires` naming other modules) plus a `cmake/` and or `msbuild/` adapter folder, one per language it lists. Done when: the file states each rule and the seven names `version`, `layout`, `identity`, `installer`, `updates`, `ui`, `toolchain-cpp`.
+- [ ] Add `modules/module.schema.json` and one `module.json` per module: `ui` and `toolchain-cpp` list `cpp` only and `ui` requires `toolchain-cpp`; `version`, `layout`, `identity`, `installer` and `updates` list both, and `updates` requires `identity` and `version`. Done when: each file validates against the schema. Cheaper substitute: a hard-coded name list in each entry point, which lets the two drift.
 - [ ] Extend the `sdk.json` schema in `docs/sdk-install.md` (D03 T02 §8) with `modules`, an array of module names, and `language`, `cpp` or `dotnet`. Done when: the schema and two examples (Berth, the launcher) are in the doc.
 - [ ] Add `scripts/sdk_modules.py resolve <consumer>` printing the enabled modules in dependency order, and exiting 2 naming the module for an unknown name, a duplicate, a module whose `languages` omit the consumer's `language`, or a missing `requires`. Done when: each refusal names its module. Cheaper substitute: silently skipping an unknown name, which hides a typo until release.
 - [ ] Keep `resolve` the single answer both entry points check against: `sdk doctor` (D03 T02 §5) prints its output. Done when: `sdk doctor` in a fixture consumer lists the enabled modules.
@@ -365,6 +366,30 @@ Once both pilots hold, every other program on the SDK moves the same way, by a s
 - [ ] Commit: `release: roll the release modules out to every consumer`
 
 **Test checkpoint:** `python scripts/release-rollout.py --verify` exits 0 when every consumer's `sdk.json` names `version`, `layout` and `identity` and its Release build passes `layout-check.py`, and exits 1 naming the first that does not.
+
+## 15. Updates Module: the .NET Notify-Only Update Check
+
+A .NET program gets the same notify-only update check the C++ library has (D03 T01 §14): the same feed, the same signature check, the same throttle and dismissal, so Berth learns of a new release exactly as a C++ tool does. It never downloads or installs anything (operator, 2026-11-18).
+
+**Phase:** 5
+**Needs:** windows-host
+**Surface:** no
+
+**Build order:**
+
+1. Write `modules/updates/msbuild/` and its C# source. Done when: a fixture console consumer declaring `updates` reports a newer fixture feed and reports nothing for an equal or older one.
+2. Share the test vectors with the C++ check. Done when: both clients pass the same fixture feeds.
+
+- [ ] Add `modules/updates/msbuild/updates.props` adding `modules/updates/dotnet/*.cs` to the consumer's `Compile` items as `internal` source, so no package feed is needed. Done when: the fixture compiles `Resolute.Updates.UpdateCheck` only when `updates` is declared.
+- [ ] Write `UpdateCheck.CheckAsync` fetching `ProductInfo.UpdatesFeed` (§10) for the selected channel and its `.sig` with `HttpClient`, at most once per 24 hours, returning no result on any network or parse failure. Done when: an offline fixture run returns no result and logs one line. Cheaper substitute: a feed URL typed in the consumer.
+- [ ] Verify the feed's Ed25519 signature with .NET 11's built-in `System.Security.Cryptography` Ed25519 type against the public key embedded from `installer/feed/feed-ed25519.pub` (D03 T01 §13), and accept only `releaseUrl` values on `rizonesoft.com`. Done when: a tampered fixture feed returns no result and logs the refusal. Cheaper substitute: trusting HTTPS alone, or a third-party crypto package.
+- [ ] Compare versions against `ProductInfo.Version`, report a yanked running version with its reason even when dismissed, and keep the dismissed version and last-check time in a small JSON state file the consumer names, written to a temporary file and then replaced. Done when: a dismissed version is never reported again, a newer one is, and the state reads back after restart.
+- [ ] Expose `Enabled` and `Channel` (`Stable` default, `Beta`) as inputs the consumer binds to its own settings, with no request made when `Enabled` is false. Done when: the fixture with `Enabled` false makes no request.
+- [ ] Move the fixture feeds (newer, equal, older, yanked, tampered, malformed) to `installer/feed/fixtures/` and run them from both `scripts/tests/test_updates_dotnet.py` and the C++ `ctest -L update` suite (D03 T01 §14). Done when: both pass on the same files. Cheaper substitute: a fixture set per client, which lets the two drift.
+- [ ] Write `modules/updates/README.md`: what the module does and does not do, and that the consumer draws the notice in its own UI ("View release", "Dismiss"), as the C++ tools do with the library's notice control. Done when: the file names every input and result.
+- [ ] Commit: `updates: the .NET notify-only update check`
+
+**Test checkpoint:** `bosun run -- python -m unittest scripts.tests.test_updates_dotnet` passes all six shared fixtures, and fails when the signature check is removed (the tampered feed is then reported).
 
 ## Verification
 
