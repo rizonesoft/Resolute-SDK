@@ -315,7 +315,7 @@ Each release produces a winget manifest set from `installer.json` and the built 
 
 ## 13. Release Feed Format and Host
 
-The operator decided on 2026-11-18: feeds and setup downloads are served from a Cloudflare Worker and R2 at `https://updates.rizonesoft.com`, run by the private `rizonesoft/Updates` repository (`D:\GitHub\Updates`, `todo/00-service/TODO-01-update-service.md`), with an Ed25519 signed feed and `stable` and `beta` channels. This section makes the SDK speak that contract and publish to it.
+The operator decided on 2026-11-18: feeds and setup downloads are served from a Cloudflare Worker and R2 at `https://updates.rizonesoft.com`, run by the private `rizonesoft/Updates` repository (`D:\GitHub\Updates`, `todo/00-service/TODO-01-update-service.md`), with an Ed25519 signed feed and `stable` and `beta` channels. This section makes the SDK speak that contract and publish to it. It starts only after the Updates repository has shipped its feed schema and signing key (`D:\GitHub\Updates`, its D00 T01 §5 and §6), because the first micro-step copies both; that repository is outside this tree, so the wait is written here rather than as a `Depends On` edge.
 
 **Phase:** 5
 **Needs:** none
