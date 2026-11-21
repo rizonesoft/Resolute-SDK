@@ -30,6 +30,7 @@ The operator decided on 2026-11-18, in session:
 - CMake documentation for `find_package` config mode, the `<PackageName>*/` search entries, `CMAKE_FIND_PACKAGE_SORT_ORDER`, `write_basic_package_version_file(COMPATIBILITY SameMinorVersion)` and `CMAKE_TOOLCHAIN_FILE` (https://cmake.org/cmake/help/latest/command/find_package.html): the source cited for every resolution rule.
 - `todo/03-installer/TODO-01-installer-shape.md`: the shared installer (D03 T01 §6), packaging (D03 T01 §11) and the Updates feed contract (D03 T01 §13) the SDK's own setup uses.
 - `D:\Updates` (private `rizonesoft/Updates`): the feed and download service the SDK is published to.
+- -> XREF: D04 T01 §2 -- the MSBuild entry point and the `modules` list in `sdk.json` (§8) that both entry points read; D04 T01 §4 generalises the `VERSION` check of §1
 
 ## Outcome
 

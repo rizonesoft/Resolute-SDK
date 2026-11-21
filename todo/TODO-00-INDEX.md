@@ -12,5 +12,6 @@ Governing documents: [AGENTS.md](../AGENTS.md) for what this repository is, [DES
 | 03 | 03-installer/TODO-01-installer-shape.md | One branded Inno Setup installer shape for every Windows program |
 | 03 | 03-installer/TODO-02-installed-sdk.md | The SDK installed on the build machine, found by version line |
 | 03 | 03-installer/TODO-03-installer-modules.md | Installer modules for programs with extra install steps |
+| 04 | 04-release/TODO-01-release-modules.md | Opt-in release modules: version, layout and identity for every program |
 
 ## Completed TODOs

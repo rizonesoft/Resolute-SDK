@@ -22,6 +22,7 @@ title: "TODO-01 -- One installer shape for every Windows program"
 - `D:\Resolute-Classic\Resolute_setup.iss`: prior art for directives and messages only; nothing is copied without reading it.
 - Inno Setup help for the pinned version (`ISCC.exe` ships `ISetup.chm`; online at https://jrsoftware.org/ishelp/): the source cited for every directive, image size and command-line switch.
 - Signing material stays in each program's private repository or local config, never in this public MIT repository (see `D:\Resolute-Classic` leaving out `SDK/Signing`).
+- -> XREF: D04 T01 §9 -- `product.json` owns the name, publisher and links that §5 reads instead of holding them in `installer.json`; §11 packs `Bin\Release\x64` (D04 T01 §7) into `Dist\`
 
 ## Outcome
 
@@ -42,7 +43,7 @@ title: "TODO-01 -- One installer shape for every Windows program"
 | 2 | §2 | Installer frame approved in DESIGN.md | -- | [ ] |
 | 3 | §3 | Wizard images built from each tool's brand | §2 | [ ] |
 | 4 | §4 | Setup icon with the setup badge | §2 | [ ] |
-| 5 | §5 | Per-program installer.json schema | -- | [ ] |
+| 5 | §5 | Per-program installer.json schema | D04 T01 §9 | [ ] |
 | 6 | §6 | Shared Inno script: install, uninstall, shortcuts | §1, §3, §4, §5 | [ ] |
 | 7 | §7 | Per-user default with an all-users choice | §6 | [ ] |
 | 8 | §8 | In-place upgrade that keeps settings | §6 | [ ] |
@@ -161,7 +162,7 @@ One small file per program says what differs: name, identifiers, executable, sho
 
 1. Write `installer/installer.schema.json` and a validator. Done when: a valid file passes and each missing or malformed field is refused by name.
 
-- [ ] Define the fields in `installer/installer.schema.json`: `name`, `appId` (a GUID, fixed for the life of the program), `exe`, `publisher`, `homepage`, `wingetId`, `feedUrl`, optional `startMenu` and `desktopShortcut`. Done when: the schema documents each field in one line.
+- [ ] Define the fields in `installer/installer.schema.json`: `appId` (a GUID, fixed for the life of the program), `wingetId`, optional `startMenu` and `desktopShortcut`. The name, executable, publisher and links (`AppPublisherURL`, `AppSupportURL`, `AppUpdatesURL`, the update `feedUrl`) come from the program's `product.json` (D04 T01 §9), never from `installer.json`. Done when: the schema documents each field in one line, and `scripts/installer_config.py` refuses `publisher`, `homepage` or `feedUrl` in `installer.json` naming `product.json`. Cheaper substitute: keeping the fields in both files, which lets them disagree.
 - [ ] Add `scripts/installer_config.py` loading and validating a consumer's `installer.json`, reading the version from the built executable. Done when: an invalid file exits 2 naming the field. Cheaper substitute: reading the version from `installer.json`, which drifts from the binary.
 - [ ] Add `scripts/tests/test_installer_config.py` with a valid fixture and one fixture per refusal. Done when: it passes.
 - [ ] Commit: `installer: the per-program installer.json`
@@ -285,9 +286,9 @@ A consumer runs one command to get its setup file. Signing is a hook the consume
 
 **Build order:**
 
-1. Write `scripts/package.ps1`. Done when: in a consumer it builds the release executable's setup into `dist/`.
+1. Write `scripts/package.ps1`. Done when: in a consumer it builds the setup of the executable in `Bin\Release\x64\` (D04 T01 §7) into `Dist\`.
 
-- [ ] Write `scripts/package.ps1` that validates `installer.json` (§5), runs `brandkit.py` for the installer images (§3, §4) and calls `reskit\innosetup\ISCC.exe --quiet --messages-jsonl` on `sdk/installer/Resolute.iss` and fails on any error or warning line. Done when: it writes `dist/<Tool>-<version>-Setup.exe`.
+- [ ] Write `scripts/package.ps1` that validates `installer.json` (§5), runs `brandkit.py` for the installer images (§3, §4) and calls `reskit\innosetup\ISCC.exe --quiet --messages-jsonl` on `sdk/installer/Resolute.iss` and fails on any error or warning line. Done when: it writes `Dist\<Tool>-<version>-Setup.exe`.
 - [ ] Add an optional `SignTool` hook read from an environment variable or the consumer's untracked `signing.local.json`, applied to setup and uninstaller (help: `SignTool`, `SignedUninstaller`). Done when: with no hook set the build succeeds unsigned and says so in one line. Cheaper substitute: a certificate path in the SDK.
 - [ ] Add `scripts/tests/test_package.py` packaging the fixture. Done when: it passes and the output's version matches the executable.
 - [ ] Commit: `installer: package.ps1 and the signing hook`
@@ -374,7 +375,7 @@ One real tool goes through the whole shape before the other programs adopt it.
 
 1. Adopt the shape in MemBoost. Done when: `scripts/package.ps1` in MemBoost writes a setup, and each mode works on the host.
 
-- [ ] Add `installer.json` to `D:\Resolute_Bin\MemBoost` and bump its `sdk.json` to the SDK commit carrying §1 to §14. Done when: `pwsh scripts/package.ps1` writes `dist/MemBoost-<version>-Setup.exe`.
+- [ ] Add `installer.json` to `D:\Resolute_Bin\MemBoost` and bump its `sdk.json` to the SDK commit carrying §1 to §14. Done when: `pwsh scripts/package.ps1` writes `Dist\MemBoost-<version>-Setup.exe`.
 - [ ] Install, upgrade, run portable, and uninstall MemBoost, capturing each wizard page in light and dark to `docs/captures/installer/memboost/`. Done when: the captures pass the `DESIGN.md` 17.8 check.
 - [ ] Show the operator the captures. Done when: their approval or changes are recorded here with the date.
 - [ ] Commit: `installer: MemBoost pilot`
