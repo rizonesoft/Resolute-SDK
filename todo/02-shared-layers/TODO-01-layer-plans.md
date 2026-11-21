@@ -14,9 +14,9 @@ title: "TODO-01 -- The framework and repair contract come home"
 
 ## Inputs
 
-- `D:\Resolute\todo\01-framework\TODO-01-framework-core.md`, `TODO-02-*.md`, `TODO-03-framework-surfaces.md` and `D:\Resolute\todo\02-repair-contract\TODO-01-repair-contract.md`: the sections, their checkpoints and their review records, which are the known information this file turns into plan files here.
-- `D:\Resolute\AGENTS.md` "The source layout": the file-per-concern layout the framework and the repair contract were given (`App`, `ToolDescriptor`, `Settings`, `Logging`, `Localization`, `Update`, `Elevation`, `Crash`, `SingleInstance`, `CommandLine`, `ui/AboutDialog`, `ui/Preferences`; `RepairItem`, `RepairRun`, `ResultList`, `RestoreRecord`, `Transcript`).
-- `D:\Resolute\docs\plans\2026-11-15-app-split.md`: the split's tracker and the rule that a moved section is marked `Moved:` where it came from.
+- `D:\GitHub\Resolute\todo\01-framework\TODO-01-framework-core.md`, `TODO-02-*.md`, `TODO-03-framework-surfaces.md` and `D:\GitHub\Resolute\todo\02-repair-contract\TODO-01-repair-contract.md`: the sections, their checkpoints and their review records, which are the known information this file turns into plan files here.
+- `D:\GitHub\Resolute\AGENTS.md` "The source layout": the file-per-concern layout the framework and the repair contract were given (`App`, `ToolDescriptor`, `Settings`, `Logging`, `Localization`, `Update`, `Elevation`, `Crash`, `SingleInstance`, `CommandLine`, `ui/AboutDialog`, `ui/Preferences`; `RepairItem`, `RepairRun`, `ResultList`, `RestoreRecord`, `Transcript`).
+- `D:\GitHub\Resolute\docs\plans\2026-11-15-app-split.md`: the split's tracker and the rule that a moved section is marked `Moved:` where it came from.
 - -> XREF: D00 T01 §10 -- the hardening policy whose traps the framework's crash section, authored in §1, must explain to the user
 
 ## Outcome
@@ -103,7 +103,7 @@ Reference data (BIOS beep codes first) is authored in a database, exported to co
 
 ## 4. AutoIt Framework Reference Named
 
-Every ported tool is measured against its AutoIt original, and every original includes the shared AutoIt framework: `ReBar`, the shared includes and the shared resources. Each port carries its own tool's source under `reference/au3/`; the shared part lives once. It was to be copied here. The operator decided otherwise on 2026-11-16: this repository is public and MIT, and the AutoIt tree is GPL with four community includes of unknown licence, so the whole AutoIt suite went to the private `rizonesoft/Resolute-Classic` (`D:\Resolute-Classic`), byte for byte from Resolute at `8fca9fbf`, and no copy is kept here. Resolute keeps the launcher's and the framework's AutoIt source under `resolute_au3/` as its own specification.
+Every ported tool is measured against its AutoIt original, and every original includes the shared AutoIt framework: `ReBar`, the shared includes and the shared resources. Each port carries its own tool's source under `reference/au3/`; the shared part lives once. It was to be copied here. The operator decided otherwise on 2026-11-16: this repository is public and MIT, and the AutoIt tree is GPL with four community includes of unknown licence, so the whole AutoIt suite went to the private `rizonesoft/Resolute-Classic` (`D:\GitHub\Resolute-Classic`), byte for byte from Resolute at `8fca9fbf`, and no copy is kept here. Resolute keeps the launcher's and the framework's AutoIt source under `resolute_au3/` as its own specification.
 
 **Phase:** 3
 **Needs:** none

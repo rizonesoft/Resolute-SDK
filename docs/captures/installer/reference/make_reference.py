@@ -19,9 +19,9 @@ from PIL import Image  # noqa: E402
 
 # Three tools cover the cases: a short name, a second accent, and the longest name in the suite (two lines).
 TOOLS = {
-    "memboost": r"D:\Resolute_Bin\MemBoost\brand\build.py",
-    "firemin": r"D:\Resolute_Bin\Firemin\brand\build.py",
-    "sleepwakediagnostics": r"D:\Resolute_Bin\SleepWakeDiagnostics\brand\build.py",
+    "memboost": r"D:\GitHub\Resolute_Bin\MemBoost\brand\build.py",
+    "firemin": r"D:\GitHub\Resolute_Bin\Firemin\brand\build.py",
+    "sleepwakediagnostics": r"D:\GitHub\Resolute_Bin\SleepWakeDiagnostics\brand\build.py",
 }
 
 # Frame A on its 164 by 314 grid.

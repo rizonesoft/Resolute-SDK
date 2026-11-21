@@ -64,7 +64,7 @@ Sections: 1 | Checklist items: 4
 
 ### Phase 5: The installer
 
-Sections: 52 | Checklist items: 305
+Sections: 53 | Checklist items: 312
 
 | Status | Reference   | Deliverable                                          | Needs                         | Items |
 | ------ | ----------- | ---------------------------------------------------- | ----------------------------- | ----- |
@@ -120,7 +120,8 @@ Sections: 52 | Checklist items: 305
 | [ ]    | D04 T01 §11 | Berth Adopts Version, Layout and Identity            | windows-host                  | 7     |
 | [ ]    | D04 T01 §12 | Launcher Adopts Version, Layout and Identity         | windows-host                  | 7     |
 | [ ]    | D04 T01 §13 | The SDK Adopts Its Own Version, Layout and Identity  | windows-host                  | 7     |
+| [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 
-Progress: 0/73 verified sections, 11 ready to run now.
+Progress: 0/74 verified sections, 11 ready to run now.
 
-Checklist: 6/419 items completed (includes Commit items).
+Checklist: 6/426 items completed (includes Commit items).

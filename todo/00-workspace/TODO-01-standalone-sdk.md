@@ -15,7 +15,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 ## Inputs
 
 - `cmake/ResoluteSdk.cmake` and the four policy files it includes: what a root project must apply to itself exactly as a consumer does.
-- `D:\Resolute\tests\` at `840bac79`: the Catch2 suite, its fixtures, goldens and focus guard, and `D:\Resolute\scripts\check-all.ps1`, `build.ps1` and `tidy-ratchet.py`: the proven shapes this file adapts instead of inventing.
+- `D:\GitHub\Resolute\tests\` at `840bac79`: the Catch2 suite, its fixtures, goldens and focus guard, and `D:\GitHub\Resolute\scripts\check-all.ps1`, `build.ps1` and `tidy-ratchet.py`: the proven shapes this file adapts instead of inventing.
 - `DESIGN.md` section 15 and `brand/build.py`: the asset check §7 wires into the gates.
 - -> XREF: D01 T01 §3 -- the goldens that file re-captures run in the suite §3 moves here
 - -> XREF: D02 T01 §1 -- the framework plan that section authors owns the crash handler that explains a hardening trap (§10) to the user
@@ -99,7 +99,7 @@ The UI library's tests exercise SDK code and live in the launcher's repository, 
 
 **Build order:**
 
-1. Classify every file under `D:\Resolute\tests\` as library or launcher in `docs/tests-move.md`. Done when: each file has one home and a reason.
+1. Classify every file under `D:\GitHub\Resolute\tests\` as library or launcher in `docs/tests-move.md`. Done when: each file has one home and a reason.
 2. Move the library files to `tests/` here with `tests/CMakeLists.txt`, and remove them from Resolute in a commit that bumps its pin. Done when: both suites pass.
 
 - [ ] Write `docs/tests-move.md` classifying each file under Resolute's `tests/` (131 cases at `840bac79`) as library or launcher, by what its includes and its `RESOLUTE_LAUNCHER` use show. Done when: every file is listed once with its home and the reason. Cheaper substitute: moving everything, which makes the SDK's tests depend on the launcher executable.

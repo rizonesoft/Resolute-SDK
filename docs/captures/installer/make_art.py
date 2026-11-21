@@ -13,7 +13,7 @@ sys.path.insert(0, r"D:\Resolute-SDK\brand")
 import brandkit  # noqa: E402
 from PIL import Image  # noqa: E402
 
-TOOLS = {"MemBoost": r"D:\Resolute_Bin\MemBoost\brand\build.py", "Firemin": r"D:\Resolute_Bin\Firemin\brand\build.py"}
+TOOLS = {"MemBoost": r"D:\GitHub\Resolute_Bin\MemBoost\brand\build.py", "Firemin": r"D:\GitHub\Resolute_Bin\Firemin\brand\build.py"}
 GRAPHITE, RAISED, PAPER, MUTED = brandkit.GRAPHITE, brandkit.GRAPHITE_RAISED, brandkit.PAPER, brandkit.MUTED_ON_DARK
 INK = "#1F2329"
 AMBER = "#FFB020"

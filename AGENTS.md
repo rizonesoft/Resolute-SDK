@@ -8,7 +8,7 @@ Give the Resolute launcher and every Resolute tool one shared UI library, framew
 
 ## This project
 
-Resolute-SDK is the shared code of Rizonesoft's Resolute suite of Windows system utilities. The launcher (`rizonesoft/Resolute`, `D:\Resolute`) and every tool (one repository each under `D:\Resolute_Bin\<Tool>`) pin this repository by commit in their `sdk.json` and build against `sdk/`, which is this repository at that commit. Windows only: C++23 on llvm-mingw (clang on MinGW-w64, UCRT), CMake and Ninja, Catch2 v3 for tests, one statically linked executable per consumer.
+Resolute-SDK is the shared code of Rizonesoft's Resolute suite of Windows system utilities. The launcher (`rizonesoft/Resolute`, `D:\GitHub\Resolute`) and every tool (one repository each under `D:\GitHub\Resolute_Bin\<Tool>`) pin this repository by commit in their `sdk.json` and build against `sdk/`, which is this repository at that commit. Windows only: C++23 on llvm-mingw (clang on MinGW-w64, UCRT), CMake and Ninja, Catch2 v3 for tests, one statically linked executable per consumer.
 
 | Path | Purpose |
 | ---- | ------- |
@@ -28,7 +28,7 @@ Rules that are this project's own:
 - **A tool never copies from here.** If a tool needs something shared, it is added here with a plan section that says so, and the tool bumps its pin.
 - **No external dependency** beyond the pinned toolchain, lunasvg (pinned by commit in `shared/lucide/CMakeLists.txt`) and Catch2. Adding one is a recorded decision.
 - **Every surface answers to `DESIGN.md`.** A control never hardcodes a colour, a size or a spacing value.
-- **Verify with:** `pwsh scripts/cpp-env.ps1` for the toolchain, and until the SDK's own build and gates land (planned in `todo/`), a consumer build: in `D:\Resolute`, `pwsh scripts/build.ps1 -All -Config Debug` and its Catch2 suite, with `sdk/` linked to this checkout.
+- **Verify with:** `pwsh scripts/cpp-env.ps1` for the toolchain, and until the SDK's own build and gates land (planned in `todo/`), a consumer build: in `D:\GitHub\Resolute`, `pwsh scripts/build.ps1 -All -Config Debug` and its Catch2 suite, with `sdk/` linked to this checkout.
 - **Licence:** MIT. The tools and the launcher are GPL v3 and may include this; the reverse is not true, so nothing GPL is copied in.
 
 ## Working rules

@@ -8,9 +8,9 @@ title: "TODO-01 -- One installer shape for every Windows program"
 
 # TODO-01 -- One installer shape for every Windows program
 
-> **Goal:** Every Windows program that pins Resolute-SDK (the launcher, the 78 tools in `D:\Resolute_Bin` and any other desktop program built on the SDK) ships one installer built from one shared Inno Setup script in the SDK. It shows a shared suite frame carrying that program's own icon, wordmark and accent in light and dark, installs per user by default with an all-users choice, upgrades in place keeping settings, offers a portable extract, runs silently for scripts and winget, and the program itself notifies (never downloads) when a newer release exists. A program adopts all of it with one `installer.json` and an `sdk.json` bump.
+> **Goal:** Every Windows program that pins Resolute-SDK (the launcher, the 78 tools in `D:\GitHub\Resolute_Bin` and any other desktop program built on the SDK) ships one installer built from one shared Inno Setup script in the SDK. It shows a shared suite frame carrying that program's own icon, wordmark and accent in light and dark, installs per user by default with an all-users choice, upgrades in place keeping settings, offers a portable extract, runs silently for scripts and winget, and the program itself notifies (never downloads) when a newer release exists. A program adopts all of it with one `installer.json` and an `sdk.json` bump.
 
-> **Current state:** Measured 2026-11-18. The SDK has no installer code, no `installer/` folder and no Inno Setup pin in `toolchain.json`; Inno Setup is not installed on the build host. Every tool already has `brand/<tool>.ico`, `brand/<tool>-icon.svg` and light and dark wordmarks built by `brand/brandkit.py`. The only prior art is `D:\Resolute-Classic\Resolute_setup.iss` (Inno Setup 5 era, `WizardStyle=modern`, one `WizardSmallImageFile` BMP, `Uninstallable = no`, copied from a Notepad3 script). The operator chose on 2026-11-18: Inno Setup branded (not a custom `resolute-ui` installer, WiX or MSIX); a shared frame with each tool's brand and a setup badge on the setup icon (no bespoke art per tool); per-user default with an all-users option; and silent switches with winget, a portable option, in-place upgrade and an update check that only notifies. The operator set the engine to the latest Inno Setup, 7.1.1 (2026-10-28), which carries PNG wizard images (6.5.2), `WizardStyle=modern dynamic` with `*DynamicDark` image and colour directives and the `windows11` style (6.6.0), `WizardBackImageFile` with `WizardBackColor` (6.7.0), the `stellar` style and a 64-bit Setup through `SetupArchitecture=x64` (7.0.0), and the long-form `ISCC` options such as `--quiet` and `--messages-jsonl` (7.1.0), per https://jrsoftware.org/files/is7-whatsnew.htm.
+> **Current state:** Measured 2026-11-18. The SDK has no installer code, no `installer/` folder and no Inno Setup pin in `toolchain.json`; Inno Setup is not installed on the build host. Every tool already has `brand/<tool>.ico`, `brand/<tool>-icon.svg` and light and dark wordmarks built by `brand/brandkit.py`. The only prior art is `D:\GitHub\Resolute-Classic\Resolute_setup.iss` (Inno Setup 5 era, `WizardStyle=modern`, one `WizardSmallImageFile` BMP, `Uninstallable = no`, copied from a Notepad3 script). The operator chose on 2026-11-18: Inno Setup branded (not a custom `resolute-ui` installer, WiX or MSIX); a shared frame with each tool's brand and a setup badge on the setup icon (no bespoke art per tool); per-user default with an all-users option; and silent switches with winget, a portable option, in-place upgrade and an update check that only notifies. The operator set the engine to the latest Inno Setup, 7.1.1 (2026-10-28), which carries PNG wizard images (6.5.2), `WizardStyle=modern dynamic` with `*DynamicDark` image and colour directives and the `windows11` style (6.6.0), `WizardBackImageFile` with `WizardBackColor` (6.7.0), the `stellar` style and a 64-bit Setup through `SetupArchitecture=x64` (7.0.0), and the long-form `ISCC` options such as `--quiet` and `--messages-jsonl` (7.1.0), per https://jrsoftware.org/files/is7-whatsnew.htm.
 
 ## Inputs
 
@@ -19,9 +19,9 @@ title: "TODO-01 -- One installer shape for every Windows program"
 - `docs/installer.md`: the adoption guide; each section below updates the part it builds.
 - `brand/brandkit.py`: the asset builder every repository runs; §3 and §4 extend it.
 - `toolchain.json` and `scripts/bootstrap.ps1`: the pin format and the hash-checked download that §1 follows.
-- `D:\Resolute-Classic\Resolute_setup.iss`: prior art for directives and messages only; nothing is copied without reading it.
+- `D:\GitHub\Resolute-Classic\Resolute_setup.iss`: prior art for directives and messages only; nothing is copied without reading it.
 - Inno Setup help for the pinned version (`ISCC.exe` ships `ISetup.chm`; online at https://jrsoftware.org/ishelp/): the source cited for every directive, image size and command-line switch.
-- Signing material stays in each program's private repository or local config, never in this public MIT repository (see `D:\Resolute-Classic` leaving out `SDK/Signing`).
+- Signing material stays in each program's private repository or local config, never in this public MIT repository (see `D:\GitHub\Resolute-Classic` leaving out `SDK/Signing`).
 - -> XREF: D04 T01 §9 -- `product.json` owns the name, publisher and links that §5 reads instead of holding them in `installer.json`; §11 packs `Bin\Release\x64` (D04 T01 §7) into `Dist\`
 
 ## Outcome
@@ -315,7 +315,7 @@ Each release produces a winget manifest set from `installer.json` and the built 
 
 ## 13. Release Feed Format and Host
 
-The operator decided on 2026-11-18: feeds and setup downloads are served from a Cloudflare Worker and R2 at `https://updates.rizonesoft.com`, run by the private `rizonesoft/Updates` repository (`D:\Updates`, `todo/00-service/TODO-01-update-service.md`), with an Ed25519 signed feed and `stable` and `beta` channels. This section makes the SDK speak that contract and publish to it.
+The operator decided on 2026-11-18: feeds and setup downloads are served from a Cloudflare Worker and R2 at `https://updates.rizonesoft.com`, run by the private `rizonesoft/Updates` repository (`D:\GitHub\Updates`, `todo/00-service/TODO-01-update-service.md`), with an Ed25519 signed feed and `stable` and `beta` channels. This section makes the SDK speak that contract and publish to it.
 
 **Phase:** 5
 **Needs:** none
@@ -366,7 +366,7 @@ One real tool goes through the whole shape before the other programs adopt it.
 **Phase:** 5
 **Needs:** windows-host, display-session
 **Surface:** yes
-**Fidelity:** `D:\Resolute_Bin\MemBoost` built, packaged, installed, upgraded, notified, uninstalled on Windows 11.
+**Fidelity:** `D:\GitHub\Resolute_Bin\MemBoost` built, packaged, installed, upgraded, notified, uninstalled on Windows 11.
 **Job:** the operator sees the finished installer on a real tool. Consumer: the operator.
 **Treatment:** MemBoost's own `installer.json` and brand, nothing pilot-specific in the SDK. Cheaper substitute that fails: the test fixture standing in for a real tool.
 **Chrome:** the §2 frame.
@@ -375,12 +375,12 @@ One real tool goes through the whole shape before the other programs adopt it.
 
 1. Adopt the shape in MemBoost. Done when: `scripts/package.ps1` in MemBoost writes a setup, and each mode works on the host.
 
-- [ ] Add `installer.json` to `D:\Resolute_Bin\MemBoost` and bump its `sdk.json` to the SDK commit carrying §1 to §14. Done when: `pwsh scripts/package.ps1` writes `Dist\MemBoost-<version>-Setup.exe`.
+- [ ] Add `installer.json` to `D:\GitHub\Resolute_Bin\MemBoost` and bump its `sdk.json` to the SDK commit carrying §1 to §14. Done when: `pwsh scripts/package.ps1` writes `Dist\MemBoost-<version>-Setup.exe`.
 - [ ] Install, upgrade, run portable, and uninstall MemBoost, capturing each wizard page in light and dark to `docs/captures/installer/memboost/`. Done when: the captures pass the `DESIGN.md` 17.8 check.
 - [ ] Show the operator the captures. Done when: their approval or changes are recorded here with the date.
 - [ ] Commit: `installer: MemBoost pilot`
 
-**Test checkpoint:** in `D:\Resolute_Bin\MemBoost`, `pwsh scripts/package.ps1` exits 0 and the SDK's round-trip test passes against the MemBoost setup.
+**Test checkpoint:** in `D:\GitHub\Resolute_Bin\MemBoost`, `pwsh scripts/package.ps1` exits 0 and the SDK's round-trip test passes against the MemBoost setup.
 
 ## 16. Rollout to Every Consumer
 
@@ -394,7 +394,7 @@ After the pilot, every program that pins the SDK adopts the installer the same w
 
 1. Write `scripts/installer-rollout.py`. Done when: it writes `installer.json` for each consumer from its existing metadata and bumps `sdk.json`, then each repository packages.
 
-- [ ] Write `scripts/installer-rollout.py` that generates `installer.json` (new fixed `appId` per program, recorded once) for the launcher, every `D:\Resolute_Bin\<Tool>` and every other repository whose `sdk.json` pins this SDK. Done when: a dry run lists each repository and the file it would write.
+- [ ] Write `scripts/installer-rollout.py` that generates `installer.json` (new fixed `appId` per program, recorded once) for the launcher, every `D:\GitHub\Resolute_Bin\<Tool>` and every other repository whose `sdk.json` pins this SDK. Done when: a dry run lists each repository and the file it would write.
 - [ ] Run it, package each repository, commit and push each, checking `git status -sb` reads `## main...origin/main`. Done when: every consumer has a setup in `dist/` and a clean tree.
 - [ ] Commit: `installer: rollout script`
 

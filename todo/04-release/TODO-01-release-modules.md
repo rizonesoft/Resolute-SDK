@@ -59,6 +59,7 @@ title: "TODO-01 -- Opt-in release modules: version, layout, identity"
 | 11 | §11 | Berth adopts version, layout and identity | §6, §8, §10 | [ ] |
 | 12 | §12 | Launcher adopts version, layout and identity | §5, §7, §10 | [ ] |
 | 13 | §13 | The SDK adopts its own version, layout and identity | §4, §7, §9, D00 T01 §3 | [ ] |
+| 14 | §14 | Rollout of the release modules to every consumer | §11, §12, D03 T02 §14 | [ ] |
 
 ## 1. Module Contract and the sdk.json Modules List
 
@@ -342,8 +343,32 @@ The SDK holds itself to the shape it gives every program: one `VERSION` checked 
 
 **Test checkpoint:** `python scripts/layout-check.py . Debug` exits 0 after `bosun run -- reskit\cmake\bin\ctest.exe --preset debug`, and fails when one test target loses `resolute_test_executable()`.
 
+## 14. Rollout of the Release Modules to Every Consumer
+
+Once both pilots hold, every other program on the SDK moves the same way, by a script the session runs, never by hand per repository and never left to the operator.
+
+**Phase:** 5
+**Needs:** windows-host
+**Surface:** no
+
+**Build order:**
+
+1. Write `scripts/release-rollout.py`. Done when: a dry run over every consumer prints the change it would make to each and the reason it would skip any.
+2. Run it and ship each consumer. Done when: every consumer passes `layout-check.py` and is pushed.
+
+- [ ] Write `scripts/release-rollout.py --dry-run` finding every repository with an `sdk.json` under `D:\GitHub\Resolute_Bin\` plus `D:\GitHub\Busview`, and printing per repository its `language`, its current version source (`project(VERSION)`, `<Version>` or none) and its current output folders. Done when: the dry run lists all 78 tools and Busview with no write.
+- [ ] Make the script write, per repository, `VERSION` from the version it found (`0.1.0` when none), `product.json` from the tool's `brand/` name and icon with the suite's publisher and links, and `"language"` and `"modules"` in `sdk.json` (`toolchain-cpp`, `ui` only when the tool links `ResoluteUI_static`, `version`, `layout`, `identity`). Each file is written to a temporary file and then replaced. Done when: a fixture repository gets all three and `scripts/product_config.py check` exits 0 on it. Cheaper substitute: one shared `product.json` copied unchanged, which names every tool alike.
+- [ ] Make the script remove what the modules now own: `project(VERSION)`, `CMAKE_RUNTIME_OUTPUT_DIRECTORY_*`, `<Version>`, and `build/` binary directories in presets, replaced by `Obj/${presetName}`, as §12 did by hand for the launcher. Done when: `rg "RUNTIME_OUTPUT_DIRECTORY|binaryDir\": \"\$\{sourceDir\}/build"` finds nothing in the fixture.
+- [ ] Skip, with a named reason, a repository with uncommitted changes or one whose build fails before the change, and never write to it. Done when: a dirty fixture is reported as skipped and left byte for byte as it was. Cheaper substitute: stashing the operator's work, which can lose it.
+- [ ] Run the script, then per repository build Release, run `layout-check.py`, run its suite through `bosun run --`, commit `build: Resolute-SDK version, layout and identity modules` and push, checking `git status -sb` reads `## main...origin/main`. Done when: the script's summary lists every consumer as shipped or skipped with its reason.
+- [ ] File each skipped repository in `todo/findings.md` with its path and reason. Done when: the count of findings equals the count of skips.
+- [ ] Commit: `release: roll the release modules out to every consumer`
+
+**Test checkpoint:** `python scripts/release-rollout.py --verify` exits 0 when every consumer's `sdk.json` names `version`, `layout` and `identity` and its Release build passes `layout-check.py`, and exits 1 naming the first that does not.
+
 ## Verification
 
+- Every consumer under `D:\GitHub\Resolute_Bin\` declares its modules and passes `layout-check.py` (`python scripts/release-rollout.py --verify`).
 - The SDK's own build passes `layout-check.py`, and its `VERSION` is checked by the same `release-version.py` as every program.
 - Berth and the launcher each build from a clean clone to `Bin\<Config>\x64\`, `Obj\` and `Dist\`, `layout-check.py` passes on both, and `git status --short` is empty after the build.
 - Each executable's file version, product name and company equal its `VERSION` and `product.json`.
