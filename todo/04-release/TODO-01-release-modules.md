@@ -47,7 +47,7 @@ title: "TODO-01 -- Opt-in release modules: version, layout, identity"
 | Order | Section | Deliverable | Depends On | Status |
 | ----- | ------- | ----------- | ---------- | ------ |
 | 1 | §1 | Module contract and the sdk.json modules list | D03 T02 §8 | [ ] |
-| 2 | §2 | MSBuild entry point that loads declared modules | §1, D03 T02 §2 | [ ] |
+| 2 | §2 | MSBuild entry point that loads declared modules | §1, D03 T02 §2, D03 T02 §7 | [ ] |
 | 3 | §3 | CMake entry point that loads declared modules | §1, D03 T02 §2 | [ ] |
 | 4 | §4 | Version module: VERSION file, tag and changelog rule | §1, D03 T02 §1 | [ ] |
 | 5 | §5 | Version CMake adapter: VERSIONINFO resource | §3, §4 | [ ] |
