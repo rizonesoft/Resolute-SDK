@@ -2,6 +2,8 @@
 
 The design contract for the Resolute suite. Every surface in the launcher and in every tool is held to this, and it lives here, in the SDK, because the UI library that implements it lives here.
 
+**Who it binds.** The launcher and every tool of the Resolute suite are held to all of it. A product outside the suite that builds on the SDK (RasterFold's converter is the first) is held to its surfaces, tokens and behaviour, but keeps its own application icon: section 14 binds suite tools only, and that product's own design contract names its icon. Decided by the operator on 2026-11-22.
+
 It moved from the Resolute repository on 2026-11-15, when every tool left for its own repository. Section references of the form `D01 T01 §7` name the Resolute plan as it stood at the move; the SDK's own plan in `todo/` re-homes each one as it is worked. A tool's own `DESIGN.md` holds its identity (its icon, colours and banners) and points here for everything else.
 
 This is a **contract, not a roadmap.** It says what is true of a finished surface. Work that makes it true lives in `todo/`, primarily `D01 T01 §7`-`§8` and `D01 T02`. If a rule here is not yet implemented everywhere, that is a gap in the plan, not permission to deviate.
@@ -246,6 +248,8 @@ Those windows are not DPI-aware, have no dark mode, and predate every rule in th
 ---
 
 ## 14. Application icons
+
+This section binds the launcher and the tools of the Resolute suite only. A product outside the suite that builds on the SDK keeps its own icon, drawn to its own rules (see Who it binds, above).
 
 Each tool's icon is its own: full colour, drawn for that tool in its own repository, and never a Lucide glyph. Decided by the operator on 2026-11-15: the icons are not set on a shared tile. What they share is how they are constructed, so eighty of them read as one family in a taskbar without looking alike.
 
