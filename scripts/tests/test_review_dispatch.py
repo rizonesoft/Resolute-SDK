@@ -2,6 +2,7 @@
 import contextlib
 import importlib.util
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -37,6 +38,7 @@ FIXTURE_PIN = textwrap.dedent('''    schema_version = 1
 FAKE_CLI = textwrap.dedent('''\
     import json, os, subprocess, sys, time
     name, args = sys.argv[1], sys.argv[2:]
+    FLOOD_BOUND = 4 * 1024 * 1024
     mode = os.environ.get("FAKE_" + name.upper(), "ok")
     if mode == "noread":
         time.sleep(30)
@@ -54,26 +56,31 @@ FAKE_CLI = textwrap.dedent('''\
         # The reviewer starts a child that sleeps 60 s, then hangs (sleepchild) or floods stdout (floodchild).
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         open(os.environ["FAKE_CHILD_PID"], "w").write(str(child.pid))
-        while True:
-            if mode == "floodchild":
+        written, deadline = 0, time.time() + 120  # a finite life: an orphaned fake ends on its own
+        while time.time() < deadline:
+            # Bounded: twice the dispatcher's 2 MB cap proves the cap, and an orphaned fake can never fill a disk.
+            if mode == "floodchild" and written < FLOOD_BOUND:
                 sys.stdout.write("x" * 65536)
                 sys.stdout.flush()
+                written += 65536
             time.sleep(0.01)
     if mode == "fail":
         sys.exit(3)
     if mode == "sleep":
         time.sleep(30)
     if mode == "flood":
-        while True:
+        for _ in range(FLOOD_BOUND // 65536):
             sys.stdout.write("x" * 65536)
             sys.stdout.flush()
             time.sleep(0.01)
+        time.sleep(60)
     if mode == "floodfile":
         with open(args[args.index("-o") + 1], "w") as out:
-            while True:
+            for _ in range(FLOOD_BOUND // 65536):
                 out.write("x" * 65536)
                 out.flush()
                 time.sleep(0.01)
+            time.sleep(60)
     if mode == "orphan":
         child = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
         open(os.environ["FAKE_CHILD_PID"], "w").write(str(child.pid))
@@ -86,6 +93,29 @@ FAKE_CLI = textwrap.dedent('''\
         text = "## Completeness\\n\\n1. Ctrl+O: missing-in-scope.\\n2. Recent files: missing-out-of-scope.\\n\\n## Round 7: none\\n\\nCOMPLETION: gaps"
     if mode == "say":
         text = os.environ["FAKE_SAY"]
+    if mode == "regrade":
+        import re as _re
+        m = _re.search(r"Findings file[^\\n]*:\\s*`([^`]+)`", stdin)
+        if not m or "## Severity rubric" not in stdin or "contests on its grade" not in stdin:
+            text = "OVERALL: blocked"
+        else:
+            rec_text = open(m.group(1), encoding="utf-8").read()
+            if "## Writer note:" in rec_text and "Path: real" in rec_text:
+                grade = "P2"
+            elif "## Writer note:" in rec_text and "no real Path:" in rec_text:
+                grade = "P3"
+            else:
+                grade = None
+            if grade is None:
+                text = "OVERALL: blocked"
+            else:
+                text = (
+                    f"1. open ({grade} from {m.group(1)})\\n"
+                    "LENS plan-delivery: findings\\n"
+                    "LENS record: clean\\n"
+                    f"HIGHEST: {grade}\\n"
+                    "RECONCILIATION: gaps"
+                )
     if mode == "completionblocked":
         text = "I could not read the candidate commit.\\n\\nCOMPLETION: blocked"
     if name == "codex":
@@ -252,6 +282,40 @@ class Dispatch(Harness):
             dispatch.section_record(self.repo / section)
         self.assertIn("todo/plan.json: layout receipts must be a folder inside the repository", str(ctx.exception))
 
+    @unittest.skipUnless(os.name == "nt", "an 8.3 short name is Windows's")
+    def test_a_findings_file_by_its_short_name_takes_the_same_lock(self):
+        import ctypes
+        # A folder on the system drive, where 8.3 names are made (the scratch repository may be on a drive without).
+        base = tempfile.mkdtemp(dir=os.path.join(os.environ.get("LOCALAPPDATA", os.environ["SYSTEMROOT"]), "Temp"))
+        self.addCleanup(shutil.rmtree, base, True)
+        folder = Path(base) / "a long folder name"
+        folder.mkdir()
+        buffer = ctypes.create_unicode_buffer(1024)
+        ctypes.windll.kernel32.GetShortPathNameW(str(folder), buffer, len(buffer))
+        if not buffer.value or os.path.basename(buffer.value) == folder.name:
+            self.skipTest("this volume gives no 8.3 short names")
+        dispatch = self.module()
+        self.assertEqual(dispatch.section_lock_path(os.path.join(buffer.value, "D00-T01-s1.md")),
+                         dispatch.section_lock_path(folder / "D00-T01-s1.md"))
+
+    def test_a_rotation_pass_holds_the_sections_lock_so_replan_cannot_move_its_file(self):
+        # The completion review of D00 T01 §9: under a rotation pin the dispatcher took no section lock, so the todo
+        # kit's replan could move the findings file under a pass in flight and its result land in the new chain.
+        record = self.repo / "docs/reviews/00-design/D00-T01-s1.md"
+        record.parent.mkdir(parents=True, exist_ok=True)
+        name = os.path.normcase(os.path.abspath(record)).encode("utf-8")
+        lock = Path(self.scratch) / f"review-dispatch-{hashlib.sha256(name).hexdigest()[:16]}.lock"
+        lock.write_text(f"{os.getpid()} {time.time() + 1800:.0f} feedfeedfeedfeed", encoding="ascii")
+        before = len(self.calls())
+        result, _ = self.dispatch("--writer", "claude", "--prompt", str(self.prompt), "--record", str(record))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertIn("is already running", result.stderr)
+        self.assertEqual(len(self.calls()), before, "a refused pass must not reach the reviewer")
+        lock.unlink()
+        result, _ = self.dispatch("--writer", "claude", "--prompt", str(self.prompt), "--record", str(record))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertFalse(lock.exists(), "the pass did not release the section's lock")
+
     def test_both_layout_keys_set_leave_dispatch_and_listing_working(self):
         # D03 T01 §7: the plan key is the todo kit's; this kit reads receipts and lets plan through.
         (self.repo / "todo").mkdir(exist_ok=True)
@@ -289,7 +353,7 @@ class Dispatch(Harness):
         for flag in ("--sandbox", "read-only", "--ephemeral", "model_reasoning_effort=xhigh"):
             self.assertIn(flag, call["argv"])
         self.assertEqual(call["argv"][-1], "-", "the prompt goes on stdin, never on the command line")
-        self.assertEqual(call["stdin"], self.prompt.read_text())
+        self.assertEqual(call["stdin"], self.prompt.read_text().rstrip("\n") + self.module().review_pin.SEVERITY_RUBRIC)
         self.assertEqual(Path(call["cwd"]).resolve(), self.repo.resolve())
 
     def test_one_reviewer_and_no_fallback(self):
@@ -1278,13 +1342,13 @@ class Schedule(Harness):
         (call,) = self.calls()
         self.assertEqual(self.effort_of(call), "medium")
         self.assertNotIn("## Lenses for this pass", call["stdin"])
-        self.assertEqual(call["stdin"], self.prompt.read_text())
+        self.assertEqual(call["stdin"], self.prompt.read_text().rstrip("\n") + self.module().review_pin.SEVERITY_RUBRIC)
 
     def test_a_pin_without_a_schedule_keeps_the_reviewers_effort_and_prompt(self):
         (self.repo / ".conclave/reviewers.toml").write_text(FIXTURE_PIN, encoding="utf-8")
         summary, (call,) = self.round()
         self.assertEqual(self.effort_of(call), "xhigh")
-        self.assertEqual(call["stdin"], self.prompt.read_text())
+        self.assertEqual(call["stdin"], self.prompt.read_text().rstrip("\n") + self.module().review_pin.SEVERITY_RUBRIC)
         self.assertNotIn("position", summary)
 
     def test_check_pin_reports_the_schedule(self):
@@ -1381,12 +1445,13 @@ class MultiCli(Harness):
         self.assertEqual(json.loads(call["settings"]),
                          {"permissions": {"deny": ["write_file(*)", "edit_file(*)", "mcp(*)"]}})
         self.assertFalse(Path(call["argv"][call["argv"].index("--settings") + 1]).exists(), "the settings file is scratch")
+        expected_prompt = self.prompt.read_text().rstrip("\n") + self.module().review_pin.SEVERITY_RUBRIC
         if os.name == "nt":
             # The fake is a .cmd shim on Windows, so the prompt must arrive by file, never as argument text.
             self.assertTrue(call["argv"][-1].startswith("-p=Follow the review instructions in the file "))
-            self.assertEqual(call["from_file"], self.prompt.read_text())
+            self.assertEqual(call["from_file"], expected_prompt)
         else:
-            self.assertEqual(call["argv"][-1], "-p=" + self.prompt.read_text())
+            self.assertEqual(call["argv"][-1], "-p=" + expected_prompt)
 
     def test_sonnet_reviews_gemini_work_in_plan_mode(self):
         result, summary = self.dispatch("--writer", "gemini", "--prompt", str(self.prompt))
@@ -1397,14 +1462,14 @@ class MultiCli(Harness):
         self.assertEqual(call["argv"][call["argv"].index("--permission-mode") + 1], "plan")
         self.assertEqual(call["argv"][call["argv"].index("--model") + 1], "claude-sonnet-5-5")
         self.assertEqual(call["argv"][call["argv"].index("--effort") + 1], "high")
-        self.assertEqual(call["stdin"], self.prompt.read_text())
+        self.assertEqual(call["stdin"], self.prompt.read_text().rstrip("\n") + self.module().review_pin.SEVERITY_RUBRIC)
 
     def test_a_large_prompt_reaches_gemini_by_file(self):
         self.prompt.write_text("x" * 150_000, encoding="utf-8")
         self.dispatch("--writer", "codex", "--prompt", str(self.prompt))
         (call,) = self.calls()
         self.assertTrue(call["argv"][-1].startswith("-p=Follow the review instructions in the file "))
-        self.assertEqual(call["from_file"], "x" * 150_000)
+        self.assertEqual(call["from_file"], ("x" * 150_000) + self.module().review_pin.SEVERITY_RUBRIC)
 
     def test_a_windows_shim_never_gets_prompt_text_in_its_arguments(self):
         reviewer = {"cli": "agy", "model": "gemini-4-argon-high"}
@@ -1433,6 +1498,122 @@ class MultiCli(Harness):
         module.check_schedule(schedule, {"claude", "agy"})
         with self.assertRaises(module.Refused):
             module.check_schedule(schedule, {"codex", "agy"})
+
+
+class SeverityRubricDispatch(Harness):
+    """Every dispatched pass receives review_pin.SEVERITY_RUBRIC once, regardless of schedule or lens list (D00 T01 §11)."""
+
+    CANDIDATE = "a" * 40
+
+    THREE_PASS_LENSLESS_COMPLETION = FIXTURE_PIN + textwrap.dedent('''
+        [schedule]
+        policy = "three-pass"
+        pass_cap = 10
+        blocking = ["P1", "P2"]
+
+        [schedule.plan]
+        effort = "medium"
+        lenses = ["plan"]
+
+        [[schedule.rounds]]
+        effort = "medium"
+        lenses = ["adversarial"]
+
+        [schedule.completion]
+        effort = "low"
+
+        [schedule.reconciliation]
+        effort = "low"
+        lenses = ["plan-delivery", "record"]
+    ''')
+
+    def _rubric(self):
+        return self.module().review_pin.SEVERITY_RUBRIC.strip()
+
+    def test_unscheduled_and_lensless_rotation_and_three_pass_passes_receive_rubric_once(self):
+        rubric = self._rubric()
+        # 1. Unscheduled pin (no [schedule]).
+        (self.repo / ".conclave/reviewers.toml").write_text(FIXTURE_PIN, encoding="utf-8")
+        self.log.unlink(missing_ok=True)
+        res, summary = self.dispatch("--writer", "claude", "--prompt", str(self.prompt),
+                                     "--record", str(self.repo / "unscheduled.md"),
+                                     codex="say", say="HIGHEST: none\nOVERALL: approve")
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(summary["review"].splitlines()[-1], "OVERALL: approve")
+        (call,) = self.calls()
+        self.assertEqual(call["stdin"].count(rubric), 1)
+
+        # 2. Rotation pin: lensless completion, plan, and round.
+        (self.repo / ".conclave/reviewers.toml").write_text(SCHEDULED_PIN, encoding="utf-8")
+        rot_rec = self.repo / "rotation.md"
+        for kind, extra, reply in (
+            ("plan", ["--candidate", self.CANDIDATE], "HIGHEST: none\nPLAN: complete\nOVERALL: approve"),
+            ("completion", ["--candidate", self.CANDIDATE], "HIGHEST: none\nCOMPLETION: complete"),
+            ("round", [], "HIGHEST: none\nOVERALL: approve"),
+        ):
+            with self.subTest(schedule="rotation", kind=kind):
+                self.log.unlink(missing_ok=True)
+                res, summary = self.dispatch("--kind", kind, "--writer", "claude", "--prompt", str(self.prompt),
+                                             "--record", str(rot_rec), *extra, codex="say", say=reply)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(summary["review"].splitlines()[-1], reply.splitlines()[-1])
+                (call,) = self.calls()
+                self.assertEqual(call["stdin"].count(rubric), 1)
+
+        # 3. Three-pass pin with lensless completion: plan, round, completion (gaps), and reconciliation (contested grade -> P3).
+        (self.repo / ".conclave/reviewers.toml").write_text(self.THREE_PASS_LENSLESS_COMPLETION, encoding="utf-8")
+        tp_rec = self.repo / "three-pass.md"
+        for kind, reply in (
+            ("plan", "LENS plan: clean\nHIGHEST: none\nPLAN: complete\nOVERALL: approve"),
+            ("round", "LENS adversarial: clean\nHIGHEST: none\nOVERALL: approve"),
+            ("completion", "1. P2 missing path\nHIGHEST: P2\nCOMPLETION: gaps"),
+        ):
+            with self.subTest(schedule="three-pass", kind=kind):
+                self.log.unlink(missing_ok=True)
+                res, summary = self.dispatch("--kind", kind, "--candidate", self.CANDIDATE,
+                                             "--writer", "claude", "--prompt", str(self.prompt),
+                                             "--record", str(tp_rec), codex="say", say=reply)
+                self.assertEqual(res.returncode, 0, res.stderr)
+                (call,) = self.calls()
+                self.assertEqual(call["stdin"].count(rubric), 1)
+        # Fill the real production reconciliation-review-prompt.md and have the stub read the findings file on disk
+        # for both a named-path finding (retains P2, blocking=True) and a pathless Writer-note dispute (P3, blocking=False).
+        (self.repo / "docs").mkdir(exist_ok=True)
+        shutil.copyfile(SCRIPTS.parent / "docs" / "reconciliation-review-prompt.md",
+                        self.repo / "docs" / "reconciliation-review-prompt.md")
+        gates_file = self.repo / "gates.txt"
+        gates_file.write_text("OK\n", encoding="utf-8")
+        for label, note_line, want_grade, want_blocking in (
+            ("named_path_retains_p2", "Path: real user action reproduces crash.", "P2", True),
+            ("pathless_dispute_regrades_p3", "Finding 1 has no real Path:; request re-grade.", "P3", False),
+        ):
+            with self.subTest(regrade=label):
+                case_rec = self.repo / f"three-pass-{label}.md"
+                shutil.copyfile(tp_rec, case_rec)
+                with open(case_rec, "a", encoding="utf-8", newline="") as fh:
+                    fh.write(f"\n## Writer note: contested grade\n\n- {note_line}\n")
+                filled_prompt = self.repo / f"reconcile-{label}.md"
+                filled = subprocess.run(
+                    [sys.executable, "-B", str(SCRIPTS / "review-prompt.py"), "--kind", "reconciliation",
+                     "--candidate", self.CANDIDATE, "--failed", self.CANDIDATE, "--ref", "D00 T01 §11",
+                     "--fidelity", "none (Surface: no)",
+                     "--findings", case_rec.name, "--gates", str(gates_file), "--governing", "AGENTS.md",
+                     "--out", str(filled_prompt)],
+                    cwd=self.repo, capture_output=True, text=True, timeout=60,
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                )
+                self.assertEqual(filled.returncode, 0, filled.stderr)
+                self.log.unlink(missing_ok=True)
+                res, summary = self.dispatch(
+                    "--kind", "reconciliation", "--candidate", self.CANDIDATE, "--writer", "claude",
+                    "--prompt", str(filled_prompt), "--record", str(case_rec), codex="regrade",
+                )
+                self.assertEqual(res.returncode, 0, res.stderr)
+                self.assertEqual(summary["highest"], want_grade)
+                self.assertIs(summary["blocking"], want_blocking)
+                (call,) = self.calls()
+                self.assertEqual(call["stdin"].count(rubric), 1)
+                self.assertIn(case_rec.name, call["stdin"])
 
 
 class RepositoryPin(unittest.TestCase):

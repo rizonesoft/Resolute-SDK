@@ -49,8 +49,9 @@ after it, one completion review of the final candidate, and then `--kind reconci
 that returned gaps. For a findings file named for a section (`<receipts>/<NN-domain>/D<NN>-T<NN>-s<N>.md`, `<receipts>` being `todo/plan.json`'s `layout.receipts`, `docs/reviews` by default) that
 order is checked before a reviewer runs, each candidate must be a commit descending from the pass before, and a
 reconciliation is refused once the section has spent its `pass_cap` returned passes, after `no_progress_cap`
-reconciliations in a row with no less severe a worst finding, and after a pass whose worst finding is below the
-pin's `blocking` levels. A three-pass section runs under the pin committed at its plan review's candidate, schedule
+reconciliations in a row with no less severe a worst finding, after a pass that reports one stamp-holding finding
+open in `recurrence_cap` passes (its `RECURRING:` line, backed by the earlier passes its mark cites), and after a pass
+whose worst finding is below the pin's `blocking` levels. A three-pass section runs under the pin committed at its plan review's candidate, schedule
 and route both; when that three-pass pin no longer loads the pass is refused, never run under the working tree's,
 and a plan review is refused while the working tree's three-pass pin is not committed at its candidate. A rotation
 section follows the working tree's pin as it always did, with one exception that keeps it on the rules it began
@@ -71,6 +72,7 @@ import atexit
 import ctypes
 from datetime import datetime, timezone
 import hashlib
+import html
 import importlib.util
 import json
 import os
@@ -82,6 +84,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import unicodedata
 import threading
 import time
 
@@ -122,6 +125,9 @@ MAX_OUTPUT_BYTES = 2_000_000
 # The prompt's reply format ends with an OVERALL line; `blocked` means the reviewer never saw the work.
 BLOCKED = re.compile(r"^\s*(?:OVERALL|COMPLETION):\s*blocked\b", re.IGNORECASE)
 POLL_SECONDS = 0.2
+# A section's earlier review chain, kept beside its findings file (`D<NN>-T<NN>-s<N>-chain<k>.md`, the todo kit's
+# `replan`): closed to new passes.
+KEPT_CHAIN = re.compile(r"-s[1-9]\d*-chain[1-9]\d*\.md$", re.IGNORECASE)  # Windows folds the case
 CLEANUP_SECONDS = 10
 # The last lines each one-pass review owes, by --kind: what makes a reply a returned review of that kind.
 FOOTERS = {"completion": ("COMPLETION: complete", "COMPLETION: gaps"),
@@ -198,6 +204,12 @@ def fully_qualified(directory):
     return drive.startswith(("\\\\", "//")) or (len(drive) == 2 and rest[:1] in ("\\", "/"))
 
 
+def _agy_uses_prompt_file(executable, prompt):
+    """Whether an Antigravity invocation passes a prompt-file pointer rather than inline `-p=` text."""
+    shim = Path(executable).suffix.lower() in (".cmd", ".bat")
+    return shim or len(prompt.encode()) > ARGV_PROMPT_LIMIT or len(prompt) > ARGV_PROMPT_LIMIT
+
+
 def command(reviewer, executable, prompt, prompt_path, output_path, timeout, effort=None):
     """The argv and stdin for one read-only review. The model comes only from the pin, and the effort from the pin's
     reviewer or, when the pin has a [schedule], from the step it schedules for this pass (Antigravity takes none).
@@ -212,8 +224,7 @@ def command(reviewer, executable, prompt, prompt_path, output_path, timeout, eff
     text = prompt
     # A Windows .cmd or .bat shim re-parses its arguments through cmd.exe, so prose there could become commands:
     # it only ever gets a pointer to the prompt file. So does a prompt too long for a command line.
-    shim = Path(executable).suffix.lower() in (".cmd", ".bat")
-    if shim or len(prompt.encode()) > ARGV_PROMPT_LIMIT or len(prompt) > ARGV_PROMPT_LIMIT:
+    if _agy_uses_prompt_file(executable, prompt):
         text = f"Follow the review instructions in the file {prompt_path} exactly. Do not modify any file."
     model_flag, sandbox_flag, settings_flag, timeout_flag, prompt_flag = AGY_FLAGS
     return [executable, model_flag, model, sandbox_flag, settings_flag, str(agy_settings_path(output_path)),
@@ -548,6 +559,12 @@ def review(pin, writer, prompt_path, timeout, plan=None, kind="round"):
     appended = bool(lenses) or (three_pass and plan is not None)
     if appended:
         prompt = prompt.rstrip("\n") + lens_block(plan, schedule)
+    # A reconciliation under a recurrence_cap pin also says how often its worst repeat has been reported open.
+    recurrence = three_pass and kind == "reconciliation" and review_pin.recurrence_cap(schedule) is not None
+    if recurrence:
+        prompt = prompt.rstrip("\n") + review_pin.recurrence_block(schedule)
+    # Every dispatched pass receives the single likelihood-weighted severity rubric once, outside the schedule gate.
+    prompt = prompt.rstrip("\n") + review_pin.SEVERITY_RUBRIC
     scheduled_fields = {"effort": effort, "lenses": lenses} if plan else {}
 
     def none(reason):
@@ -563,10 +580,12 @@ def review(pin, writer, prompt_path, timeout, plan=None, kind="round"):
     try:
         stdout_path, message_path = tmp / "stdout.txt", tmp / "last-message.md"
         prompt_file = Path(prompt_path).resolve()
-        if appended:
-            # The pointer an Antigravity shim gets must name the prompt with what the dispatcher appended to it.
+        if reviewer["cli"] == "agy" and _agy_uses_prompt_file(executable, prompt):
+            # Only file-pointer Antigravity invocations read prompt_file; write it atomically with the rubric.
             prompt_file = tmp / "prompt.md"
-            prompt_file.write_text(prompt, encoding="utf-8", newline="\n")
+            stage = tmp / "prompt.md.tmp"
+            stage.write_text(prompt, encoding="utf-8", newline="\n")
+            os.replace(stage, prompt_file)
         argv, stdin_text = command(reviewer, executable, prompt, prompt_file, message_path, timeout, effort)
         if reviewer["cli"] == "agy":
             agy_settings_path(message_path).write_text(json.dumps(AGY_REVIEW_SETTINGS), encoding="utf-8")
@@ -601,10 +620,13 @@ def review(pin, writer, prompt_path, timeout, plan=None, kind="round"):
         # The severity line is what blocking levels, the no-progress count and the stamp read: without it the reply
         # says nothing they can act on.
         undeclared = worst is None
-        if not final or missing or contradicts or undeclared:
+        # Without its RECURRING line a reconciliation would hide a repeating finding from the recurrence stop.
+        unrecurring = recurrence and review_pin.declared_recurring(text) is None
+        if not final or missing or contradicts or undeclared or unrecurring:
             why = ([f"no final {kind} verdict line"] if not final else []) \
                 + ([f"no LENS verdict line for {', '.join(missing)}"] if missing else []) \
                 + (["no HIGHEST line"] if undeclared else []) \
+                + (["no single RECURRING line"] if unrecurring else []) \
                 + ([f"it ends {kind.upper()}: complete but declares HIGHEST: {worst}, which holds the stamp"]
                    if contradicts else [])
             return {**none(f"incomplete: {' and '.join(why)}"), "review": text.strip(), "incomplete": missing}
@@ -667,6 +689,76 @@ CANDIDATE = re.compile(r"[0-9a-f]{40}")
 SKIPPED = re.compile(r"^([a-z0-9][a-z0-9-]*) \((.*)\)$")
 COUNT = re.compile(r"[0-9]{1,%d}" % len(str(MAX_OUTPUT_BYTES + 1)))
 DIGEST = re.compile(r"[0-9a-f]{16}")
+IMPLEMENTED_LINE = re.compile(r"^- Implemented:\s*(.+)$")
+COMMIT_TOKEN = re.compile(r"[0-9a-fA-F]{4,40}")
+REVSPEC_SUFFIX = re.compile(r"(?:[~^](?:[0-9]+|[@!]|-[0-9]*)?)+$")
+REPO_QUALIFIED_REF = re.compile(r"^(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+@(.+)$")
+REF_LABEL_START = re.compile(r"^[ ]{0,3}\[")
+FENCE_OPEN = re.compile(r"^[ ]{0,3}(`{3,}|~{3,})(.*)$")
+BLOCKQUOTE_ONE = re.compile(r"^[ ]{0,3}>")
+LIST_ITEM_ONE = re.compile(r"^[ ]{0,3}(?:[-*+]|\d{1,9}[.)])")
+LIST_PARA_INTERRUPT = re.compile(r"^[ ]{0,3}(?:[-*+]|0{0,8}1[.)])(?:[ \t]+[^ \t].*)$")
+THEMATIC_BREAK = re.compile(r"^[ ]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$")
+SETEXT_UNDERLINE = re.compile(r"^[ ]{0,3}(?:=+|-+)[ \t]*$")
+ATX_HEADING = re.compile(r"^[ ]{0,3}#{1,6}(?:[ \t]|$)")
+ASCII_PUNCT = frozenset("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~")
+CM_ENTITY = re.compile(r"&(?:#[0-9]{1,7}|#[xX][0-9a-fA-F]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});")
+CM_URI_AUTOLINK = re.compile(r"^<[A-Za-z][A-Za-z0-9+.-]{1,31}:[^\s<>]*>$")
+HTML_TYPE1_OPEN = re.compile(r"^[ ]{0,3}<(?:pre|script|style|textarea)(?:[ \t>]|$)", re.IGNORECASE)
+HTML_TYPE1_CLOSE = re.compile(r"</(?:pre|script|style|textarea)>", re.IGNORECASE)
+HTML_TYPE2_OPEN = re.compile(r"^[ ]{0,3}<!--")
+HTML_TYPE3_OPEN = re.compile(r"^[ ]{0,3}<\?")
+HTML_TYPE4_OPEN = re.compile(r"^[ ]{0,3}<![A-Za-z]")
+HTML_TYPE5_OPEN = re.compile(r"^[ ]{0,3}<!\[CDATA\[")
+HTML_TYPE6_OPEN = re.compile(
+    r"^[ ]{0,3}</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|"
+    r"dialog|dir|div|dl|dt|fieldset|figcaption|figure|footer|form|frame|frameset|h1|h2|h3|h4|h5|h6|head|header|hr|"
+    r"html|iframe|legend|li|link|main|menu|menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|"
+    r"table|tbody|td|tfoot|th|thead|title|tr|track|ul)(?:[ \t]|$|/?>)",
+    re.IGNORECASE,
+)
+HTML_TYPE7_OPEN = re.compile(
+    r"^[ ]{0,3}(?!<(?:/)?(?:pre|script|style|textarea)(?:[ \t/>]|$))(?:<[A-Za-z][A-Za-z0-9-]*"
+    r"(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*(?:[ \t]*=[ \t]*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*[ \t]*/?>"
+    r"|</[A-Za-z][A-Za-z0-9-]*[ \t]*>)[ \t]*$",
+    re.IGNORECASE,
+)
+HTML_INLINE_TAG = re.compile(
+    r"<(?:(?P<transparent>/?(?:a|abbr|b|bdi|bdo|cite|code|data|del|dfn|em|i|ins|kbd|mark|q|s|samp|small|span|strong|"
+    r"sub|sup|time|u|var)(?:(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*"
+    r"(?:[ \t]*=[ \t]*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*[ \t]*/?)?"
+    r"|!-->|!--->|!--[\s\S]*?--)"
+    r"|[A-Za-z][A-Za-z0-9-]*(?:[ \t]+[A-Za-z_:][A-Za-z0-9_.:-]*"
+    r"(?:[ \t]*=[ \t]*(?:[^\s\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*[ \t]*/?"
+    r"|/[A-Za-z][A-Za-z0-9-]*[ \t]*"
+    r"|\?[\s\S]*?\?"
+    r"|![A-Za-z][^>]*"
+    r"|!\[CDATA\[[\s\S]*?\]\])>",
+    re.IGNORECASE,
+)
+_CM_WS = r"[ \t\n\r\f]"
+_CM_HTML_ATTRS = (
+    rf"(?:{_CM_WS}+[A-Za-z_:][A-Za-z0-9_.:-]*"
+    rf"(?:{_CM_WS}*={_CM_WS}*(?:[^ \t\n\r\f\"'=<>`]+|'[^']*'|\"[^\"]*\"))?)*"
+)
+CM_HTML_TAG = re.compile(
+    rf"<(?:"
+    rf"[A-Za-z][A-Za-z0-9-]*{_CM_HTML_ATTRS}{_CM_WS}*/?"
+    rf"|/[A-Za-z][A-Za-z0-9-]*{_CM_WS}*"
+    rf"|\?[\s\S]*?\?"
+    rf"|![A-Za-z][^>]*"
+    rf"|!\[CDATA\[[\s\S]*?\]\])>"
+)
+HTML_SCRIPT_STYLE_TAG = re.compile(
+    rf"<(script|style){_CM_HTML_ATTRS}{_CM_WS}*>",
+    re.IGNORECASE,
+)
+HTML_SCRIPT_STYLE_BLOCK = re.compile(
+    rf"<(script|style){_CM_HTML_ATTRS}{_CM_WS}*>[\s\S]*?(?:</\1{_CM_WS}*>|$)",
+    re.IGNORECASE,
+)
+FILED_LINE = re.compile(r"^- Filed: D\d{2} T\d{2} §[1-9]\d*(?![\w§]|\.\d)")
+WRITER_NOTE = re.compile(r"^## Writer note:(.*)$")
 
 
 def raw_lines(text):
@@ -771,7 +863,10 @@ def _read_findings(text):
         if completion:
             end = next((j for j in range(i, len(lines)) if lines[j].startswith("## ")), len(lines))
             entry["notes"] = [line for line in lines[i:end] if line.strip()]
-            i = end
+            tail_end = next((j for j in range(i, len(lines)) if lines[j].startswith(RESERVED)), len(lines))
+            entry["writer_raw"] = lines[i:tail_end]
+            entry["writer_lines"] = [line for line in lines[i:tail_end] if line.strip()]
+            i = tail_end
             found[PASSES[kind][2]].append(entry)
         else:
             found["rounds"].append(entry)
@@ -1004,7 +1099,10 @@ TAKEOVER_SECONDS = 60
 def section_lock_path(record_path):
     """Where the lock of one section's findings file lives: the system's temporary folder, never the repository, so
     a run that is killed leaves nothing in the working tree."""
-    name = os.path.normcase(os.path.abspath(record_path)).encode("utf-8")
+    # realpath, not abspath: a folder reached by its 8.3 short name (GitHub's Windows runner hands out its user folder as RUNNER~1)
+    # and by its own name is one section, so the dispatcher and the todo kit's replan take one lock (tests.yml run
+    # 44492505122).
+    name = os.path.normcase(os.path.realpath(record_path)).encode("utf-8")
     return Path(tempfile.gettempdir()) / f"review-dispatch-{hashlib.sha256(name).hexdigest()[:16]}.lock"
 
 
@@ -1247,6 +1345,39 @@ def lock_section(record_path, timeout):
     atexit.register(_release_held)
 
 
+def section_ref(record_path):
+    """`D<NN> T<NN> §<N>` for a section's findings file (`.../D07-T02-s1.md`), or None."""
+    m = re.fullmatch(r"D(\d{2})-T(\d{2})-s([1-9]\d*)\.md", Path(record_path).name)
+    return f"D{m[1]} T{m[2]} §{m[3]}" if m else None
+
+
+def contract_changed(record_path, before, after):
+    """Whether a reconciliation that ended complete on `after` leaves the chain unsettled, by the todo kit's own rule
+    (`reconciliation_settles`, which `stamp` applies too): its candidate's section contract differs from the failed
+    completion's on `before`. False when the todo kit's library is not beside this script or cannot answer: then
+    nothing here knows the section."""
+    path = ROOT / "scripts" / "lib" / "todo_graph.py"
+    ref = section_ref(record_path)
+    if ref is None or not path.is_file():
+        return False
+    try:
+        spec = importlib.util.spec_from_file_location("_dispatch_todo_graph", path)
+        module = importlib.util.module_from_spec(spec)
+        # Registered before it runs: its dataclasses look their module up there while being defined.
+        sys.modules[spec.name] = module
+        spec.loader.exec_module(module)
+        settles = getattr(module, "reconciliation_settles", None)
+        if settles is not None:
+            return not settles(ROOT, ref, before, after)
+        # A todo kit from before D01 T02 §11 (the kits update apart): its section_contract answers the same question.
+        contract = getattr(module, "section_contract", None)
+        return contract is not None and contract(ROOT, before, ref) != contract(ROOT, after, ref)
+    except (ValueError, OSError, ImportError, SyntaxError):
+        # The library's refusal (a section it cannot find, a commit without the file) or one that does not load: no
+        # contract to compare, so the order stands as the findings file alone says.
+        return False
+
+
 def check_three_pass_order(kind, record_path, candidate, schedule):
     """The order of a three-pass section's passes: the plan review, one round on a candidate descending from it, one
     completion review, then reconciliations only after a completion that returned gaps, each on a candidate
@@ -1257,7 +1388,8 @@ def check_three_pass_order(kind, record_path, candidate, schedule):
     the stamp holds the receipt to the same order. A findings file not named for a section has no order."""
     if not section_record(record_path):
         return
-    found = read_findings(existing_findings(Path(record_path), f"{kind} review"))
+    raw_text = existing_findings(Path(record_path), f"{kind} review")
+    found = read_findings(raw_text)
     if found is None:
         raise Unrecorded(f"{record_path} cannot be read back ({RESERVED_NAMES}), so no {kind} review was run")
     plans = [e for e in found["plans"] if returned_one_pass(e, "plan")]
@@ -1288,11 +1420,17 @@ def check_three_pass_order(kind, record_path, candidate, schedule):
         if len(rounds) != 1 or len(completions) != 1 or not ended_gaps(completions[0]):
             raise Refused("a reconciliation follows one round and a completion review that returned gaps")
         chain = [completions[0], *reconciled]
-        if not ended_gaps(chain[-1]):
+        # A reconciliation that ended complete on a candidate whose contract differs from the failed completion's
+        # cannot be stamped (`stamp` compares the two), so it settles nothing: the section takes another
+        # reconciliation, on a candidate that restores the contract. Without this a section would be stuck for good
+        # (D07 T02 §1, 2026-11-17).
+        unsettled = not ended_gaps(chain[-1]) and contract_changed(record_path, completions[0]["candidate"],
+                                                                    chain[-1]["candidate"])
+        if not ended_gaps(chain[-1]) and not unsettled:
             raise Refused("the section's reconciliation already returned complete; it needs no further pass")
         worst = [declared_highest(e["review"]) for e in chain]
         # Only a pin that names its blocking levels ends the loop this way; without the key every gap is repaired.
-        if "blocking" in schedule and not review_pin.blocks(schedule, worst[-1]):
+        if "blocking" in schedule and not unsettled and not review_pin.blocks(schedule, worst[-1]):
             raise Refused(f"the last pass's worst finding is {worst[-1]}, below the pin's blocking levels "
                           f"({', '.join(schedule['blocking'])}): file its findings and stamp; it takes no further pass")
         cap = pass_cap(schedule)
@@ -1308,9 +1446,1629 @@ def check_three_pass_order(kind, record_path, candidate, schedule):
             if run >= stall:
                 raise Refused(f"the section's last {run} reconciliations made no progress (no_progress_cap {stall}); "
                               f"it stays blocked")
+        recurred = None if unsettled else review_pin.recurrence_stalled(schedule, chain)
+        if recurred:
+            raise Refused(f"a finding that holds the stamp has been reported open in {recurred} passes "
+                          f"(recurrence_cap {schedule['recurrence_cap']}), so repairing it again is not converging; "
+                          f"the section stays blocked for a redesign")
         if not descends(chain[-1]["candidate"], candidate):
             raise Refused(f"the reconciliation's candidate does not descend from the last pass's "
                           f"{chain[-1]['candidate']}")
+        if ended_gaps(chain[-1]) and not _tails_have_resolution(
+            _writer_tails_after(found, chain[-1]), doc_ref_defs=_collect_ref_defs(raw_text.splitlines())
+        ):
+            raise Refused("the findings file has no resolution entry after the last returned gaps pass; append "
+                          "`- Implemented: <plain-text description outside links> in <commit SHA>`, "
+                          "`- Filed: <section ref> (<gap>)`, or `## Writer note: <plain-text reason>` "
+                          "(for a contested grade or rule-exempt finding) before dispatching a reconciliation")
+
+
+def _writer_tails_after(found, last_returned):
+    """Per-pass writer-authored line lists `(writer_lines, writer_raw)` belonging to `last_returned` and each trailing
+    unreturned reconciliation attempt recorded after it, kept separate so an empty `## Writer note:` in one tail
+    cannot borrow a body across a reserved heading from another."""
+    def pair(entry):
+        nonblank = list(entry.get("writer_lines", []))
+        raw = list(entry.get("writer_raw", nonblank))
+        return (nonblank, raw)
+
+    tails = [pair(last_returned)]
+    recons = found["reconciliations"]
+    start = next((idx + 1 for idx, entry in enumerate(recons) if entry is last_returned), 0)
+    for entry in recons[start:]:
+        tails.append(pair(entry))
+    return tails
+
+
+def _tails_have_resolution(tails, doc_ref_defs=None):
+    seen = {}
+    return any(_has_resolution_entry(nonblank, seen, raw, ref_defs=doc_ref_defs) for nonblank, raw in tails)
+
+
+def _norm_ref_label(label):
+    return " ".join(label.split()).casefold()
+
+
+def _parse_link_dest(text, pos):
+    """Parse a CommonMark §6.3 link destination at `pos` (`<...>` or balanced-paren non-space/non-control) with
+    CommonMark §2.4 ASCII-punctuation-only backslash escapes. Returns end index or None when malformed."""
+    n = len(text)
+    if pos >= n:
+        return None
+    if text[pos] == "<":
+        j = pos + 1
+        while j < n and text[j] not in "<>\n":
+            j += 2 if text[j] == "\\" and j + 1 < n and text[j + 1] in ASCII_PUNCT else 1
+        return j + 1 if j < n and text[j] == ">" else None
+    j, depth = pos, 0
+    while j < n and ord(text[j]) > 0x20 and ord(text[j]) != 0x7F:
+        if text[j] == "\\" and j + 1 < n and text[j + 1] in ASCII_PUNCT:
+            j += 2
+            continue
+        if text[j] == "(":
+            depth += 1
+        elif text[j] == ")":
+            if depth == 0:
+                break
+            depth -= 1
+        j += 1
+    return j if j > pos and depth == 0 else None
+
+
+def _parse_link_title(text, pos):
+    """Parse an optional CommonMark link title delimited by `"..."`, `'...'`, or `(...)` at `pos` with CommonMark
+    §2.4 ASCII-punctuation-only backslash escapes. Returns end index or None when malformed."""
+    n = len(text)
+    if pos >= n or text[pos] not in "\"'(":
+        return None
+    opener = text[pos]
+    closer = ")" if opener == "(" else opener
+    j = pos + 1
+    while j < n and text[j] != closer:
+        if opener == "(" and text[j] == "(":
+            return None
+        j += 2 if text[j] == "\\" and j + 1 < n and text[j + 1] in ASCII_PUNCT else 1
+    return j + 1 if j < n and text[j] == closer else None
+
+
+def _expand_leading_tabs(line, start_col=0):
+    """Expand leading spaces and tabs of `line` using CommonMark §2.2 4-column tab stops starting at `start_col`."""
+    col, idx = start_col, 0
+    while idx < len(line) and line[idx] in " \t":
+        col += 4 - (col % 4) if line[idx] == "\t" else 1
+        idx += 1
+    return (" " * (col - start_col)) + line[idx:]
+
+
+def _strip_one_bq(rest, col):
+    """Strip one leading CommonMark blockquote marker `>` from `rest` at global column `col`, expanding leading tabs
+    before and after `>` per CommonMark §2.2 before consuming the optional single space. Returns `(matched, rest, col)`."""
+    expanded = _expand_leading_tabs(rest, col)
+    m = BLOCKQUOTE_ONE.match(expanded)
+    if not m:
+        return False, expanded, col
+    gt_col = col + m.end()
+    after = _expand_leading_tabs(expanded[m.end():], gt_col)
+    if after.startswith(" "):
+        return True, after[1:], gt_col + 1
+    return True, after, gt_col
+
+
+def _strip_containers(line, start_col=0):
+    """Strip leading CommonMark blockquote (`>`) and list-item (`- `, `* `, `+ `, `1. `) container markers from
+    `line` starting at global column `start_col`, expanding leading tabs before and after each marker per
+    CommonMark §2.2 and following §4.1 (thematic breaks take precedence over list markers) and §5.2 (5+ spaces
+    after a list marker consume only 1 space so the remaining 4+ spaces stay an indented code block). Returns
+    `(rest, col, opened_containers)` where each container is `["bq", 0]` or `["list", rel_indent, empty_first]`."""
+    rest, col = line, start_col
+    opened = []
+    while True:
+        matched, next_rest, next_col = _strip_one_bq(rest, col)
+        if matched:
+            opened.append(["bq", 0])
+            rest, col = next_rest, next_col
+            continue
+        expanded = next_rest
+        if THEMATIC_BREAK.match(expanded):
+            rest = expanded
+            break
+        lm = LIST_ITEM_ONE.match(expanded)
+        if lm:
+            marker_end = lm.end()
+            marker_col = col + marker_end
+            after = _expand_leading_tabs(expanded[marker_end:], marker_col)
+            sp_len = len(after) - len(after.lstrip(" "))
+            if sp_len > 0 or after == "":
+                if after.lstrip(" ") == "":
+                    opened.append(["list", marker_end + 1, True])
+                    col += marker_end + 1
+                    rest = ""
+                    break
+                if sp_len <= 4:
+                    opened.append(["list", marker_end + sp_len, False])
+                    col += marker_end + sp_len
+                    rest = after[sp_len:]
+                    continue
+                # CommonMark §5.2: 5+ spaces after list marker means 1 space + indented code (4+ spaces).
+                opened.append(["list", marker_end + 1, False])
+                col += marker_end + 1
+                rest = after[1:]
+                break
+        rest = expanded
+        break
+    return rest, col, opened
+
+
+def _match_containers(line, containers, allow_thematic_exit=True):
+    """Match a prefix of `containers` (each `["bq", 0]` or `["list", rel_indent, empty_first]`) against `line`
+    in exact nesting order, expanding tabs per CommonMark §2.2 and using CommonMark §2.1 ASCII blank-line rules
+    (`" \\t"` only, never U+00A0). A blank line continues through nested list items (stopping only if a blockquote
+    marker is missing); thematic-break precedence (`allow_thematic_exit`) applies only outside leaf blocks.
+    Returns `(matched_count, rest, col, blank_at)`."""
+    rest, col, blank_at = line, 0, None
+    for idx, frame in enumerate(containers):
+        if frame[0] == "bq":
+            matched, next_rest, next_col = _strip_one_bq(rest, col)
+            if not matched:
+                return idx, rest, col, blank_at
+            rest, col = next_rest, next_col
+            if not rest.strip(" \t"):
+                if blank_at is None:
+                    blank_at = idx + 1
+                rest = ""
+        else:
+            if not rest.strip(" \t"):
+                if blank_at is None:
+                    blank_at = idx
+                col += frame[1]
+                rest = ""
+                continue
+            if allow_thematic_exit and THEMATIC_BREAK.match(_expand_leading_tabs(rest, col)):
+                return idx, rest, col, None
+            still_in, next_rest, next_col = _strip_indent(rest, frame[1], col)
+            if not still_in:
+                return idx, rest, col, None
+            rest, col = next_rest, next_col
+    if blank_at is None and not rest.strip(" \t"):
+        blank_at = len(containers)
+    return len(containers), rest, col, blank_at
+
+
+def _fence_step(line, fence, start_col=0):
+    """Track CommonMark §4.5 fenced code blocks (` ``` ` or `~~~`) using §2.2 4-column tab stops. Returns
+    `(new_fence, inside_fence)`."""
+    expanded = _expand_leading_tabs(line, start_col)
+    lead = len(expanded) - len(expanded.lstrip(" "))
+    if lead > 3:
+        return (None, False) if fence is None else (fence, True)
+    stripped = expanded[lead:]
+    if fence is None:
+        m = FENCE_OPEN.match(stripped)
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            return (m.group(1)[0], len(m.group(1))), True
+        return None, False
+    char, length = fence
+    if stripped.startswith(char * length) and stripped.lstrip(char).strip(" \t") == "":
+        return None, True
+    return fence, True
+
+
+def _strip_indent(line, indent, start_col=0):
+    """Return `(still_inside, content, new_col)` for a line inside a container indented by `indent` columns,
+    expanding leading tabs at global column `start_col` per CommonMark §2.2."""
+    if indent <= 0:
+        return True, line, start_col
+    if not line.strip(" \t"):
+        return True, "", start_col + indent
+    expanded = _expand_leading_tabs(line, start_col)
+    lead = len(expanded) - len(expanded.lstrip(" "))
+    if lead < indent:
+        return False, line, start_col
+    return True, expanded[indent:], start_col + indent
+
+
+def _read_ref_continuation(line, containers):
+    """Read a continuation line for a CommonMark §4.7 link reference definition inside `containers`.
+    Returns the expanded continuation text, or None if the line exits an enclosing blockquote, is blank, or starts
+    a block-level interrupt (blockquote, fence, HTML block, ATX heading, Setext underline, thematic break, or list)."""
+    matched, rest, col, blank_at = _match_containers(line, containers, allow_thematic_exit=True)
+    if blank_at is not None:
+        return None
+    exp = _expand_leading_tabs(rest, col)
+    if not exp.strip(" \t") or BLOCKQUOTE_ONE.match(exp) or _fence_step(exp, None, col)[1] \
+            or _html_block_start(exp, True)[0] or ATX_HEADING.match(exp) or THEMATIC_BREAK.match(exp) \
+            or SETEXT_UNDERLINE.match(exp) or LIST_PARA_INTERRUPT.match(exp):
+        return None
+    return exp
+
+
+def _scan_multiline_title(raw_lines, start_line, start_text, start_pos, containers):
+    """Scan a CommonMark link title starting at `(start_line, start_pos)` across consecutive continuation lines
+    inside `containers`. Returns closing line index when valid, else None."""
+    opener = start_text[start_pos]
+    closer = ")" if opener == "(" else opener
+    line_idx = start_line
+    text = start_text
+    pos = start_pos + 1
+    n = len(raw_lines)
+    while True:
+        while pos < len(text) and text[pos] != closer:
+            if opener == "(" and text[pos] == "(":
+                return None
+            pos += 2 if text[pos] == "\\" and pos + 1 < len(text) and text[pos + 1] in ASCII_PUNCT else 1
+        if pos < len(text) and text[pos] == closer:
+            return line_idx if text[pos + 1 :].strip(" \t") == "" else None
+        line_idx += 1
+        if line_idx >= n:
+            return None
+        next_exp = _read_ref_continuation(raw_lines[line_idx], containers)
+        if next_exp is None:
+            return None
+        text, pos = next_exp, 0
+
+
+def _html_block_start(content, in_para):
+    """Detect CommonMark §4.6 HTML block types 1 through 7. Returns `(started, active_end)` where `active_end` is
+    None if the block closed on the same line, `"blank"` for types 6-7 (ended by a blank line), or a callable
+    `closed(line) -> bool` for types 1-5."""
+    if HTML_TYPE1_OPEN.match(content):
+        return True, (None if HTML_TYPE1_CLOSE.search(content) else lambda ln: bool(HTML_TYPE1_CLOSE.search(ln)))
+    if HTML_TYPE2_OPEN.match(content):
+        return True, (None if "-->" in content else lambda ln: "-->" in ln)
+    if HTML_TYPE3_OPEN.match(content):
+        return True, (None if "?>" in content[content.find("<?") + 2 :] else lambda ln: "?>" in ln)
+    if HTML_TYPE4_OPEN.match(content):
+        return True, (None if ">" in content[content.find("<!") + 2 :] else lambda ln: ">" in ln)
+    if HTML_TYPE5_OPEN.match(content):
+        return True, (None if "]]>" in content[content.find("<![CDATA[") + 9 :] else lambda ln: "]]>" in ln)
+    if HTML_TYPE6_OPEN.match(content):
+        return True, "blank"
+    if not in_para and HTML_TYPE7_OPEN.match(content):
+        return True, "blank"
+    return False, None
+
+
+def _scan_ref_label(raw_lines, start_line, content, containers):
+    """Scan a CommonMark §4.7 link reference label `[label]:` starting at `(start_line, content)` across one or more
+    continuation lines inside `containers` (up to 999 label characters, allowing `\\`-escaped brackets and rejecting
+    unescaped `[` or blank/block interrupts). Returns `(label, end_line, rest)` or None."""
+    m = REF_LABEL_START.match(content)
+    if not m:
+        return None
+    line_idx = start_line
+    text = content
+    pos = m.end()
+    parts = []
+    total = 0
+    n = len(raw_lines)
+    while True:
+        seg_start = pos
+        while pos < len(text):
+            ch = text[pos]
+            if ch == "\\" and pos + 1 < len(text):
+                pos += 2
+                continue
+            if ch == "[":
+                return None
+            if ch == "]":
+                parts.append(text[seg_start:pos])
+                label = "".join(parts)
+                if len(label) > 999 or not label.strip(" \t\n") or text[pos + 1 : pos + 2] != ":":
+                    return None
+                return label, line_idx, text[pos + 2 :].lstrip(" \t")
+            pos += 1
+        chunk = text[seg_start:]
+        total += len(chunk) + 1
+        if total > 999:
+            return None
+        parts.append(chunk)
+        parts.append("\n")
+        line_idx += 1
+        if line_idx >= n:
+            return None
+        next_exp = _read_ref_continuation(raw_lines[line_idx], containers)
+        if next_exp is None:
+            return None
+        text, pos = next_exp, 0
+
+
+def _collect_ref_defs(raw_lines):
+    """Collect valid CommonMark link reference definitions from `raw_lines` in linear time, skipping fenced code
+    blocks, all seven CommonMark §4.6 HTML block types, and open paragraphs per CommonMark §4.7 (tracking the exact
+    container nesting stack of blockquotes and list items with §2.1 ASCII blank lines and §2.2 tab stops), and
+    supporting next-line destinations and multiline link titles."""
+    defs = set()
+    containers = []
+    in_para = False
+    fence, fence_containers = None, []
+    html_end, html_containers = None, []
+    i, n = 0, len(raw_lines)
+    while i < n:
+        line = raw_lines[i]
+        if fence is not None:
+            matched, inner, inner_col, _ = _match_containers(line, fence_containers, allow_thematic_exit=False)
+            if matched < len(fence_containers):
+                fence = None
+            else:
+                fence, inside = _fence_step(inner, fence, inner_col)
+                if inside:
+                    for frame in containers[:matched]:
+                        if frame[0] == "list":
+                            frame[2] = False
+                    in_para = False
+                    i += 1
+                    continue
+        if html_end is not None:
+            matched, inner, _, blank_at = _match_containers(line, html_containers, allow_thematic_exit=False)
+            if matched < len(html_containers):
+                html_end = None
+            elif html_end == "blank":
+                if blank_at is not None or not inner.strip(" \t"):
+                    html_end = None
+                    in_para = False
+                    i += 1
+                    continue
+                for frame in containers[:matched]:
+                    if frame[0] == "list":
+                        frame[2] = False
+                in_para = False
+                i += 1
+                continue
+            else:
+                for frame in containers[:matched]:
+                    if frame[0] == "list":
+                        frame[2] = False
+                in_para = False
+                if html_end(inner):
+                    html_end = None
+                i += 1
+                continue
+        matched, base_text, base_col, blank_at = _match_containers(line, containers)
+        if blank_at is not None:
+            # Close any container after the matched prefix, and any empty list item at/after the blank line.
+            containers = containers[:matched]
+            while containers and containers[-1][0] == "list" and containers[-1][2]:
+                containers.pop()
+            in_para = False
+            i += 1
+            continue
+        containers = containers[:matched]
+        for frame in containers:
+            if frame[0] == "list":
+                frame[2] = False
+        content, content_col, opened = _strip_containers(base_text, base_col)
+        if opened:
+            containers.extend(opened)
+            in_para = False
+        if not content.strip(" \t"):
+            in_para = False
+            i += 1
+            continue
+        new_fence, inside = _fence_step(content, None, content_col)
+        if inside:
+            fence, fence_containers = new_fence, [list(f) for f in containers]
+            in_para = False
+            i += 1
+            continue
+        html_started, next_html_end = _html_block_start(content, in_para)
+        if html_started:
+            html_end, html_containers = next_html_end, [list(f) for f in containers]
+            in_para = False
+            i += 1
+            continue
+        if ATX_HEADING.match(content) or THEMATIC_BREAK.match(content) \
+                or (in_para and SETEXT_UNDERLINE.match(content)):
+            in_para = False
+            i += 1
+            continue
+        if len(content) - len(content.lstrip(" ")) >= 4:
+            i += 1
+            continue
+        if in_para:
+            i += 1
+            continue
+        scanned = _scan_ref_label(raw_lines, i, content, containers)
+        if scanned is None:
+            in_para = True
+            i += 1
+            continue
+        label, label_end, rest = scanned
+        start = label_end
+        if not rest:
+            if label_end + 1 >= n:
+                in_para = True
+                i += 1
+                continue
+            next_exp = _read_ref_continuation(raw_lines[label_end + 1], containers)
+            if next_exp is None:
+                in_para = True
+                i += 1
+                continue
+            start = label_end + 1
+            rest = next_exp.lstrip(" \t")
+        dest_end = _parse_link_dest(rest, 0)
+        if dest_end is None:
+            in_para = True
+            i += 1
+            continue
+        if rest[dest_end:].strip(" \t") == "":
+            defs.add(_norm_ref_label(label))
+            in_para = False
+            i = start + 1
+            continue
+        j = dest_end
+        while j < len(rest) and rest[j] in " \t":
+            j += 1
+        if j == dest_end or rest[j] not in "\"'(":
+            in_para = True
+            i += 1
+            continue
+        end_line = _scan_multiline_title(raw_lines, start, rest, j, containers)
+        if end_line is not None:
+            defs.add(_norm_ref_label(label))
+            in_para = False
+            i = end_line + 1
+            continue
+        in_para = True
+        i += 1
+    return defs
+
+
+def _find_close_bracket(text, start, allow_code_spans=True):
+    """Find the matching unescaped `]` starting at `start` (after `[`), skipping `\\`-escaped characters and
+    (when `allow_code_spans`) matched backtick code spans; return -1 if an unescaped `[` or end-of-string is hit."""
+    i, n = start, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n:
+            i += 2
+            continue
+        if allow_code_spans and ch == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            close = _find_closing_ticks(text, j, j - i)
+            if close != -1:
+                i = close + (j - i)
+                continue
+            i = j
+            continue
+        if ch == "[":
+            return -1
+        if ch == "]":
+            return i
+        i += 1
+    return -1
+
+
+def _unwrap_markdown_segments(text, ref_defs=()):
+    """Single-pass CommonMark §6.3/§6.4 bracket-stack unwrapper returning `[(chunk, is_link_label), ...]` so
+    matched link labels resolve their own inline HTML and emphasis scope without letting unmatched `*`/`_`/`~`
+    cross link boundaries, while outer emphasis around links (`**[sha](diff)**`) still pairs cleanly."""
+    out = []  # each (chunk_str, is_link_label)
+    openers = []  # each [is_image, out_index, active, text_index]
+    active_links = []  # subset of openers where not is_image and active (O(N) deactivation)
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n and text[i + 1] in ASCII_PUNCT:
+            out.append((text[i : i + 2], False))
+            i += 2
+            continue
+        if ch == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            close = _find_closing_ticks(text, j, j - i)
+            if close != -1:
+                end = close + (j - i)
+                out.append((text[i:end], False))
+                i = end
+                continue
+            out.append((text[i:j], False))
+            i = j
+            continue
+        if ch == "<":
+            hm = HTML_INLINE_TAG.match(text, i)
+            if hm:
+                out.append((text[i : hm.end()], False))
+                i = hm.end()
+                continue
+        if ch == "!" and i + 1 < n and text[i + 1] == "[":
+            openers.append([True, len(out), True, i + 1])
+            out.append(("![", False))
+            i += 2
+            continue
+        if ch == "[":
+            op = [False, len(out), True, i]
+            openers.append(op)
+            active_links.append(op)
+            out.append(("[", False))
+            i += 1
+            continue
+        if ch == "]" and openers:
+            op = openers.pop()
+            is_image, start_idx, active, br_pos = op
+            if not is_image and active:
+                active_links.pop()
+            if not active:
+                out.append(("]", False))
+                i += 1
+                continue
+            nxt = i + 1
+            end_pos = None
+            cached_label = None
+
+            def get_label():
+                nonlocal cached_label
+                if cached_label is None:
+                    cached_label = "".join(piece for piece, _ in out[start_idx + 1 :])
+                return cached_label
+
+            if nxt < n and text[nxt] == "(":
+                j = nxt + 1
+                while j < n and text[j].isspace():
+                    j += 1
+                if j < n and text[j] == ")":
+                    end_pos = j + 1
+                else:
+                    dest_end = _parse_link_dest(text, j)
+                    if dest_end is not None:
+                        j = dest_end
+                        ws = j
+                        while j < n and text[j].isspace():
+                            j += 1
+                        title_ok = True
+                        if j < n and text[j] != ")":
+                            title_end = None if j == ws else _parse_link_title(text, j)
+                            if title_end is None:
+                                title_ok = False
+                            else:
+                                j = title_end
+                                while j < n and text[j].isspace():
+                                    j += 1
+                        if title_ok and j < n and text[j] == ")":
+                            end_pos = j + 1
+            elif ref_defs and nxt < n and text[nxt] == "[":
+                close_ref = _find_close_bracket(text, nxt + 1, allow_code_spans=False)
+                if close_ref != -1:
+                    ref_id = text[nxt + 1 : close_ref]
+                    if ref_id:
+                        lookup = _norm_ref_label(ref_id)
+                        if lookup in ref_defs:
+                            end_pos = close_ref + 1
+                    elif i - br_pos <= 1000:
+                        lookup = _norm_ref_label(get_label())
+                        if lookup and lookup in ref_defs:
+                            end_pos = close_ref + 1
+                elif i - br_pos <= 1000:
+                    lbl = get_label()
+                    if lbl.strip(" \t") and _norm_ref_label(lbl) in ref_defs:
+                        end_pos = nxt
+            elif ref_defs and i - br_pos <= 1000:
+                lbl = get_label()
+                if lbl.strip(" \t") and _norm_ref_label(lbl) in ref_defs:
+                    end_pos = nxt
+            if end_pos is not None:
+                if is_image:
+                    out[start_idx:] = [(" ", False)]
+                else:
+                    out[start_idx:] = [(get_label(), True)]
+                    for prev_op in active_links:
+                        prev_op[2] = False
+                    active_links.clear()
+                i = end_pos
+                continue
+        out.append((ch, False))
+        i += 1
+    merged, buf = [], []
+    for chunk, is_lbl in out:
+        if is_lbl:
+            if buf:
+                merged.append(("".join(buf), False))
+                buf = []
+            merged.append((chunk, True))
+        else:
+            buf.append(chunk)
+    if buf:
+        merged.append(("".join(buf), False))
+    return merged
+
+
+def _unwrap_markdown_links(text, ref_defs=()):
+    """Replace CommonMark inline/reference links with visible label text and images with a space."""
+    return "".join(chunk for chunk, _ in _unwrap_markdown_segments(text, ref_defs))
+
+
+def _is_outer_unicode_punct(ch):
+    return ord(ch) > 127 and unicodedata.category(ch).startswith("P")
+
+
+def _strip_outer_url_punct(raw):
+    i, j = 0, len(raw)
+    while i < j and (raw[i] in ".,:;()<>\"'!?" or _is_outer_unicode_punct(raw[i])):
+        i += 1
+    while j > i and (raw[j - 1] in ".,:;()<>\"'!?" or _is_outer_unicode_punct(raw[j - 1])):
+        j -= 1
+    return raw[i:j]
+
+
+def _has_domain_host(rest):
+    """True when `rest` starts with a valid dotted domain host (ASCII or IDN) before any `/`, `?`, `#`, or `:`."""
+    end = len(rest)
+    for sep in ("/", "?", "#", ":"):
+        pos = rest.find(sep)
+        if pos != -1 and pos < end:
+            end = pos
+    host = rest[:end]
+    labels = host.split(".")
+    if len(labels) < 2 or any(not lbl for lbl in labels):
+        return False
+    for idx, lbl in enumerate(labels):
+        allow_underscore = idx < len(labels) - 2
+        has_alnum = False
+        for ch in lbl:
+            if ch == "-":
+                continue
+            if ch == "_":
+                if not allow_underscore:
+                    return False
+                continue
+            if ch.isalnum():
+                has_alnum = True
+            elif unicodedata.category(ch) in ("Mn", "Mc"):
+                continue
+            else:
+                return False
+        if not has_alnum:
+            return False
+    return True
+
+
+def _is_www_url(trimmed):
+    """True when `trimmed` is a GFM §6.9 / IDN extended `www.` autolink (`www.<domain>[:/?#...]`)."""
+    return len(trimmed) >= 5 and trimmed[:4].lower() == "www." and _has_domain_host(trimmed[4:])
+
+
+def _is_proto_rel_url(trimmed):
+    """True when `trimmed` is a protocol-relative URL (`//<host>[:/?#...]`), including single-label hosts such as
+    `//localhost/commit/...` when followed by `/`, `?`, `#`, or `:`."""
+    if len(trimmed) < 5 or not trimmed.startswith("//"):
+        return False
+    rest = trimmed[2:]
+    if _has_domain_host(rest):
+        return True
+    end = len(rest)
+    for sep in ("/", "?", "#", ":"):
+        pos = rest.find(sep)
+        if pos != -1 and pos < end:
+            end = pos
+    if end == 0 or end == len(rest):
+        return False
+    host = rest[:end]
+    return all(ch == "-" or ch.isalnum() or unicodedata.category(ch) in ("Mn", "Mc") for ch in host) and any(
+        ch.isalnum() for ch in host
+    )
+
+
+def _strip_outer_angle_punct(raw):
+    i, j = 0, len(raw)
+    while i < j and (raw[i] in ".,:;()\"'!?" or _is_outer_unicode_punct(raw[i])):
+        i += 1
+    while j > i and (raw[j - 1] in ".,:;()\"'!?" or _is_outer_unicode_punct(raw[j - 1])):
+        j -= 1
+    return raw[i:j]
+
+
+def _is_email_token(trimmed):
+    """True when `trimmed` is a CommonMark §6.5 / GFM §6.9 email autolink (`user@domain.tld`)."""
+    if "@" not in trimmed or "/" in trimmed:
+        return False
+    local, _, domain = trimmed.partition("@")
+    if not local or not domain or "@" in domain:
+        return False
+    if not all(ch.isalnum() or ch in ".!#$%&'*+/=?^_`{|}~-" for ch in local):
+        return False
+    return _has_domain_host(domain)
+
+
+def _is_url_token(raw):
+    """True when `raw` is a scheme URL (`://`), protocol-relative URL (`//<host>...`), GFM `www.<host>...` link,
+    CommonMark §6.5 angle-bracket URI autolink (`<scheme:...>`), or email/mailto autolink."""
+    if "://" in raw:
+        return True
+    angle = _strip_outer_angle_punct(raw)
+    if angle and CM_URI_AUTOLINK.fullmatch(angle):
+        return True
+    trimmed = _strip_outer_url_punct(raw)
+    if not trimmed:
+        return False
+    if trimmed.lower().startswith("mailto:") and "@" in trimmed:
+        return True
+    return _is_www_url(trimmed) or _is_proto_rel_url(trimmed) or _is_email_token(trimmed)
+
+
+def _strip_paired_md(raw):
+    """Strip outer ASCII and Unicode sentence punctuation (never leading `.` or `:`, ASCII brackets, or git revspec
+    operators `~`/`^`/`^!`) and matched inline-code backticks (` `` `, `` ` ``). Span-level emphasis (`*`, `_`, `~~`)
+    is already resolved by `_strip_inline_emphasis_segments` respecting link boundaries."""
+    i, j = 0, len(raw)
+    while i < j and (raw[i] in ",;()<>\"'" or _is_outer_unicode_punct(raw[i])):
+        i += 1
+    while j > i and (raw[j - 1] in ".,:;()<>\"'?" or _is_outer_unicode_punct(raw[j - 1])
+                     or (raw[j - 1] == "!" and not raw[:j].endswith("^!"))):
+        j -= 1
+    tok = raw[i:j]
+    changed = True
+    while changed and tok:
+        changed = False
+        for mark in ("``", "`"):
+            if len(tok) > 2 * len(mark) and tok.startswith(mark) and tok.endswith(mark):
+                tok = tok[len(mark) : -len(mark)]
+                changed = True
+                break
+    return tok
+
+
+def _is_commit_in_git(tok, seen):
+    key = ("commit", tok.lower())
+    if key not in seen:
+        seen[key] = git("cat-file", "-e", f"{tok}^{{commit}}").returncode == 0
+    return seen[key]
+
+
+def _is_revspec_in_git(expr, seen):
+    if not expr or expr.startswith("-"):
+        return False
+    key = ("rev", expr)
+    if key not in seen:
+        if expr.startswith(":/"):
+            done = git("rev-parse", "--verify", "--quiet", expr)
+            sha = done.stdout.decode("ascii", "replace").strip() if done.returncode == 0 else ""
+            seen[key] = bool(sha) and _is_commit_in_git(sha, seen)
+        else:
+            seen[key] = git("rev-parse", "--verify", "--quiet", f"{expr}^{{commit}}").returncode == 0
+    return seen[key]
+
+
+def _repo_refs(seen):
+    if "__refs__" not in seen:
+        done = git("for-each-ref", "--format=%(refname:short)%0a%(refname)")
+        text = done.stdout.decode("utf-8", "replace") if done.returncode == 0 else ""
+        names = {line.strip() for line in text.splitlines() if line.strip()}
+        names.add("HEAD")
+        seen["__refs__"] = names
+    return seen["__refs__"]
+
+
+def _is_commit_ref_token(raw, seen):
+    """True when `raw` is purely a URL (`://` or `www.`) or git commit reference / branch / tag / reflog selector /
+    range / repo-qualified ref / list (including pairs joined by arrows, punctuation, slashes, colons, or hyphens
+    with zero prose words). Iterative (no recursion on nested qualifiers)."""
+    if _is_url_token(raw):
+        return True
+    stripped = _strip_paired_md(raw)
+    if not stripped:
+        return False
+    rm = REPO_QUALIFIED_REF.fullmatch(stripped)
+    if rm:
+        stripped = rm.group(1)
+        if not stripped:
+            return False
+    refs = _repo_refs(seen)
+    if stripped in refs:
+        return True
+    if stripped.startswith(":/"):
+        return _is_revspec_in_git(stripped, seen)
+
+    def piece_is_ref(piece):
+        pm = REPO_QUALIFIED_REF.fullmatch(piece)
+        if pm:
+            piece = pm.group(1)
+        base = REVSPEC_SUFFIX.sub("", piece.lstrip("^"))
+        if base and base in refs:
+            return True
+        if base and COMMIT_TOKEN.fullmatch(base) and (len(base) >= 7 or _is_commit_in_git(base, seen)):
+            return True
+        if base and base.count("{") == base.count("}") and _is_revspec_in_git(base, seen):
+            return True
+        if piece.count("{") == piece.count("}") and _is_revspec_in_git(piece.lstrip("^"), seen):
+            return True
+        return False
+
+    if piece_is_ref(stripped):
+        return True
+    pieces = [p for p in re.split(r"(?:->|=>|\.{2,3}|[,;]|[^\w\s~^@{}:/.-]+)", stripped) if p]
+    if not pieces:
+        return False
+    for piece in pieces:
+        if piece_is_ref(piece):
+            continue
+        if any(ch in piece for ch in "/:-") and "{" not in piece:
+            sub = [s for s in re.split(r"[/:-]", piece) if s]
+            if sub and all(piece_is_ref(s) for s in sub):
+                continue
+        return False
+    return True
+
+
+def _split_plain_revspecs(text):
+    """Split a backtick-free segment on whitespace and outer Unicode punctuation while keeping closed Git brace
+    selectors (`@{...}`, `^{...}`), `:/...` commit-message search tokens, and URLs (`://` or `www.`) intact."""
+    tokens, buf = [], []
+    in_url = False
+    lead_delims = 0
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch in "@^" and i + 1 < n and text[i + 1] == "{":
+            close = text.find("}", i + 2)
+            if close != -1:
+                buf.append(text[i : close + 1])
+                i = close + 1
+                continue
+        is_search = len(buf) >= 2 and buf[0] == ":" and buf[1] == "/"
+        if ch.isspace() or (_is_outer_unicode_punct(ch) and not is_search and not in_url):
+            if buf:
+                tokens.append("".join(buf))
+                buf = []
+            in_url = False
+            lead_delims = 0
+        else:
+            if len(buf) == lead_delims and ch in "(\"'<":
+                lead_delims += 1
+            buf.append(ch)
+            if not in_url:
+                if (ch == "/" and len(buf) >= 4 and buf[-3:] == [":", "/", "/"]
+                        and buf[-4].isascii() and (buf[-4].isalnum() or buf[-4] in "+-.")):
+                    in_url = True
+                elif ch == "/" and len(buf) == lead_delims + 2 and buf[-2:] == ["/", "/"]:
+                    in_url = True
+                elif ch == "." and len(buf) == lead_delims + 4 and "".join(buf[-4:-1]).lower() == "www":
+                    in_url = True
+        i += 1
+    if buf:
+        tokens.append("".join(buf))
+    return tokens
+
+
+def _find_closing_ticks(text, start, count):
+    """Find the next exact run of `count` backticks at or after `start` (CommonMark §6.1), or -1."""
+    i, n = start, len(text)
+    while i < n:
+        if text[i] == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            if j - i == count:
+                return i
+            i = j
+        else:
+            i += 1
+    return -1
+
+
+def _decode_cm_entity(match):
+    """Decode one CommonMark §2.5 entity or numeric character reference without discarding control codes."""
+    tok = match.group(0)
+    if tok.startswith("&#"):
+        code = int(tok[3:-1], 16) if tok[2] in "xX" else int(tok[2:-1], 10)
+        if code == 0 or code > 0x10FFFF or 0xD800 <= code <= 0xDFFF:
+            return "\ufffd"
+        return chr(code)
+    return html.unescape(tok)
+
+
+def _split_revspec_tokens(text):
+    """Split `text` on whitespace while isolating matched CommonMark inline code spans (`` `...` ``) so Git brace
+    selectors never cross code-span boundaries, inner commands like `` `git show <sha>` `` expose bare SHA tokens,
+    inline-code selectors like `` `HEAD@{1 minute ago}` `` stay intact, and non-whitespace characters directly
+    adjacent to a code span (such as ``[`<sha>`][ref]`` or `` `<sha>`~ ``) stay attached to the adjacent token."""
+    tokens = []
+    glued = False
+
+    def push_segment(seg, is_code):
+        nonlocal glued
+        if not seg:
+            if not is_code:
+                glued = False
+            return
+        if is_code and len(seg) >= 2 and seg[0] == " " and seg[-1] == " " and seg.strip(" "):
+            seg = seg[1:-1]
+        elif not is_code and "&" in seg:
+            seg = CM_ENTITY.sub(_decode_cm_entity, seg)
+        parts = _split_plain_revspecs(seg)
+        if not parts:
+            glued = False
+            return
+        lead_ws = seg[0].isspace() or _is_outer_unicode_punct(seg[0])
+        trail_ws = seg[-1].isspace() or _is_outer_unicode_punct(seg[-1])
+        if glued and not lead_ws and tokens:
+            tokens[-1] += parts[0]
+            tokens.extend(parts[1:])
+        else:
+            tokens.extend(parts)
+        glued = not trail_ws
+
+    plain_start, i, n = 0, 0, len(text)
+    while i < n:
+        if text[i] == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            close = _find_closing_ticks(text, j, j - i)
+            if close != -1:
+                if i > plain_start:
+                    push_segment(text[plain_start:i], False)
+                push_segment(text[j:close], True)
+                i = close + (j - i)
+                plain_start = i
+                continue
+            i = j
+            continue
+        i += 1
+    if plain_start < n:
+        push_segment(text[plain_start:], False)
+    return tokens
+
+
+def _all_commit_refs(tokens, seen):
+    """Iterative bottom-up check: True when every token in `tokens` is covered by git commit references, URLs,
+    ranges, reflog selectors, and/or multiword `:/...` commit-message search selectors (zero prose, no recursion)."""
+    n = len(tokens)
+    dp = [False] * (n + 1)
+    dp[n] = True
+    for k in range(n - 1, -1, -1):
+        tok = tokens[k]
+        if not any(ch.isalnum() for ch in tok):
+            dp[k] = dp[k + 1]
+            continue
+        stripped = _strip_paired_md(tok)
+        if stripped.startswith(":/"):
+            limit = next((m for m in range(k + 1, n) if _strip_paired_md(tokens[m]).startswith(":/")), n)
+            for end in range(limit, k, -1):
+                if dp[end] and _is_revspec_in_git(_strip_paired_md(" ".join(tokens[k:end])), seen):
+                    dp[k] = True
+                    break
+        elif dp[k + 1] and _is_commit_ref_token(tok, seen):
+            dp[k] = True
+    return dp[0]
+
+
+def _expand_commit_sep_tokens(tokens, seen):
+    """Expand comma/semicolon-separated commit lists (such as ``[`sha1`](/a),[`sha2`](/b)``) and slash-separated
+    pure-commit lists (such as `` `sha1`/`sha2` ``) while leaving URLs, file paths (`src/<sha>`), brace selectors,
+    and `:/` search selectors untouched."""
+    out = []
+    for raw in tokens:
+        if _is_url_token(raw) or "{" in raw or "}" in raw or raw.startswith(":/"):
+            out.append(raw)
+            continue
+        if "," in raw or ";" in raw:
+            sub = [p for p in re.split(r"[,;]", raw) if p]
+            if len(sub) > 1 and any(
+                "/" not in p and COMMIT_TOKEN.fullmatch(_strip_paired_md(p))
+                and _is_commit_in_git(_strip_paired_md(p), seen)
+                for p in sub
+            ):
+                out.extend(sub)
+                continue
+        if "/" in raw:
+            sub = raw.split("/")
+            if len(sub) > 1 and all(sub) and all(
+                COMMIT_TOKEN.fullmatch(_strip_paired_md(p)) and _is_commit_in_git(_strip_paired_md(p), seen)
+                for p in sub
+            ):
+                out.extend(sub)
+                continue
+        out.append(raw)
+    return out
+
+
+def _strip_inline_html(text):
+    """Strip CommonMark §6.6 inline HTML tags and comments in leftmost-first order alongside CommonMark §6.1 backtick
+    code spans (so backticks inside HTML comments stay hidden while tags inside code spans stay literal). Transparent
+    inline phrasing tags (`<a>`, `<code>`, `<em>`, etc.) and HTML comments (`<!-- ... -->`) become empty string;
+    replaced and block HTML elements (`<img>`, `<br>`, etc.) become a space."""
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            close = _find_closing_ticks(text, j, j - i)
+            if close != -1:
+                end = close + (j - i)
+                out.append(text[i:end])
+                i = end
+                continue
+            out.append(text[i:j])
+            i = j
+            continue
+        if ch == "<":
+            m = HTML_INLINE_TAG.match(text, i)
+            if m:
+                out.append("" if m.group("transparent") else " ")
+                i = m.end()
+                continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _strip_inline_emphasis(text):
+    """Strip matched span-level CommonMark/GFM emphasis wrappers (`***`, `**`, `*`, `___`, `__`, `_`, `~~`) outside
+    matched backtick code spans and backslash escapes, respecting flanking rules (and word-boundary rules for `_`)
+    so multi-word emphasized links like `[**fixed in <sha>**](diff)` expose bare SHA tokens while unpaired `**`/`~`
+    and intraword underscores (`fetch_head`) stay untouched."""
+    out = []
+    stack = []  # each [char, count, out_index]
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\\" and i + 1 < n and text[i + 1] in ASCII_PUNCT:
+            out.append(text[i : i + 2])
+            i += 2
+            continue
+        if ch == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            close = _find_closing_ticks(text, j, j - i)
+            if close != -1:
+                end = close + (j - i)
+                out.append(text[i:end])
+                i = end
+                continue
+            out.append(text[i:j])
+            i = j
+            continue
+        if ch in "*_~":
+            j = i
+            while j < n and text[j] == ch:
+                j += 1
+            run = j - i
+            if ch == "~" and run != 2:
+                out.append(text[i:j])
+                i = j
+                continue
+            before = text[i - 1] if i > 0 else " "
+            after = text[j] if j < n else " "
+            can_open = not after.isspace() and (ch != "_" or not before.isalnum())
+            can_close = not before.isspace() and (ch != "_" or not after.isalnum())
+            rem = run
+            if can_close and stack:
+                # Match innermost compatible opener runs of the same delimiter character.
+                while rem > 0:
+                    match_idx = None
+                    for k in range(len(stack) - 1, -1, -1):
+                        if stack[k][0] == ch and (ch != "~" or stack[k][1] == rem):
+                            match_idx = k
+                            break
+                    if match_idx is None:
+                        break
+                    op_ch, op_cnt, op_out = stack[match_idx]
+                    take = min(rem, op_cnt)
+                    out[op_out] = op_ch * (op_cnt - take)
+                    if op_cnt == take:
+                        del stack[match_idx:]
+                    else:
+                        stack[match_idx][1] -= take
+                        del stack[match_idx + 1 :]
+                    rem -= take
+            if rem > 0:
+                if can_open and (ch != "~" or rem == 2):
+                    stack.append([ch, rem, len(out)])
+                out.append(ch * rem)
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _should_separate_link_boundary(pieces, left_ch, right_ch, seen):
+    """True when a space should separate an adjacent outer segment and link-label segment so standalone linked SHAs
+    next to prose or sentence punctuation stay tokenizable while paths, revspecs, ranges, `<rev>:<path>` expressions,
+    and malformed emphasis stay glued."""
+    if left_ch.isspace() or right_ch.isspace():
+        return False
+    if left_ch in "/@~^*-_" or right_ch in "/@.~^*-_:":
+        return False
+    if left_ch == ".":
+        # Separate after a single sentence-ending period (e.g. `Corrected parser.[sha](diff)`), never after `..`
+        # ranges or leading dotfiles (`.sha`).
+        tail = (pieces[-2] if len(pieces) >= 2 else "") + pieces[-1]
+        if len(tail) < 2:
+            return False
+        before_dot = tail[-2]
+        return before_dot != "." and (
+            before_dot.isalnum() or unicodedata.category(before_dot).startswith("M") or before_dot in ")]\"'"
+        )
+    if left_ch == ":":
+        # Separate after a prose colon (`fixed:[sha](diff)`), never after a Git `<rev>:` or index `:0:` prefix.
+        # Walk backwards only to the preceding whitespace so repeated `:` links stay O(N).
+        chars_rev = []
+        for piece in reversed(pieces):
+            stop = False
+            for ch in reversed(piece):
+                if ch.isspace():
+                    stop = True
+                    break
+                chars_rev.append(ch)
+            if stop:
+                break
+        prefix = "".join(reversed(chars_rev))[:-1]
+        if not prefix or prefix.startswith(":") or prefix.isdigit() or prefix.endswith(":"):
+            return False
+        if seen is not None:
+            if prefix in _repo_refs(seen):
+                return False
+            if COMMIT_TOKEN.fullmatch(prefix) and _is_commit_in_git(prefix, seen):
+                return False
+            if _is_revspec_in_git(prefix, seen):
+                return False
+        return True
+    return True
+
+
+def _strip_inline_emphasis_segments(segments, seen=None):
+    """Strip matched span-level CommonMark/GFM emphasis wrappers (`***`, `**`, `*`, `___`, `__`, `_`, `~~`) across
+    outer `(chunk, False)` segments while treating link-label `(chunk, True)` segments as their own already-resolved
+    scope so unmatched `*`/`_`/`~` never pair across link boundaries. Returns `(visible_all, visible_outer)` where
+    `visible_outer` omits link-label text so repair descriptions must include plain text outside Markdown links."""
+    resolved = [(chunk if not is_lbl else _strip_inline_emphasis(_strip_inline_html(chunk)), is_lbl)
+                for chunk, is_lbl in segments]
+    # Flatten with per-character segment ownership (sid > 0 for link labels, 0 for outer text) so outer flanking
+    # checks see exact neighbor characters while link-label boundaries remain observable when reassembling.
+    chars = []
+    seg_ids = []
+    next_lbl = 1
+    for chunk, is_lbl in resolved:
+        text = chunk if is_lbl else _strip_inline_html(chunk)
+        sid = next_lbl if is_lbl else 0
+        if is_lbl:
+            next_lbl += 1
+        for ch in text:
+            chars.append(ch)
+            seg_ids.append(sid)
+    flat = "".join(chars)
+    out = []  # each [text, sid]
+    stack = []  # each [char, count, out_index]
+    i, n = 0, len(flat)
+    while i < n:
+        if seg_ids[i]:
+            out.append([flat[i], seg_ids[i]])
+            i += 1
+            continue
+        ch = flat[i]
+        if ch == "\\" and i + 1 < n and not seg_ids[i + 1] and flat[i + 1] in ASCII_PUNCT:
+            out.append([flat[i : i + 2], 0])
+            i += 2
+            continue
+        if ch == "`":
+            j = i
+            while j < n and not seg_ids[j] and flat[j] == "`":
+                j += 1
+            close = _find_closing_ticks(flat, j, j - i)
+            if close != -1 and not any(seg_ids[j : close + (j - i)]):
+                end = close + (j - i)
+                out.append([flat[i:end], 0])
+                i = end
+                continue
+            out.append([flat[i:j], 0])
+            i = j
+            continue
+        if ch in "*_~":
+            j = i
+            while j < n and not seg_ids[j] and flat[j] == ch:
+                j += 1
+            run = j - i
+            if ch == "~" and run != 2:
+                out.append([flat[i:j], 0])
+                i = j
+                continue
+            before = flat[i - 1] if i > 0 else " "
+            after = flat[j] if j < n else " "
+            can_open = not after.isspace() and (ch != "_" or not before.isalnum())
+            can_close = not before.isspace() and (ch != "_" or not after.isalnum())
+            rem = run
+            if can_close and stack:
+                while rem > 0:
+                    match_idx = None
+                    for k in range(len(stack) - 1, -1, -1):
+                        if stack[k][0] == ch and (ch != "~" or stack[k][1] == rem):
+                            match_idx = k
+                            break
+                    if match_idx is None:
+                        break
+                    op_ch, op_cnt, op_out = stack[match_idx]
+                    take = min(rem, op_cnt)
+                    out[op_out][0] = op_ch * (op_cnt - take)
+                    if op_cnt == take:
+                        del stack[match_idx:]
+                    else:
+                        stack[match_idx][1] -= take
+                        del stack[match_idx + 1 :]
+                    rem -= take
+            if rem > 0:
+                if can_open and (ch != "~" or rem == 2):
+                    stack.append([ch, rem, len(out)])
+                out.append([ch * rem, 0])
+            i = j
+            continue
+        out.append([ch, 0])
+        i += 1
+    pieces, outer_pieces, prev_text, prev_sid, saw_link = [], [], "", None, False
+    for text, sid in out:
+        if not text:
+            continue
+        if prev_sid is not None and sid != prev_sid and (prev_sid or sid):
+            if _should_separate_link_boundary(pieces, prev_text[-1], text[0], seen):
+                pieces.append(" ")
+        pieces.append(text)
+        if sid == 0:
+            if saw_link and outer_pieces and not outer_pieces[-1][-1].isspace() and not text[0].isspace():
+                outer_pieces.append(" ")
+            outer_pieces.append(text)
+            saw_link = False
+        else:
+            saw_link = True
+        prev_text, prev_sid = text, sid
+    return "".join(pieces), "".join(outer_pieces)
+
+
+def _strip_comments_line(line, in_comment=False, allow_multiline=True):
+    """Strip HTML comments (`<!-- ... -->`) from `line`, preserving backtick code spans and visible HTML elements
+    (such as `<img>`). When `allow_multiline` is True, an unclosed `<!--` carries `in_comment=True` across lines;
+    when False (single-line ATX heading titles), an unclosed `<!--` stays literal per CommonMark §6.6."""
+    out = []
+    i, n = 0, len(line)
+    while i < n:
+        if in_comment:
+            close = line.find("-->", i)
+            if close == -1:
+                return "".join(out), True
+            in_comment = False
+            i = close + 3
+            continue
+        if line[i] == "`":
+            j = i
+            while j < n and line[j] == "`":
+                j += 1
+            close = _find_closing_ticks(line, j, j - i)
+            if close != -1:
+                end = close + (j - i)
+                out.append(line[i:end])
+                i = end
+                continue
+            out.append(line[i:j])
+            i = j
+            continue
+        if line.startswith("<!--", i):
+            if line.startswith("<!-->", i):
+                i += 5
+                continue
+            if line.startswith("<!--->", i):
+                i += 6
+                continue
+            close = line.find("-->", i + 4)
+            if close == -1:
+                if allow_multiline:
+                    return "".join(out), True
+                out.append(line[i : i + 4])
+                i += 4
+                continue
+            i = close + 3
+            continue
+        out.append(line[i])
+        i += 1
+    return "".join(out), False
+
+
+def _has_visible_note_content(text, allow_multiline_comment=True):
+    """True when `text` (a `## Writer note:` title or collected body) carries plain-text Markdown prose or code
+    (at least one non-whitespace decoded text character or matched backtick code span) after stripping HTML comments,
+    `<script>`/`<style>` blocks, and complete CommonMark §6.6 HTML tags (raw HTML elements and widgets without prose
+    do not satisfy the guard, and no HTML5 layout or CSS evaluation is performed)."""
+    if not text.strip():
+        return False
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "`":
+            j = i
+            while j < n and text[j] == "`":
+                j += 1
+            close = _find_closing_ticks(text, j, j - i)
+            if close != -1:
+                return True
+            return True
+        if text.startswith("<!--", i):
+            if text.startswith("<!-->", i):
+                i += 5
+                continue
+            if text.startswith("<!--->", i):
+                i += 6
+                continue
+            close = text.find("-->", i + 4)
+            if close == -1:
+                if allow_multiline_comment:
+                    return False
+                return True
+            i = close + 3
+            continue
+        if ch == "<":
+            m_ss = HTML_SCRIPT_STYLE_BLOCK.match(text, i)
+            if m_ss:
+                i = m_ss.end()
+                continue
+            m_tag = CM_HTML_TAG.match(text, i)
+            if m_tag:
+                i = m_tag.end()
+                continue
+            return True
+        if ch == "&":
+            m_ent = CM_ENTITY.match(text, i)
+            if m_ent:
+                if _decode_cm_entity(m_ent).strip():
+                    return True
+                i = m_ent.end()
+                continue
+            return True
+        return True
+    return False
+
+
+def _advance_html_tag_state(line, state):
+    """Advance multiline HTML comment, open-tag/attribute, `<script>`/`<style>`, processing-instruction (`<?...?>`),
+    CDATA (`<![CDATA[...]]>`), and declaration (`<!NAME ...>`) state across `line` (outside code spans) so `## `
+    inside any open CommonMark §6.6 raw-HTML construct does not split a `## Writer note:` body early."""
+    in_comment, in_open_tag, tag_quote, tag_buf, in_script_style, in_pi, in_cdata, in_decl = state
+    i, n = 0, len(line)
+    while i < n:
+        if in_script_style is not None:
+            m_close = re.search(rf"</{in_script_style}[ \t\n\r\f]*>", line[i:], re.IGNORECASE)
+            if not m_close:
+                break
+            in_script_style = None
+            i += m_close.end()
+            continue
+        if in_comment:
+            close = line.find("-->", i)
+            if close == -1:
+                break
+            in_comment = False
+            i = close + 3
+            continue
+        if in_pi:
+            close = line.find("?>", i)
+            if close == -1:
+                break
+            in_pi = False
+            i = close + 2
+            continue
+        if in_cdata:
+            close = line.find("]]>", i)
+            if close == -1:
+                break
+            in_cdata = False
+            i = close + 3
+            continue
+        if in_decl:
+            close = line.find(">", i)
+            if close == -1:
+                break
+            in_decl = False
+            i = close + 1
+            continue
+        if in_open_tag:
+            ch = line[i]
+            tag_buf += ch
+            if tag_quote:
+                if ch == tag_quote:
+                    tag_quote = None
+            elif ch in ('"', "'"):
+                tag_quote = ch
+            elif ch == ">":
+                in_open_tag = False
+                m_ss = HTML_SCRIPT_STYLE_TAG.fullmatch(tag_buf)
+                if m_ss:
+                    in_script_style = m_ss.group(1).lower()
+                tag_buf = ""
+            i += 1
+            continue
+        if line[i] == "`":
+            j = i
+            while j < n and line[j] == "`":
+                j += 1
+            close = _find_closing_ticks(line, j, j - i)
+            if close != -1:
+                i = close + (j - i)
+                continue
+            i = j
+            continue
+        if line.startswith("<!--", i):
+            if line.startswith("<!-->", i):
+                i += 5
+                continue
+            if line.startswith("<!--->", i):
+                i += 6
+                continue
+            close = line.find("-->", i + 4)
+            if close == -1:
+                in_comment = True
+                break
+            i = close + 3
+            continue
+        if line.startswith("<![CDATA[", i):
+            close = line.find("]]>", i + 9)
+            if close == -1:
+                in_cdata = True
+                break
+            i = close + 3
+            continue
+        if line.startswith("<?", i):
+            close = line.find("?>", i + 2)
+            if close == -1:
+                in_pi = True
+                break
+            i = close + 2
+            continue
+        if line.startswith("<!", i) and i + 2 < n and line[i + 2].isascii() and line[i + 2].isalpha():
+            close = line.find(">", i + 3)
+            if close == -1:
+                in_decl = True
+                break
+            i = close + 1
+            continue
+        if line[i] == "<" and i + 1 < n and ((line[i + 1].isascii() and line[i + 1].isalpha()) or line[i + 1] == "/"):
+            in_open_tag = True
+            tag_quote = None
+            tag_buf = line[i : i + 2]
+            i += 2
+            continue
+        i += 1
+    if in_open_tag:
+        tag_buf += "\n"
+    return (in_comment, in_open_tag, tag_quote, tag_buf, in_script_style, in_pi, in_cdata, in_decl)
+
+
+def _has_resolution_entry(writer_lines, seen=None, raw_lines=None, ref_defs=None):
+    """True when one pass's writer-authored lines hold at least one valid resolution outside fenced code blocks and
+    HTML comment blocks: a populated `- Implemented:` list item (including continuation lines) with at least one
+    plain-text description word outside Markdown links (distinct from commit references, ranges, refs, reflog/search
+    selectors, and URLs/autolinks) and a standalone or Markdown-linked commit SHA resolving in git, a `- Filed: DNN
+    TNN §N` line matching `todo_graph.FILED`, or a non-empty `## Writer note:` section (title text or visible body
+    before the next `## `)."""
+    if seen is None:
+        seen = {}
+    lines = writer_lines if raw_lines is None else raw_lines
+    if ref_defs is None:
+        ref_defs = _collect_ref_defs(lines)
+    fence = None  # (char, length)
+    in_comment = False
+    idx, total = 0, len(lines)
+    while idx < total:
+        line = lines[idx]
+        if in_comment:
+            _, in_comment = _strip_comments_line(line, in_comment=True, allow_multiline=True)
+            idx += 1
+            continue
+        if fence is not None:
+            stripped = _expand_leading_tabs(line, 0)
+            m_close = re.match(r"^[ ]{0,3}(`{3,}|~{3,})[ \t]*$", stripped)
+            if m_close and m_close.group(1)[0] == fence[0] and len(m_close.group(1)) >= fence[1]:
+                fence = None
+            idx += 1
+            continue
+        expanded = _expand_leading_tabs(line, 0)
+        if HTML_TYPE2_OPEN.match(expanded):
+            _, in_comment = _strip_comments_line(expanded, in_comment=False, allow_multiline=True)
+            idx += 1
+            continue
+        fm = FENCE_OPEN.match(expanded)
+        if fm and not (fm.group(1)[0] == "`" and "`" in fm.group(2)):
+            fence = (fm.group(1)[0], len(fm.group(1)))
+            idx += 1
+            continue
+        m = IMPLEMENTED_LINE.match(line)
+        if m:
+            item_lines = [m.group(1)]
+            j = idx + 1
+            while j < total:
+                nxt = lines[j]
+                if not nxt.strip(" \t"):
+                    break
+                nxt_exp = _expand_leading_tabs(nxt, 0)
+                if (FENCE_OPEN.match(nxt_exp) or ATX_HEADING.match(nxt_exp)
+                        or BLOCKQUOTE_ONE.match(nxt_exp) or THEMATIC_BREAK.match(nxt_exp)
+                        or LIST_ITEM_ONE.match(nxt_exp) or HTML_TYPE1_OPEN.match(nxt_exp)
+                        or HTML_TYPE2_OPEN.match(nxt_exp) or HTML_TYPE3_OPEN.match(nxt_exp)
+                        or HTML_TYPE4_OPEN.match(nxt_exp) or HTML_TYPE5_OPEN.match(nxt_exp)
+                        or HTML_TYPE6_OPEN.match(nxt_exp) or HTML_TYPE7_OPEN.match(nxt_exp)):
+                    break
+                item_lines.append(nxt)
+                j += 1
+            segments = _unwrap_markdown_segments("\n".join(item_lines).strip(), ref_defs)
+            visible_all, visible_outer = _strip_inline_emphasis_segments(segments, seen)
+            parts = _expand_commit_sep_tokens(_split_revspec_tokens(visible_all), seen)
+            commit_pos = set()
+            for pos, raw in enumerate(parts):
+                if "/" in raw or _is_url_token(raw):
+                    continue
+                tok = _strip_paired_md(raw)
+                if COMMIT_TOKEN.fullmatch(tok) and _is_commit_in_git(tok, seen):
+                    commit_pos.add(pos)
+            if commit_pos:
+                outer_parts = _expand_commit_sep_tokens(_split_revspec_tokens(visible_outer), seen)
+                outer_non_url = [tok for tok in outer_parts if not _is_url_token(tok)]
+                if outer_non_url and not _all_commit_refs(outer_non_url, seen):
+                    return True
+            idx = j
+            continue
+        if FILED_LINE.match(line):
+            return True
+        wn = WRITER_NOTE.match(line)
+        if wn:
+            # Strip optional CommonMark §4.2 ATX closing `#` sequence (must follow whitespace in the full heading).
+            title = re.sub(r"[ \t]+#+[ \t]*$", "", wn.group(1))
+            if _has_visible_note_content(title, allow_multiline_comment=False):
+                return True
+            k = idx + 1
+            body_fence = None
+            html_state = (False, False, None, "", None, False, False, False)
+            at_block_start = True
+            body_chunks = []
+            while k < total:
+                body_line = lines[k]
+                if body_fence is not None:
+                    stripped = _expand_leading_tabs(body_line, 0)
+                    m_close = re.match(r"^[ ]{0,3}(`{3,}|~{3,})[ \t]*$", stripped)
+                    if m_close and m_close.group(1)[0] == body_fence[0] and len(m_close.group(1)) >= body_fence[1]:
+                        body_fence = None
+                        at_block_start = True
+                    elif body_line.strip():
+                        body_chunks.append(" code ")
+                    k += 1
+                    continue
+                in_raw_html = (html_state[0] or html_state[1] or html_state[4] is not None
+                               or html_state[5] or html_state[6] or html_state[7])
+                if not in_raw_html:
+                    if not body_line.strip():
+                        body_chunks.append("")
+                        at_block_start = True
+                        k += 1
+                        continue
+                    if body_line.startswith("## "):
+                        break
+                    body_exp = _expand_leading_tabs(body_line, 0)
+                    if at_block_start and body_exp.startswith("    "):
+                        body_chunks.append(" code ")
+                        k += 1
+                        continue
+                    fm_body = FENCE_OPEN.match(body_exp)
+                    if fm_body and not (fm_body.group(1)[0] == "`" and "`" in fm_body.group(2)):
+                        body_fence = (fm_body.group(1)[0], len(fm_body.group(1)))
+                        k += 1
+                        continue
+                body_chunks.append(body_line)
+                html_state = _advance_html_tag_state(body_line, html_state)
+                at_block_start = False
+                k += 1
+            if _has_visible_note_content("\n".join(body_chunks), allow_multiline_comment=True):
+                return True
+            idx = k
+            in_comment = html_state[0]
+            fence = body_fence
+            continue
+        idx += 1
+    return False
 
 
 def list_rounds(records_dir):
@@ -1426,14 +3184,21 @@ def main(argv=None):
     if args.kind == "round" and args.candidate and not CANDIDATE.fullmatch(args.candidate):
         parser.error("--candidate must be the full 40-character commit under review")
     try:
+        # A section's earlier chain, kept by the todo kit's `replan` (D00 T01 §9), is closed: nothing is appended to
+        # it, and no reviewer runs for a pass that could not be recorded.
+        if args.record and KEPT_CHAIN.search(Path(args.record).name):
+            raise Refused(f"{args.record} is a kept earlier review chain (todo-graph.py replan): record the pass in "
+                          "the section's own findings file")
         # A section keeps the pin its plan review read, schedule and route both.
         pin = section_pin(args.pin, args.record, args.kind, args.candidate)
         schedule = pin.get("schedule", {})
         three_pass = schedule.get("policy") == THREE_PASS
         paths = [p.replace("\\", "/") for p in args.paths]
+        # A section's findings file takes one pass at a time under any pin: the todo kit's replan takes this same
+        # lock before it moves the file, so a pass in flight never lands in the chain that replaces it (D00 T01 §9).
+        if section_record(args.record):
+            lock_section(args.record, args.timeout)
         if three_pass:
-            if section_record(args.record):
-                lock_section(args.record, args.timeout)
             check_three_pass_order(args.kind, args.record, args.candidate, schedule)
             if args.kind != "plan" and section_record(args.record):
                 if paths:
