@@ -422,7 +422,7 @@
     },
     "scripts/lib/todo_graph.py": {
       "kit": "todo",
-      "sha256": "f31a2f45b8e0f76036e9824b7fade51c756594a29b32fbfe053507de38123386"
+      "sha256": "b31d74c70198161954102c25b3d1b26d8973086fac16e03e1ac99b238da595ef"
     },
     "scripts/lsp-diagnostics.py": {
       "kit": "lsp",
@@ -624,7 +624,7 @@
         "codex"
       ],
       "host": null,
-      "sdk_commit": "7133858b9d3dc7f7304a6dd35bf3ea951ecf08d4"
+      "sdk_commit": "745498b76a6f128119697a6c4d8f89f1e81c8ccb"
     },
     "toolchain-cpp": {
       "agents": [
