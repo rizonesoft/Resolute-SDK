@@ -325,7 +325,7 @@ The operator decided on 2026-11-18: feeds and setup downloads are served from a 
 
 1. Vendor the v1 feed schema and the public key, and publish from `package.ps1`. Done when: a fixture build validates its feed against the vendored schema and calls the publisher in dry-run.
 
-- [ ] Copy `schema/feed-v1.schema.json` and `keys/feed-ed25519.pub` from the Updates repository into `installer/feed/`, recording their source commit in `installer/feed/SOURCE`. Done when: both files and the commit are present. Cheaper substitute: a second hand-written schema in the SDK that drifts.
+- [ ] Copy `schema/feed-v1.schema.json`, `keys/feed-ed25519.pub`, and `keys/feed-ed25519-recovery.pub` from the Updates repository (`D:\GitHub\Updates`, D00 T01 §13) into `installer/feed/`, recording their source commit in `installer/feed/SOURCE`. Done when: all three files and the commit are present and the client trusts a feed signed by either key. Cheaper substitute: a second hand-written schema in the SDK that drifts, or vendoring only the primary key without the recovery key.
 - [ ] Set `links.updatesFeed` in each program's `product.json` (D04 T01 §9) to `https://updates.rizonesoft.com/v1/<product>/<channel>/feed.json`, with `<channel>` filled at run time. Done when: `scripts/product_config.py check` refuses any other host.
 - [ ] Add `-Publish` and `-Channel stable|beta` to `scripts/package.ps1`, calling the Updates repository's `scripts/publish.py` after a successful build. Done when: `-Publish -WhatIf` prints the upload it would make.
 - [ ] Commit: `installer: the Updates feed contract and publish step`
@@ -349,7 +349,7 @@ An installed program checks its feed at most once a day and shows a notice with 
 1. Add the check and the notice to `shared/resolute-ui`. Done when: with a fixture feed newer than the build the notice shows, and with it equal or older nothing shows.
 
 - [ ] Add `rui::UpdateCheck` fetching the feed named by the generated product constants (`resolute/product_info.h`, D04 T01 §10) and its `.sig` over HTTPS with WinHTTP on a background thread, at most once per 24 hours, silent on any network or parse failure. Done when: an offline run shows nothing and logs one line.
-- [ ] Verify the feed's Ed25519 signature against the public key embedded from `installer/feed/feed-ed25519.pub`, and open only `releaseUrl` values on `rizonesoft.com`. Done when: a tampered fixture feed shows no notice and logs the refusal. Cheaper substitute: trusting HTTPS alone.
+- [ ] Verify the feed's Ed25519 signature against the trusted key set embedded from both `installer/feed/feed-ed25519.pub` and `installer/feed/feed-ed25519-recovery.pub` (Updates D00 T01 §13), accepting a feed signed by either key and opening only `releaseUrl` values on `rizonesoft.com`. Done when: unit tests prove primary-signed and recovery-signed feeds show the notice while a tampered or untrusted-key fixture feed shows no notice and logs the refusal. Cheaper substitute: trusting HTTPS alone or embedding only the primary key.
 - [ ] Add an "Update channel" setting (`Stable` default, `Beta`) beside "Check for updates". Done when: switching to Beta reads the beta feed, read back after restart.
 - [ ] When the running version is listed in `yanked`, show the notice with the yank reason even if it was dismissed. Done when: a fixture with the running version yanked shows the reason.
 - [ ] Add the notice and the "Check for updates" setting, persisted with the tool's other settings. Done when: turning it off stops the request, read back from settings after restart.
@@ -417,7 +417,7 @@ An old setup file someone kept still installs, but its welcome page first says a
 1. Add the check to `[Code]` in `installer/Resolute.iss`. Done when: a setup older than the fixture feed shows the line and a current one does not.
 
 - [ ] Fetch the stable feed with the `DownloadTemporaryFile` support function (help: `DownloadTemporaryFile`) in `InitializeWizard`, with a 3-second timeout. Done when: an offline run starts the wizard with no delay beyond the timeout and no message.
-- [ ] Verify the feed's signature with ISSigTool's Ed25519 support or a bundled verifier before trusting it. Done when: a tampered fixture feed shows no line. Cheaper substitute: trusting HTTPS alone.
+- [ ] Verify the feed's signature against both embedded keys (`installer/feed/feed-ed25519.pub` and `installer/feed/feed-ed25519-recovery.pub`, Updates D00 T01 §13) with ISSigTool's Ed25519 support or a bundled verifier before trusting it. Done when: round-trip tests prove primary-signed and recovery-signed feeds show the notice while a tampered or untrusted-key fixture feed shows no line. Cheaper substitute: trusting HTTPS alone or checking only the primary key.
 - [ ] Add the label and the link to the welcome page, opening `releaseUrl` on `rizonesoft.com` only. Done when: the round-trip test sees the label on an old build. A `/VERYSILENT` run never fetches. Cheaper substitute: a check that also runs in silent installs and delays scripted deployments.
 - [ ] Add old-build, current-build, offline and silent cases to `scripts/tests/test_installer_roundtrip.py`. Done when: they pass.
 - [ ] Commit: `installer: setup warns when a newer version exists`
