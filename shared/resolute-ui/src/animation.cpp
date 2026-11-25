@@ -18,10 +18,11 @@ void AnimationManager::Start(HWND hostWindow) {
 }
 
 void AnimationManager::Stop() {
-    if (!m_running) return;
-    KillTimer(m_hostWindow, m_timerId);
-    m_timerId = 0;
-    m_running = false;
+    if (m_running) {
+        KillTimer(m_hostWindow, m_timerId);
+        m_timerId = 0;
+        m_running = false;
+    }
     m_animations.clear();
     if (m_ticking) m_cancelAll = true;
 }
