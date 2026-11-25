@@ -2,11 +2,17 @@
 #include <resolute/typography.h>
 #include <windowsx.h>  // GET_X_LPARAM, GET_Y_LPARAM
 #include <cmath>
+#include <cstddef>
 #include <cwctype>
 #include <algorithm>
 #include <utility>
 
 namespace rui {
+
+namespace {
+// Avoid MinGW's TTTOOLINFOW_V2_SIZE (CCSIZEOF_STRUCT dereferences a null pointer, tripping UBSan).
+constexpr UINT kToolInfoV2Size = static_cast<UINT>(offsetof(TTTOOLINFOW, lParam) + sizeof(TTTOOLINFOW::lParam));
+}  // namespace
 
 Sidebar::~Sidebar() { AnimationManager::Instance().CancelOwner(this); }
 
@@ -113,7 +119,7 @@ void Sidebar::Create(HWND parent, HINSTANCE hInst, int id) {
         SendMessageW(m_tooltip, TTM_SETMARGIN, 0, reinterpret_cast<LPARAM>(&margins));
         // Single tracked tool for manual show/hide
         TTTOOLINFOW ti{};
-        ti.cbSize   = TTTOOLINFOW_V2_SIZE;
+        ti.cbSize   = kToolInfoV2Size;
         ti.uFlags   = TTF_TRACK | TTF_ABSOLUTE;
         ti.hwnd     = m_hwnd;
         ti.uId      = 0;
@@ -981,7 +987,7 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (self->m_widthFactor < 0.8f && hovIdx >= 0 && hovIdx < kCategoryCount) {
                 // Update tooltip text
                 TTTOOLINFOW ti{};
-                ti.cbSize   = TTTOOLINFOW_V2_SIZE;
+                ti.cbSize   = kToolInfoV2Size;
                 ti.hwnd     = self->m_hwnd;
                 ti.uId      = 0;
                 ti.lpszText = const_cast<wchar_t*>(self->m_items[hovIdx].label);
@@ -1009,7 +1015,7 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     reinterpret_cast<LPARAM>(&ti));
             } else {
                 TTTOOLINFOW ti{};
-                ti.cbSize = TTTOOLINFOW_V2_SIZE;
+                ti.cbSize = kToolInfoV2Size;
                 ti.hwnd   = self->m_hwnd;
                 ti.uId    = 0;
                 SendMessageW(self->m_tooltip, TTM_TRACKACTIVATE, FALSE,
@@ -1029,7 +1035,7 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // Hide tooltip on mouse leave
         if (self->m_tooltip) {
             TTTOOLINFOW ti{};
-            ti.cbSize = TTTOOLINFOW_V2_SIZE;
+            ti.cbSize = kToolInfoV2Size;
             ti.hwnd   = self->m_hwnd;
             ti.uId    = 0;
             SendMessageW(self->m_tooltip, TTM_TRACKACTIVATE, FALSE,
