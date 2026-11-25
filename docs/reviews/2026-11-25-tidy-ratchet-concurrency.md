@@ -69,3 +69,22 @@ COMPLETION: gaps
 
 
 - Filed: D00 T01 §4 (out-of-scope: SDK standalone ratchet execution and baseline owned by Resolute-SDK D00 T01 §4)
+
+## Reconciliation review: astra (`gpt-6.2-astra` via `codex`)
+
+- Writer: agy
+- Run: 2026-11-25T18:37:17Z
+- Candidate: 47e34c0d85ab1ede1c7447355b8ce5aefcf1248d
+- Effort: low
+- Lenses: adversarial, integration, plan-delivery, record
+- Lines: 8
+- Digest: b7e75a2b90b046df
+
+1. **closed**. The completion review classified SDK ratchet execution as out of scope. The writer filed it under that review at `docs/reviews/2026-11-25-tidy-ratchet-concurrency.md:71`. The resolver returned D00 T01 §4, “Gate Script and CI Workflow.” Its open item at `todo/00-workspace/TODO-01-standalone-sdk.md:128` requires a measured passing baseline for both SDK targets, independent failures for `concurrency-mt-unsafe` and `bugprone-use-after-move`, and a restored pass after each revert. The repair preserves that contract. Execution remains pending in the owning section.
+
+LENS adversarial: clean  
+LENS integration: clean  
+LENS plan-delivery: clean  
+LENS record: clean  
+HIGHEST: none  
+RECONCILIATION: complete
