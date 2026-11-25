@@ -26,7 +26,7 @@ public:
     void Create(HWND parent, HINSTANCE hInst, int id);
     HWND Handle() const;
     void Resize(int x, int y, int w, int h);
-    void Repaint();
+    bool Repaint();
     // Paints the control's current state into `target` (an offscreen
     // bitmap target, say) instead of its window, sized by the target;
     // the window's own target is untouched. False when drawing failed.

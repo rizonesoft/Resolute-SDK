@@ -14,7 +14,7 @@ void AnimationManager::Start(HWND hostWindow) {
     m_hostWindow = hostWindow;
     m_lastTick   = GetTickCount();
     m_timerId    = SetTimer(hostWindow, 0xEA01, kFrameInterval, TimerCallback);
-    m_running    = true;
+    m_running    = (m_timerId != 0);
 }
 
 void AnimationManager::Stop() {

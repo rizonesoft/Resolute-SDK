@@ -46,8 +46,9 @@ void ContentView::Resize(int x, int y, int w, int h) {
     if (m_hwndRt) m_hwndRt->Resize(D2D1::SizeU(w, h));
 }
 
-void ContentView::Repaint() {
-    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+bool ContentView::Repaint() {
+    if (!m_hwnd) return false;
+    return InvalidateRect(m_hwnd, nullptr, FALSE) != 0;
 }
 
 void ContentView::UpdateDpi(int dpi) {
