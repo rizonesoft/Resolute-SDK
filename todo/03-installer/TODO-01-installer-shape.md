@@ -278,7 +278,7 @@ Scripted and fleet installs need every mode to run with no window and a meaningf
 
 ## 11. Packaging Script and Signing Hook
 
-A consumer runs one command to get its setup file. Signing is a hook the consumer fills from its own private config; the SDK holds no key.
+A consumer runs one command to get its setup file. Signing is a hook the consumer fills from its own private config; the SDK holds no key. Publishing the built setup is wired in §13 through the Updates Admin API client (`D:\GitHub\Updates`, `todo/00-service/TODO-04-admin-area.md` §14) with a Cloudflare Access service token (no `FEED_SIGNING_KEY_PEM`).
 
 **Phase:** 5
 **Needs:** windows-host
