@@ -28,10 +28,12 @@ TAGLINE = "The shared foundation of the Resolute suite"
 
 def plates(tile: str, low: str, mid: str) -> str:
     """The mark: three stacked plates, the top one amber. `tile` is the ground it sits on, which also cuts the gaps."""
-    return (f'<g stroke="{tile}" stroke-width="3" stroke-linejoin="round">'
-            f'<polygon points="48,44 78,58 48,72 18,58" fill="{low}"/>'
-            f'<polygon points="48,33 78,47 48,61 18,47" fill="{mid}"/>'
-            f'<polygon points="48,22 78,36 48,50 18,36" fill="{AMBER}"/></g>')
+    # The stack spans x 14 to 82, as wide as the small drawing's: at 18 to 78 it read small on the tile (operator,
+    # 2026-11-25). The gap stroke grew with it.
+    return (f'<g stroke="{tile}" stroke-width="3.4" stroke-linejoin="round">'
+            f'<polygon points="48,43.5 82,59.5 48,75.5 14,59.5" fill="{low}"/>'
+            f'<polygon points="48,31 82,47 48,63 14,47" fill="{mid}"/>'
+            f'<polygon points="48,18.5 82,34.5 48,50.5 14,34.5" fill="{AMBER}"/></g>')
 
 
 def icon(tile: str = GRAPHITE, low: str = PLATE_LOW, mid: str = PLATE_MID, x: float = 0, y: float = 0, size: float = 96) -> str:
