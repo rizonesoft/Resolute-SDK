@@ -76,16 +76,15 @@ lenses = ["adversarial", "integration", "plan-delivery", "record"]
 #
 # no_progress_cap = 3      under [schedule]: stop after three reconciliations
 #                          in a row whose worst finding got no less severe.
-#
-# A lens of the project's own, with the question the reviewer is given:
-#
-# [schedule.lenses]
-# concurrency = "On two or more CPUs, which lock, atomic or teardown order is wrong?"
-#
-# Lenses that join the named passes only when the section changed a file
-# under one of the paths (repository-relative prefixes, forward slashes):
-#
-# [[schedule.conditional]]
-# lenses = ["concurrency"]
-# passes = ["round", "reconciliation"]
-# paths = ["src/kernel/", "include/kernel/"]
+
+# C++ safety lenses (Conclave-SDK D00 T03 s9): join round and reconciliation by
+# path for project-owned C++ headers and sources, excluding bundled icons,
+# CMake files, vendored toolchain (reskit/), and build output.
+[schedule.lenses]
+thread-safety = "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?"
+memory-safety = "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+
+[[schedule.conditional]]
+lenses = ["thread-safety", "memory-safety"]
+passes = ["round", "reconciliation"]
+paths = ["shared/resolute-ui/include/", "shared/resolute-ui/src/", "shared/lucide/include/", "shared/lucide/src/"]
