@@ -218,7 +218,10 @@ void ListView::AddColumn(const wchar_t* label, float width, bool sortable, DWRIT
 
 void ListView::ClearColumns() {
     m_columns.clear();
-    m_resizingCol = -1;
+    if (m_resizingCol >= 0) {
+        m_resizingCol = -1;
+        if (m_hwnd && GetCapture() == m_hwnd) ReleaseCapture();
+    }
     Repaint();
 }
 

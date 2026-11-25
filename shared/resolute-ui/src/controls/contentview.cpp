@@ -46,7 +46,9 @@ void ContentView::Resize(int x, int y, int w, int h) {
     if (m_hwndRt) m_hwndRt->Resize(D2D1::SizeU(w, h));
 }
 
-void ContentView::Repaint() { InvalidateRect(m_hwnd, nullptr, FALSE); }
+void ContentView::Repaint() {
+    if (m_hwnd) InvalidateRect(m_hwnd, nullptr, FALSE);
+}
 
 void ContentView::UpdateDpi(int dpi) {
     m_dpi = dpi;
@@ -56,6 +58,7 @@ void ContentView::UpdateDpi(int dpi) {
 // ── Empty State ─────────────────────────────────────────────
 void ContentView::ShowEmpty(const wchar_t* title, const wchar_t* subtitle,
                              const char* iconName) {
+    if (!m_hwnd) return;
     m_emptyTitle    = title ? title : L"No items";
     m_emptySubtitle = subtitle ? subtitle : L"";
     m_emptyIcon     = iconName ? iconName : "inbox";
