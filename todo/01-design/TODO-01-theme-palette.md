@@ -38,6 +38,8 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 4 | §4 | House-style contract moved from Resolute | D00 T01 §3 | [ ] |
 | 5 | §5 | Chart control for values over time | §1 | [ ] |
 | 6 | §6 | Tool window layout as one shared control | §1 | [ ] |
+| 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [ ] |
+| 8 | §8 | Control interaction, a11y, and rendering fixes | §1, D00 T01 §3 | [ ] |
 
 ## 1. Palette Values in the Theme
 
@@ -176,6 +178,53 @@ MemBoost and Firemin both show memory use over time, and the operator asked for 
 - [ ] Commit: `ui: the suite's tool window, declared by its sections`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L toolwindow` passes and the four captures exist under `docs/captures/`.
+
+## 7. Control Lifetime, Re-entrancy, and Safety Hardening
+
+Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`docs/reviews/2026-11-25-cpp-safety-audit.md`, findings #1, #2, #7, #10, #11, #12, #13, #18, #20, #21, #22). Hardens HWND/wrapper teardown, synchronous notification re-entrancy, virtual list bounds on shrink, mouse-capture cancellation, DirectWrite/GDI error paths, and `AnimationManager` thread-affinity, timer-failure, in-callback query, and input validation contracts.
+
+**Phase:** 2
+**Needs:** windows-host
+**Surface:** no
+
+**Build order:**
+
+1. Harden control HWND lifetime, `WM_NCDESTROY`, synchronous command re-entrancy, and `WM_CAPTURECHANGED`/`WM_CANCELMODE` across `Sidebar`, `ListView`, and `Toolbar`. Done when: teardown and re-entrancy regression tests pass under ASan and fatal UBSan.
+2. Harden `ListView` shrink/icon-conversion safety, `Sidebar` nullable DirectWrite guards, `Toolbar` submenu leak guard, and `AnimationManager` thread-affinity, `SetTimer` failure, in-callback query, and duration/easing checks. Done when: unit tests cover every finding and pass under ASan and fatal UBSan.
+
+- [ ] Audit #1: Clear `GWLP_USERDATA` and destroy or detach the child HWND in `Sidebar`, `ListView`, and `Toolbar` destructors, and handle `WM_NCDESTROY` in all three WndProcs to clear `m_hwnd` and cancel animations. Done when: destroying wrapper before HWND or HWND before wrapper leaves no dangling pointer dispatch under ASan.
+- [ ] Audit #2: Guard synchronous `SendMessageW` command and edit notifications in `Sidebar`, `ListView`, and `Toolbar` (including modal `TrackPopupMenu` return paths) against parent destruction of `this` during the call. Done when: a parent handler that destroys the control inside `WM_COMMAND` completes without use-after-free under ASan.
+- [ ] Audit #7 & #18: Clamp `ListView` selection and scroll offset when `SetItemCount` shrinks the list, and handle `WM_CAPTURECHANGED` and `WM_CANCELMODE` in `Sidebar`, `ListView`, and `Toolbar` to clear drag, resize, and press state. Done when: shrinking a list clamps `SelectedIndex()` and scroll offset, and capture loss clears active drag/resize/press state.
+- [ ] Audit #12, #13, & #20: Check nullable DirectWrite factory and text format in `Sidebar` badge painting; check `w * h * 4` overflow with `size_t` and use RAII for `ReleaseDC`/`DeleteObject` in `ListView` icon conversion; destroy the submenu on failed `AppendMenuW` in `Toolbar::BuildOverflowMenu`. Done when: regression tests verify null-format, overflow/RAII, and failed-append cleanup without leaks or crashes.
+- [ ] Audit #10, #11, #21, & #22: Enforce UI-thread affinity or synchronization on `AnimationManager`, set `m_running = (m_timerId != 0)` on `SetTimer` failure, report accurate in-callback `IsAnimating()`/`Count()`/`Flush()` state during `TickAll`, and validate non-positive duration and null easing pointers in `Animation`. Done when: animation tests verify each contract under ASan and fatal UBSan.
+- [ ] Commit: `fix(ui): harden control lifetime, re-entrancy, and animation safety`
+
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L ui` and the sanitizer suite pass with regression tests covering audit findings #1, #2, #7, #10, #11, #12, #13, #18, #20, #21, and #22.
+
+## 8. Control Interaction, A11y, and Rendering Fixes
+
+Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`docs/reviews/2026-11-25-cpp-safety-audit.md`, findings #4, #14, #15, #16, #17, #19, #23, #24, #25). Fixes inline-edit commit value delivery, monochrome/legacy icon alpha masks, icon-grid virtualization, keyboard accessibility for toolbar dropdowns and sidebar reorder, reduced-motion handling, stable sidebar category IDs, toolbar tooltips, sidebar selection animation, and cross-frame brush reuse.
+
+**Phase:** 2
+**Needs:** windows-host, display-session
+**Surface:** yes
+**Fidelity:** `Sidebar`, `ListView`, and `Toolbar` interactions and rendering against `DESIGN.md` sections 3, 10, and 16.
+**Job:** keyboard, reduced-motion, and inline-edit users get working controls and smooth rendering. Consumer: tools hosting the shared controls.
+**Treatment:** expose committed edit text and stable sidebar category IDs, virtualize icon-mode paint, honour reduced motion, wire keyboard dropdown/reorder and toolbar tooltips, preserve icon masks, animate `m_selectionY`, and reuse brushes across frames. Cheaper substitute that fails the checkpoint: leaving keyboard or reduced-motion paths unimplemented.
+**Chrome:** the library's existing `Sidebar`, `ListView`, and `Toolbar` controls.
+
+**Build order:**
+
+1. Fix `ListView` inline-edit commit value API, monochrome/mask icon conversion, and icon-grid paint virtualization (#4, #14, #15). Done when: edit commit delivers edited text, monochrome icons keep transparency, and icon paint loops only visible rows.
+2. Fix `Toolbar` keyboard dropdowns and tooltip display, `Sidebar` stable category IDs, keyboard reorder, selection indicator animation, `AnimationManager` reduced-motion immediate completion, and cross-frame brush reuse (#16, #17, #19, #23, #24, #25). Done when: driven and render tests verify every behavior against `DESIGN.md`.
+
+- [ ] Audit #4: Expose committed inline-edit text and coordinates in `ListView` (`listview.h`/`listview.cpp`) so `EndEdit(true)` delivers the edited value to the host. Done when: a test edits a cell, commits with Enter, and reads the updated value.
+- [ ] Audit #14 & #15: Fix monochrome and legacy mask transparency in `ListView` icon conversion, and restrict icon-mode painting to the visible row range instead of iterating all `N` items. Done when: monochrome icon transparency test passes and a 100,000-item icon paint visits only visible items.
+- [ ] Audit #16 & #23: Open `Toolbar` dropdown popups on keyboard activation, add keyboard category reorder in `Sidebar`, and display real tooltips when the `Toolbar` tooltip timer fires. Done when: driven keyboard tests open the dropdown, reorder a category, and show the compact-mode tooltip.
+- [ ] Audit #17, #19, #24, & #25: Honour Windows reduced-motion settings in `AnimationManager`, expose stable category IDs across `Sidebar` reorder and fallback-icon rebuilds, render `Sidebar`'s animated `m_selectionY`, and reuse Direct2D brushes across frames in `Sidebar`, `Toolbar`, and `ListView`. Done when: tests verify reduced-motion jump, stable IDs after reorder, smooth `m_selectionY` rendering, and brush reuse.
+- [ ] Commit: `fix(ui): inline edit delivery, accessibility, reduced motion, and rendering`
+
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L ui` and `-L render` pass with regression tests covering audit findings #4, #14, #15, #16, #17, #19, #23, #24, and #25.
 ## Verification
 
 - A driven window in both themes shows the section 3 palette, the contrast case lists every pair above its floor, and the render and house-style cases pass on the committed goldens and contract.
