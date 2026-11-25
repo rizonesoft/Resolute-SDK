@@ -665,23 +665,32 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (self->m_pressed >= 0 || self->m_pressed == -2) {
             int pressedIdx = self->m_pressed;
 
-            // Overflow button: show popup with hidden items
-            if (pressedIdx == -2 && self->m_overflowStart >= 0) {
-                RECT rc;
-                GetClientRect(hwnd, &rc);
-                HMENU hMenu = self->BuildOverflowMenu();
-                auto overRc = self->OverflowRect(static_cast<float>(rc.right));
-                POINT pt = { static_cast<LONG>(overRc.left),
-                    static_cast<LONG>(static_cast<float>(self->Height())) };
-                ClientToScreen(hwnd, &pt);
-                WORD choiceId = static_cast<WORD>(TrackPopupMenu(hMenu,
-                    TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
-                    pt.x, pt.y, 0, hwnd, nullptr));
-                DestroyMenu(hMenu);
-                if (choiceId) {
-                    SendMessageW(self->m_parent, WM_COMMAND,
-                        MAKEWPARAM(choiceId, 0), reinterpret_cast<LPARAM>(hwnd));
+            // Overflow button: show popup with hidden items if still overflowing;
+            // if a resize cleared overflow during capture, cancel the press without indexing m_pressScale[-2].
+            if (pressedIdx == -2) {
+                if (self->m_overflowStart >= 0) {
+                    RECT rc;
+                    GetClientRect(hwnd, &rc);
+                    HMENU hMenu = self->BuildOverflowMenu();
+                    auto overRc = self->OverflowRect(static_cast<float>(rc.right));
+                    POINT pt = { static_cast<LONG>(overRc.left),
+                        static_cast<LONG>(static_cast<float>(self->Height())) };
+                    ClientToScreen(hwnd, &pt);
+                    WORD choiceId = static_cast<WORD>(TrackPopupMenu(hMenu,
+                        TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
+                        pt.x, pt.y, 0, hwnd, nullptr));
+                    DestroyMenu(hMenu);
+                    if (choiceId) {
+                        SendMessageW(self->m_parent, WM_COMMAND,
+                            MAKEWPARAM(choiceId, 0), reinterpret_cast<LPARAM>(hwnd));
+                    }
                 }
+                self->m_pressed = -1;
+                ReleaseCapture();
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (pressedIdx < 0 || pressedIdx >= kItemCount) {
                 self->m_pressed = -1;
                 ReleaseCapture();
                 InvalidateRect(hwnd, nullptr, FALSE);

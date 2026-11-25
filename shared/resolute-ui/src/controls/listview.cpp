@@ -216,7 +216,11 @@ void ListView::AddColumn(const wchar_t* label, float width, bool sortable, DWRIT
     Repaint();
 }
 
-void ListView::ClearColumns() { m_columns.clear(); Repaint(); }
+void ListView::ClearColumns() {
+    m_columns.clear();
+    m_resizingCol = -1;
+    Repaint();
+}
 
 // ── View Mode ───────────────────────────────────────────────
 void ListView::SetViewMode(ViewMode mode) {
@@ -432,7 +436,7 @@ int ListView::GridHitTest(int mx, int my) const {
 void ListView::BeginEdit(int itemIdx, int colIdx) {
     if (!m_provider || itemIdx < 0 || itemIdx >= m_itemCount) return;
     auto& item = m_provider(itemIdx);
-    if (colIdx >= static_cast<int>(item.cells.size())) return;
+    if (colIdx < 0 || colIdx >= static_cast<int>(item.cells.size())) return;
 
     m_editActive = true;
     m_editItemIdx = itemIdx;
@@ -910,6 +914,10 @@ LRESULT CALLBACK ListView::ListViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
         // Column resize drag
         if (self->m_resizingCol >= 0) {
+            if (self->m_resizingCol >= static_cast<int>(self->m_columns.size())) {
+                self->m_resizingCol = -1;
+                return 0;
+            }
             float diff = static_cast<float>(mx) - self->m_resizeStartX;
             float scaledOrig = Dpi::ScaleF(self->m_resizeOrigW, self->m_dpi);
             float scaledNew = (std::max)(Dpi::ScaleF(40.0f, self->m_dpi), scaledOrig + diff);

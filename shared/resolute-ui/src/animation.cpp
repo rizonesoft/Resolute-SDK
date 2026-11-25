@@ -23,6 +23,7 @@ void AnimationManager::Stop() {
     m_timerId = 0;
     m_running = false;
     m_animations.clear();
+    if (m_ticking) m_cancelAll = true;
 }
 
 void CALLBACK AnimationManager::TimerCallback(HWND, UINT, UINT_PTR, DWORD) {
@@ -56,6 +57,19 @@ void AnimationManager::TickAll(float dt) {
     m_cancelledIds.clear();
     m_deadOwners.clear();
 
+    struct TickScopeGuard {
+        AnimationManager* self;
+        bool active = true;
+        ~TickScopeGuard() {
+            if (active) {
+                self->m_ticking = false;
+                self->m_cancelledIds.clear();
+                self->m_deadOwners.clear();
+                self->m_cancelAll = false;
+            }
+        }
+    } tickGuard{this};
+
     std::vector<Animation> kept;
     kept.reserve(ticking.size());
     for (auto& anim : ticking) {
@@ -72,6 +86,7 @@ void AnimationManager::TickAll(float dt) {
         }
         kept.push_back(std::move(anim));
     }
+    tickGuard.active = false;
     m_ticking = false;
 
     // A callback later in the frame may have cancelled an animation that
