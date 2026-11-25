@@ -181,7 +181,7 @@ MemBoost and Firemin both show memory use over time, and the operator asked for 
 
 ## 7. Control Lifetime, Re-entrancy, and Safety Hardening
 
-Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`docs/reviews/2026-11-25-cpp-safety-audit.md`, findings #1, #2, #7, #10, #11, #12, #13, #18, #20, #21, #22). Hardens HWND/wrapper teardown, synchronous notification re-entrancy, virtual list bounds on shrink, mouse-capture cancellation, DirectWrite/GDI error paths, and `AnimationManager` thread-affinity, timer-failure, in-callback query, and input validation contracts.
+Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`docs/reviews/2026-11-25-cpp-safety-audit.md`, findings #1, #2, #7, #10, #12, #13, #18, #20, #21, #22; finding #11 was fixed in `d613820`). Hardens HWND/wrapper teardown, synchronous notification re-entrancy, virtual list bounds on shrink, mouse-capture cancellation, DirectWrite/GDI error paths, and `AnimationManager` thread-affinity, in-callback query, and input validation contracts.
 
 **Phase:** 2
 **Needs:** windows-host
@@ -196,10 +196,10 @@ Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`d
 - [ ] Audit #2: Guard synchronous `SendMessageW` command and edit notifications in `Sidebar`, `ListView`, and `Toolbar` (including modal `TrackPopupMenu` return paths) against parent destruction of `this` during the call. Done when: a parent handler that destroys the control inside `WM_COMMAND` completes without use-after-free under ASan.
 - [ ] Audit #7 & #18: Clamp `ListView` selection and scroll offset when `SetItemCount` shrinks the list, and handle `WM_CAPTURECHANGED` and `WM_CANCELMODE` in `Sidebar`, `ListView`, and `Toolbar` to clear drag, resize, and press state. Done when: shrinking a list clamps `SelectedIndex()` and scroll offset, and capture loss clears active drag/resize/press state.
 - [ ] Audit #12, #13, & #20: Check nullable DirectWrite factory and text format in `Sidebar` badge painting; check `w * h * 4` overflow with `size_t` and use RAII for `ReleaseDC`/`DeleteObject` in `ListView` icon conversion; destroy the submenu on failed `AppendMenuW` in `Toolbar::BuildOverflowMenu`. Done when: regression tests verify null-format, overflow/RAII, and failed-append cleanup without leaks or crashes.
-- [ ] Audit #10, #11, #21, & #22: Enforce UI-thread affinity or synchronization on `AnimationManager`, set `m_running = (m_timerId != 0)` on `SetTimer` failure, report accurate in-callback `IsAnimating()`/`Count()`/`Flush()` state during `TickAll`, and validate non-positive duration and null easing pointers in `Animation`. Done when: animation tests verify each contract under ASan and fatal UBSan.
+- [ ] Audit #10, #21, & #22: Enforce UI-thread affinity or synchronization on `AnimationManager`, report accurate in-callback `IsAnimating()`/`Count()`/`Flush()` state during `TickAll`, and validate non-positive duration and null easing pointers in `Animation`. Done when: animation tests verify each contract under ASan and fatal UBSan.
 - [ ] Commit: `fix(ui): harden control lifetime, re-entrancy, and animation safety`
 
-**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L ui` and the sanitizer suite pass with regression tests covering audit findings #1, #2, #7, #10, #11, #12, #13, #18, #20, #21, and #22.
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L ui` and the sanitizer suite pass with regression tests covering audit findings #1, #2, #7, #10, #12, #13, #18, #20, #21, and #22.
 
 ## 8. Control Interaction, A11y, and Rendering Fixes
 
