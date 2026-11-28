@@ -31,3 +31,5 @@ Desktop.ini
 .idea/
 *.user
 *.suo
+
+.private/

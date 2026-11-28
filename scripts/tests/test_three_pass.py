@@ -326,6 +326,46 @@ class Chain(ThreePass):
         self.assertEqual((data["passes_spent"], data["completion"]["candidate"]), (5, restored))
         self.assertTrue(graph.graph(self.repo)["D00 T01 §1"].done)
 
+    def test_a_below_blocking_reconciliation_on_a_changed_contract_takes_another(self):
+        # D00 T04 §1, 2026-11-26: a reconciliation ended with P3 gaps (below blocking = ["P1", "P2"]) on a
+        # candidate whose section contract had changed since the failed completion; `stamp` refused `:filed` and
+        # the dispatcher refused another reconciliation. Restoring the contract must take another reconciliation
+        # and stamp cleanly.
+        library = SCRIPTS_DIR / "lib/todo_graph.py"
+        if not library.is_file():
+            library = SCRIPTS_DIR.parent.parent.parent / "todo/templates/scripts/lib/todo_graph.py"
+        if not library.is_file():
+            self.skipTest("the todo kit's scripts/lib/todo_graph.py is not beside this reviewer kit")
+        (self.repo / "scripts/lib").mkdir(exist_ok=True)
+        shutil.copy(library, self.repo / "scripts/lib/todo_graph.py")
+        todo = "todo/00-core/TODO-01-core.md"
+        section = TODO_FILE.replace("{how}", "{how}")
+        indexes = {"todo/00-core/INDEX.md": "# Index\n- TODO-01-core.md\n",
+                   "todo/TODO-00-INDEX.md": "# Index\n- 00-core/TODO-01-core.md\n"}
+        blocking = PIN.replace("pass_cap = 5", 'pass_cap = 5\nblocking = ["P1", "P2"]')
+        self.base = self.commit("section", {todo: section.format(how="a mutation fails it"),
+                                            ".conclave/reviewers.toml": blocking, **indexes})
+        self.to_completion()
+        changed = self.commit("reworded", {todo: section.format(how="another mutation fails it")})
+        self.resolve(changed)
+        self.ok("reconciliation", changed, top="P3", gaps=True)
+        restored = self.commit("restored", {todo: section.format(how="a mutation fails it")})
+        self.resolve(restored)
+        self.ok("reconciliation", restored)
+        self.refused("reconciliation", restored, "already returned complete")
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("todo_graph_under_test_p3", self.repo / "scripts/lib/todo_graph.py")
+        graph = importlib.util.module_from_spec(spec)
+        sys.modules[spec.name] = graph
+        spec.loader.exec_module(graph)
+        record = RECORD
+        receipt = graph.stamp(self.repo, "D00 T01 §1", restored, [{"round": 1, "report": record, "verdict": "clean"}],
+                              ["true -> ok"], "2026-11-26", completion={"report": record, "verdict": "reconciled"},
+                              plan=record)
+        data = json.loads((self.repo / receipt).read_text(encoding="utf-8"))
+        self.assertEqual((data["passes_spent"], data["completion"]["candidate"]), (5, restored))
+        self.assertTrue(graph.graph(self.repo)["D00 T01 §1"].done)
+
     def test_an_older_todo_library_beside_the_dispatcher_never_crashes_it(self):
         # Round 1 of D01 T02 §11: the reviewer kit updates apart from the todo kit, so the library beside the
         # dispatcher may predate reconciliation_settles, or hold neither function.
@@ -1045,11 +1085,13 @@ class NoLenses(ThreePass):
 
 
 class Antigravity(ThreePass):
-    def test_a_pass_reviewed_through_antigravity_records_the_scheduled_effort(self):
-        # Completion review of D00 T01 §3: the record held no effort, so the stamp's replay of the schedule refused it.
-        argon = PIN.replace('cli = "codex"\nmodel = "gpt-6.1-sol"\neffort = "xhigh"',
-                            'cli = "agy"\nmodel = "gemini-4-argon-medium"').replace('gemini = ["sol"]\n', "")
-        self.base = self.commit("antigravity reviewer", {".conclave/reviewers.toml": argon})
+    def test_a_pass_reviewed_through_antigravity_passes_and_records_the_scheduled_effort(self):
+        # Neon accepts explicit scheduled efforts (including mixed efforts and step-omitted overrides).
+        neon = PIN.replace('cli = "codex"\nmodel = "gpt-6.1-sol"\neffort = "xhigh"',
+                           'cli = "agy"\nmodel = "gemini-4-neon-medium"\neffort = "high"').replace(
+            'gemini = ["sol"]\n', "").replace(
+            '[schedule.completion]\neffort = "medium"', '[schedule.completion]\neffort = "low"')
+        self.base = self.commit("antigravity reviewer", {".conclave/reviewers.toml": neon})
         module = self.module()
         schedule = module.load_pin(self.repo / ".conclave/reviewers.toml")["schedule"]
         say = reply("plan", LENSES["plan"])
@@ -1057,11 +1099,20 @@ class Antigravity(ThreePass):
                                         "--candidate", self.base, "--record", str(self.record), agy="say", say=say)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((summary["cli"], summary["effort"]), ("agy", "medium"))
-        # No effort flag reaches agy; the prompt itself (passed inline as -p= on Linux) does mention the effort.
-        self.assertFalse([a for a in self.calls()[-1]["argv"] if "effort" in a and not a.startswith("-p=")])
+        self.assertIn("--effort=medium", self.calls()[-1]["argv"])
         (entry,) = self.findings()["plans"]
         expected = module.scheduled(schedule, "plan", [], False)
         self.assertEqual((entry["effort"], entry["lenses"]), (expected["effort"], expected["lenses"]))
+
+        # A step without effort overrides the reviewer-level default and passes no --effort flag.
+        omitted = neon.replace('[schedule.plan]\neffort = "medium"\n', '[schedule.plan]\n')
+        base2 = self.commit("antigravity omitted step effort", {".conclave/reviewers.toml": omitted})
+        rec2 = self.repo / "docs/reviews/01-x/D01-T01-s2.md"
+        result2, summary2 = self.dispatch("--kind", "plan", "--writer", "claude", "--prompt", str(self.prompt),
+                                          "--candidate", base2, "--record", str(rec2), agy="say", say=say)
+        self.assertEqual(result2.returncode, 0, result2.stdout + result2.stderr)
+        self.assertIsNone(summary2["effort"])
+        self.assertFalse([a for a in self.calls()[-1]["argv"] if a.startswith("--effort")])
 
 
 class Decoding(ThreePass):
