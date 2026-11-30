@@ -191,7 +191,7 @@ The lsp kit resolved `clangd` from Visual Studio, which is a different LLVM from
 ## 8. Changelog and Breaking-Change Rule
 > **Started:** 2026-11-30T09:49:00Z
 
-A tool takes SDK changes by bumping a commit hash, so the person bumping needs one place that says what changed between two commits and whether anything breaks. **Corrected 2026-11-30:** Clarified item 1 so "first two entries" means the two oldest chronological entries (`cae686b` extraction and `8af3cac` identity) at the bottom of the newest-first list, matching the checkpoint.
+A tool takes SDK changes by bumping a commit hash, so the person bumping needs one place that says what changed between two commits and whether anything breaks. **Corrected 2026-11-30:** Clarified item 1 so "first two entries" means the two oldest chronological entries (`cae686b` extraction and `8af3cac` identity) at the bottom of the newest-first list, matching the checkpoint. **Corrected 2026-11-30 (plan review):** Expanded items 1, 2 and the checkpoint to cover all consumer-visible commits through HEAD (including `d613820`), require `CONTRIBUTING.md` to govern both compatible and breaking consumer-visible changes, and specify the two-commit hash-recording sequence (commit the change, then record its resolved commit hash in a follow-up `docs:` commit pushed together).
 
 **Phase:** 0
 **Needs:** none
@@ -199,13 +199,13 @@ A tool takes SDK changes by bumping a commit hash, so the person bumping needs o
 
 **Build order:**
 
-1. Write `CHANGELOG.md` from the extraction forward and the rule in `CONTRIBUTING.md`. Done when: both exist and `AGENTS.md` points at them.
+1. Write `CHANGELOG.md` from the extraction forward covering every consumer-visible commit through HEAD, newest first, and write `CONTRIBUTING.md` with the ongoing changelog rule (compatible and breaking changes plus the two-commit hash sequence) and link both from `AGENTS.md`. Done when: both files exist, `AGENTS.md` links them, and every consumer-visible commit hash in `CHANGELOG.md` resolves and matches git history in reverse chronological order.
 
-- [ ] Write `CHANGELOG.md` with one entry per pushed change that a consumer can observe, newest first, each naming its commit and marked `Breaking` when a consumer must change code or build files. Done when: the extraction (`cae686b`) and the identity (`8af3cac`) are its two oldest chronological entries at the bottom of the newest-first list.
-- [ ] Write `CONTRIBUTING.md` with the rule: a breaking change says so in its commit subject and its changelog entry, and names what a consumer changes. Done when: the file exists and `AGENTS.md` "This project" links it.
+- [ ] Write `CHANGELOG.md` with one entry per pushed change that a consumer can observe (changes under `shared/`, `cmake/`, `toolchain.json`, `scripts/bootstrap.ps1`, `scripts/cpp-env.ps1`, `brand/`, `DESIGN.md`), newest first, each naming its resolved commit hash and marked `Breaking` when a consumer must change code or build files. Done when: `cae686b` (extraction) and `8af3cac` (identity) are the two oldest chronological entries at the bottom, and every subsequent consumer-visible commit through HEAD (including `d613820` changing `ContentView::Repaint` return type) appears in newest-first order with an accurate summary and valid commit hash. Cheaper substitute: listing only the two seed entries and omitting later public API or build changes.
+- [ ] Write `CONTRIBUTING.md` with the ongoing changelog rule covering both compatible and breaking consumer-visible changes: every consumer-visible change gets a `CHANGELOG.md` entry; a breaking change says `Breaking` in its commit subject and its changelog entry and states exactly what a consumer must change; and because a commit cannot contain its own SHA, the author commits the change first and records its hash in a follow-up `docs:` commit pushed together. Done when: `CONTRIBUTING.md` contains all three rules and `AGENTS.md` under "This project" links both `CHANGELOG.md` and `CONTRIBUTING.md`. Cheaper substitute: a heading-only `CONTRIBUTING.md` or a rule that omits compatible changes or the hash-recording sequence.
 - [ ] Commit: `docs: a changelog a consumer reads before bumping its pin`
 
-**Test checkpoint:** `python scripts/todo-graph.py validate` exits 0, and `CHANGELOG.md` names commit `cae686b` as its oldest entry.
+**Test checkpoint:** `python scripts/todo-graph.py validate` exits 0, every commit hash cited in `CHANGELOG.md` resolves via `git cat-file -e <hash>^{commit}` in strict newest-first order from HEAD down to `cae686b` covering all consumer-visible commits including `d613820`, and `AGENTS.md` links both `CHANGELOG.md` and `CONTRIBUTING.md` whose text states the compatible, breaking, and two-commit hash rules.
 
 ## 9. Conformance and Smoke Checks for Any Tool
 
