@@ -173,3 +173,22 @@ LENS plan-delivery: clean
 LENS record: findings  
 HIGHEST: P3  
 RECONCILIATION: gaps
+
+## Completion review: astra (`gpt-6.2-astra` via `codex`)
+
+- Writer: agy
+- Run: 2026-11-30T13:57:50Z
+- Candidate: 3204d9744a2d164d78c4de7a6763118f2ddbd6f2
+- Effort: low
+- Lenses: plan-delivery, record
+- Lines: 8
+- Digest: b2596a9b217ae7d7
+
+D00 T01 §3 meets its delivery contract at `3204d97`. Resolute `99eb1684` pins SDK `c8493f8`. Only the review record and section TODO changed between that SDK pin and the candidate. The last P3 finding is closed. Line 151 correctly credits `5bb2516` for the referrer-read fix and `c8493f8` for correcting the review record. [Review disposition](D:/GitHub/Resolute-SDK/docs/reviews/00-workspace/D00-T01-s3.md:151)
+
+The recorded inventory preserves all 151 original cases and their `headful` and `place:*` labels, with zero overlap and one added launcher icon case. The supplied runs passed all 108 SDK and 34 launcher default cases in both configurations. All five SDK headful cases passed. All five launcher headful cases are recorded as night-owed against `99eb1684`. I verified the committed pins and records in this pass. Runtime counts come from the supplied runs. The named delivery commit exists at `917f29e`, and the section stamp owns its open checkbox.
+
+LENS plan-delivery: clean  
+LENS record: clean  
+HIGHEST: none  
+COMPLETION: complete
