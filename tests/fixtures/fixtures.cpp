@@ -77,8 +77,44 @@ void RegistryFixture::AssertRelative(const std::wstring& candidate,
     }
 }
 
+namespace {
+
+std::wstring ProcessRegistryRoot() {
+    return std::wstring(kRegistryRoot) + L"\\p" + std::to_wstring(GetCurrentProcessId());
+}
+
+void RemoveKeyIfEmpty(const std::wstring& subPath) {
+    HKEY key{};
+    if (RegOpenKeyExW(HKEY_CURRENT_USER, subPath.c_str(), 0, KEY_READ, &key)
+            != ERROR_SUCCESS) {
+        return;
+    }
+    DWORD subkeys = 0, values = 0;
+    RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, &subkeys, nullptr, nullptr,
+                     &values, nullptr, nullptr, nullptr, nullptr);
+    RegCloseKey(key);
+    if (subkeys == 0 && values == 0) {
+        RegDeleteKeyW(HKEY_CURRENT_USER, subPath.c_str());
+    }
+}
+
+std::filesystem::path ProcessStoreRoot(const std::filesystem::path& storeRoot) {
+    return storeRoot / (L"p" + std::to_wstring(GetCurrentProcessId()));
+}
+
+void RemoveDirIfEmpty(const std::filesystem::path& dir) {
+    std::error_code ec;
+    if (!std::filesystem::exists(dir, ec)) return;
+    if (std::filesystem::directory_iterator(dir, ec)
+            == std::filesystem::directory_iterator()) {
+        std::filesystem::remove(dir, ec);
+    }
+}
+
+}  // namespace
+
 RegistryFixture::RegistryFixture(const std::wstring& name) : m_name(name) {
-    m_subPath = std::wstring(kRegistryRoot) + L"\\" + name;
+    m_subPath = ProcessRegistryRoot() + L"\\" + name;
     m_keyPath = L"HKCU\\" + m_subPath;
     // The name itself is checked before it is used to build a path.
     AssertRelative(name, "fixture name");
@@ -99,6 +135,7 @@ RegistryFixture::RegistryFixture(const std::wstring& name) : m_name(name) {
 // residue cannot outlive a failure.
 RegistryFixture::~RegistryFixture() {
     DeleteKeyTree(m_subPath);   // best effort: a destructor may not throw
+    RemoveKeyIfEmpty(ProcessRegistryRoot());
 }
 
 void RegistryFixture::SetString(const std::wstring& valueName,
@@ -184,7 +221,7 @@ void RegistryFixture::Remove() {
 }
 
 bool RegistryFixture::Exists(const std::wstring& name) {
-    return KeyExists(std::wstring(kRegistryRoot) + L"\\" + name);
+    return KeyExists(ProcessRegistryRoot() + L"\\" + name);
 }
 
 bool RegistryFixture::RootExists() {
@@ -192,20 +229,8 @@ bool RegistryFixture::RootExists() {
 }
 
 void RegistryFixture::RemoveRootIfEmpty() {
-    HKEY key{};
-    if (RegOpenKeyExW(HKEY_CURRENT_USER, kRegistryRoot, 0, KEY_READ, &key)
-            != ERROR_SUCCESS) {
-        return;
-    }
-    DWORD subkeys = 0, values = 0;
-    RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, &subkeys, nullptr, nullptr,
-                     &values, nullptr, nullptr, nullptr, nullptr);
-    RegCloseKey(key);
-    // Only ever removes an EMPTY root, so a concurrent fixture cannot be
-    // deleted out from under a running test.
-    if (subkeys == 0 && values == 0) {
-        RegDeleteKeyW(HKEY_CURRENT_USER, kRegistryRoot);
-    }
+    RemoveKeyIfEmpty(ProcessRegistryRoot());
+    RemoveKeyIfEmpty(kRegistryRoot);
 }
 
 void RegistryFixture::SweepRoot() {
@@ -297,7 +322,7 @@ std::filesystem::path FileTreeFixture::Resolve(const std::wstring& relative) con
 
 FileTreeFixture::FileTreeFixture(const std::wstring& name) : m_name(name) {
     // The SAME check the members use, applied to the fixture's own root.
-    m_root = ResolveUnder(StoreRoot(), name, "tree name");
+    m_root = ResolveUnder(ProcessStoreRoot(StoreRoot()), name, "tree name");
     std::error_code ec;
     std::filesystem::create_directories(m_root, ec);
     if (ec) {
@@ -309,6 +334,7 @@ FileTreeFixture::FileTreeFixture(const std::wstring& name) : m_name(name) {
 FileTreeFixture::~FileTreeFixture() {
     std::error_code ec;
     std::filesystem::remove_all(m_root, ec);   // best effort in a destructor
+    RemoveDirIfEmpty(ProcessStoreRoot(StoreRoot()));
 }
 
 std::filesystem::path FileTreeFixture::MakeDir(const std::wstring& relative) {
@@ -482,12 +508,8 @@ void FileTreeFixture::SweepStoreRoot() {
 }
 
 void FileTreeFixture::RemoveStoreRootIfEmpty() {
-    std::error_code ec;
-    if (!std::filesystem::exists(StoreRoot(), ec)) return;
-    if (std::filesystem::directory_iterator(StoreRoot(), ec)
-            == std::filesystem::directory_iterator()) {
-        std::filesystem::remove(StoreRoot(), ec);
-    }
+    RemoveDirIfEmpty(ProcessStoreRoot(StoreRoot()));
+    RemoveDirIfEmpty(StoreRoot());
 }
 
 } // namespace resolute::fixtures

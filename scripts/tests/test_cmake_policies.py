@@ -480,7 +480,19 @@ class CMakePolicyTests(unittest.TestCase):
         ]
         if extra_args:
             argv.extend(extra_args)
-        return _run(argv, env=env)
+        cfg_env = (env if env is not None else os.environ).copy()
+        # Unconditional offline refusal for every configure call so no HTTPS/HTTP
+        # git or download command can ever reach the network silently.
+        cfg_env["GIT_TERMINAL_PROMPT"] = "0"
+        cfg_env["GIT_CONFIG_COUNT"] = "2"
+        cfg_env["GIT_CONFIG_KEY_0"] = "url.https://127.0.0.1:1/.insteadOf"
+        cfg_env["GIT_CONFIG_VALUE_0"] = "https://"
+        cfg_env["GIT_CONFIG_KEY_1"] = "url.http://127.0.0.1:1/.insteadOf"
+        cfg_env["GIT_CONFIG_VALUE_1"] = "http://"
+        cfg_env["HTTP_PROXY"] = "http://127.0.0.1:1"
+        cfg_env["HTTPS_PROXY"] = "http://127.0.0.1:1"
+        cfg_env["NO_PROXY"] = ""
+        return _run(argv, env=cfg_env)
 
     def _build(self, build_dir):
         return _run([str(CMAKE_EXE), "--build", str(build_dir)])
@@ -1044,6 +1056,26 @@ class CMakePolicyTests(unittest.TestCase):
 
     def test_runner_main_overrides_pass_and_skip_on_focus_violation(self):
         """Regression: tests/main.cpp maps Catch2 exit 0 (pass) and 4 (skip) to exit 5 on violation, failing CTest."""
+        tests_cmake = (ROOT / "tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        m_skip = re.search(
+            r"catch_discover_tests\s*\(\s*resolute_tests\b[^)]*\bPROPERTIES\b[^)]*\bSKIP_RETURN_CODE\s+(\d+)",
+            tests_cmake,
+            re.S,
+        )
+        self.assertIsNotNone(m_skip, "tests/CMakeLists.txt must declare catch_discover_tests(... PROPERTIES SKIP_RETURN_CODE <N>)")
+        prod_skip_code = m_skip.group(1)
+
+        # Also verify the real built Debug test discovery file carries the same production SKIP_RETURN_CODE.
+        discovered = sorted((ROOT / "build" / "debug" / "tests").glob("resolute_tests-*.cmake"))
+        self.assertTrue(discovered, "missing build/debug/tests/resolute_tests-*.cmake (run cmake --build --preset debug)")
+        self.assertTrue(
+            any(
+                re.search(rf'\bSKIP_RETURN_CODE\s+"?{re.escape(prod_skip_code)}"?\b', p.read_text(encoding="utf-8"))
+                for p in discovered
+            ),
+            f'built CTest discovery file missing SKIP_RETURN_CODE {prod_skip_code}',
+        )
+
         catch2_src = ROOT / "build" / "deps" / "debug" / "catch2-src"
         catch2_bld = ROOT / "build" / "deps" / "debug" / "catch2-build"
         catch2_lib = catch2_bld / "src" / "libCatch2d.a"
@@ -1092,7 +1124,7 @@ class CMakePolicyTests(unittest.TestCase):
                 "target_link_options(runner_probe PRIVATE -municode -static -static-libgcc -static-libstdc++)\n"
                 f"list(APPEND CMAKE_MODULE_PATH \"{(catch2_src / 'extras').as_posix()}\")\n"
                 "include(Catch)\n"
-                "catch_discover_tests(runner_probe ADD_TAGS_AS_LABELS PROPERTIES SKIP_RETURN_CODE 4)\n",
+                f"catch_discover_tests(runner_probe ADD_TAGS_AS_LABELS PROPERTIES SKIP_RETURN_CODE {prod_skip_code})\n",
                 encoding="utf-8",
             )
             cfg = self._configure(src_dir, bld_dir, ["-DCMAKE_BUILD_TYPE=Debug"])

@@ -29,7 +29,7 @@ Rules that are this project's own:
 - **A tool never copies from here.** If a tool needs something shared, it is added here with a plan section that says so, and the tool bumps its pin.
 - **No external dependency** beyond the pinned toolchain, lunasvg (pinned by commit in `shared/lucide/CMakeLists.txt`) and Catch2. Adding one is a recorded decision.
 - **Every surface answers to `DESIGN.md`.** A control never hardcodes a colour, a size or a spacing value.
-- **Verify with:** `pwsh scripts/cpp-env.ps1` for the toolchain, and until the SDK's own build and gates land (planned in `todo/`), a consumer build: in `D:\GitHub\Resolute`, `pwsh scripts/build.ps1 -All -Config Debug` and its Catch2 suite, with `sdk/` linked to this checkout.
+- **Verify with:** `pwsh scripts/cpp-env.ps1` for the toolchain, `pwsh scripts/build.ps1 -Config Debug` + `reskit\cmake\bin\ctest.exe --preset debug` and `pwsh scripts/build.ps1 -Config Release` + `reskit\cmake\bin\ctest.exe --preset release` for the SDK build and 108-case UI/harness suite (plus `python -m unittest discover -s scripts/tests` for build/policy tests).
 - **Licence:** MIT. The tools and the launcher are GPL v3 and may include this; the reverse is not true, so nothing GPL is copied in.
 
 ## Working rules
