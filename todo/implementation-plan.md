@@ -17,12 +17,12 @@ Sections: 2 | Checklist items: 7
 
 ### Phase 1: The SDK builds, tests and gates itself
 
-Sections: 10 | Checklist items: 58
+Sections: 10 | Checklist items: 59
 
 | Status | Reference   | Deliverable                                     | Needs                         | Items |
 | ------ | ----------- | ----------------------------------------------- | ----------------------------- | ----- |
 | [x]    | D00 T01 §1  | Root CMake Project and Presets                  | windows-host                  | 6     |
-| [ ]    | D00 T01 §2  | Build Script for the SDK                        | windows-host                  | 5     |
+| [ ]    | D00 T01 §2  | Build Script for the SDK                        | windows-host                  | 6     |
 | [ ]    | D00 T01 §3  | UI Test Suite Moved From Resolute               | windows-host, display-session | 6     |
 | [ ]    | D00 T01 §4  | Gate Script and CI Workflow                     | windows-host                  | 5     |
 | [ ]    | D00 T01 §5  | Language Servers on the Pinned clangd           | windows-host                  | 4     |
@@ -128,4 +128,4 @@ Sections: 54 | Checklist items: 320
 
 Progress: 2/78 verified sections, 11 ready to run now.
 
-Checklist: 15/448 items completed (includes Commit items).
+Checklist: 15/449 items completed (includes Commit items).
