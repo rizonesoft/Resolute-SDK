@@ -1,6 +1,6 @@
 # Changelog
 
-All consumer-visible changes to Resolute-SDK are recorded here, newest first. A consumer pins this repository by commit in its `sdk.json`; read the entries between your current pin and the target commit before bumping. Entries that require a consumer to change code, build files, or assets are marked **Breaking** and state what to change.
+All consumer-visible changes to Resolute-SDK are recorded here, newest first. A consumer pins this repository by commit in its `sdk.json`. Before bumping from `<old-pin>` to `<target-pin>`, run `git log --no-merges --format=%h <old-pin>..<target-pin>` inside your `sdk/` checkout and read every matching entry below: using Git ancestry catches merged changes whose date sorts below `<old-pin>` (such as `d716309` when bumping across merge `ea35418`) and works when `<target-pin>` is a non-consumer-visible commit with no entry of its own. Entries that require a consumer to change code, build files, or assets are marked **Breaking** and state what to change.
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible and breaking changes.
 
