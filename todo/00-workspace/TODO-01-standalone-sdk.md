@@ -35,7 +35,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 
 | Order | Section | Deliverable | Depends On | Status |
 | ----- | ------- | ----------- | ---------- | ------ |
-| 1 | §1 | Root CMake project and presets | -- | [ ] |
+| 1 | §1 | Root CMake project and presets | -- | [x] |
 | 2 | §2 | Build script for the SDK | §1 | [ ] |
 | 3 | §3 | UI test suite moved from Resolute | §2 | [ ] |
 | 4 | §4 | Gate script and CI workflow | §3 | [ ] |
@@ -46,6 +46,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 9 | §9 | Conformance and smoke checks for any tool | §4 | [ ] |
 | 10 | §10 | Memory-safety hardening policy for every build | §8, §9 | [ ] |
 | 11 | §11 | AddressSanitizer preset and instrumentation probe | §10 | [ ] |
+| 12 | §12 | Preserve caller ErrorActionPreference in README | §1 | [ ] |
 
 ## 1. Root CMake Project and Presets
 > **Started:** 2026-11-30T10:52Z
@@ -68,9 +69,12 @@ The SDK is configured today only from inside a consumer. This section gives it a
 - [x] Write `CMakePresets.json` with `debug` and `release` configure, build, and test presets specifying the `Ninja` generator, explicit `CMAKE_BUILD_TYPE` (`Debug` / `Release`), `CMAKE_EXPORT_COMPILE_COMMANDS=ON`, `${sourceDir}/reskit/` paths for `CMAKE_C_COMPILER`, `CMAKE_CXX_COMPILER`, `CMAKE_RC_COMPILER`, `CMAKE_MAKE_PROGRAM`, `CMAKE_C_COMPILER_LAUNCHER` and `CMAKE_CXX_COMPILER_LAUNCHER` (sccache), and separate `FETCHCONTENT_BASE_DIR` directories (`${sourceDir}/build/deps/debug` and `${sourceDir}/build/deps/release`) with `FETCHCONTENT_UPDATES_DISCONNECTED=ON`. Done when: `cmake --preset debug`, `--build --preset debug`, `--preset release`, `--build --preset release`, and `--build --preset debug` again succeed without cleaning in between; `scripts/tests/test_cmake_policies.py` reads back resolved compilers, windres, ninja, sccache launchers (and `build.ninja` compile rules invoking sccache), separate `FETCHCONTENT_BASE_DIR`, `FETCHCONTENT_UPDATES_DISCONNECTED=ON`, `CMAKE_EXPORT_COMPILE_COMMANDS=ON`, Release-only `-flto=thin`, and top-level `CTestTestfile.cmake` in both trees with zero skipped tests on Windows (failing by missing tool name if any `reskit/` tool is absent) and uses `FETCHCONTENT_SOURCE_DIR_LUNASVG` for the offline `ENV{CMAKE_BUILD_TYPE}` test; and `ctest --preset debug -N` and `--preset release -N` exit 0. Cheaper substitute: relying on tools on `PATH`, sharing one `build/deps/` directory across configs, or omitting `CMAKE_EXPORT_COMPILE_COMMANDS`.
 - [x] Replace the regex `MATCHES "^${_fc_base}/"` check in `cmake/ResoluteWarnings.cmake` with a literal path-containment check (`cmake_path(IS_PREFIX _fc_base "${_fc_sub}" NORMALIZE _is_dep)`) and verify `resolute_assert_warnings_complete()`. Done when: configuring from a parenthesized directory path (e.g. `Resolute (SDK)`) exempts fetched `lunasvg` while removing `resolute_set_warnings(Lucide_static)` makes configure fail naming `Lucide_static`, then it is restored. Cheaper substitute: keeping regex matching or testing only in a plain directory path.
 - [x] Update `README.md` with the bootstrap (`pwsh scripts/bootstrap.ps1`), standalone configure/build preset commands, and exact launcher verification commands (`RESOLUTE_SDK_DIR`, `pwsh scripts/build.ps1 -All -Config Debug`, and Catch2 run matching `AGENTS.md`) until `§3` moves the tests. Done when: `README.md` documents both the standalone presets and the launcher test commands matching `AGENTS.md`.
-- [ ] Commit: `build: a root project that applies the SDK's own policies to itself`
+- [x] Commit: `build: a root project that applies the SDK's own policies to itself`
 
 **Test checkpoint:** From an empty `build/`, `reskit\cmake\bin\cmake.exe --preset debug`, `--build --preset debug`, `--preset release`, `--build --preset release`, and `--build --preset debug` exit 0 with 0 configure warnings, both archives (`libResoluteUI_static.a`, `libLucide_static.a`), `compile_commands.json` (with Release-only `-flto=thin`), and top-level `CTestTestfile.cmake` exist in both trees, `reskit\cmake\bin\ctest.exe --preset debug -N` and `--preset release -N` exit 0, `python -m unittest scripts.tests.test_cmake_policies -v` exits 0 with 0 skips covering standalone, junction, sibling consumer, and nested `<consumer>/sdk` Release (`-flto=thin`) probes, preset cache/sccache/`CTestTestfile.cmake` read-backs, offline `FETCHCONTENT_SOURCE_DIR_LUNASVG` `ENV{CMAKE_BUILD_TYPE}` check, `=` refusal, parenthesized and `_deps` warning audits, and Job Object teardown, and in `D:\GitHub\Resolute` with `sdk/` linked to this checkout `pwsh scripts/build.ps1 -All -Config Debug` and its Catch2 suite pass.
+
+> **Verified:** 2026-11-30 | §1 | f0e29bf148d03ad6fa731c7b1999362d1cc9d5a4
+> **Review:** `docs/reviews/d00-t01-s1.json`
 
 ## 2. Build Script for the SDK
 
@@ -289,6 +293,24 @@ No policy file sets a memory-safety option today: `cmake/ResoluteSdk.cmake` appl
 - [ ] Commit: `tests: the suite runs under AddressSanitizer, proven by a probe`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset asan` passes with `uaf_probe` in its list, and `uaf_probe` fails when `RESOLUTE_SANITIZE` is empty.
+
+## 12. Preserve Caller ErrorActionPreference in README
+
+Filed from `D00 T01 §1` chain-2 reconciliation 2 (P3): the PowerShell launcher verification block in `README.md` sets `$ErrorActionPreference = 'Stop'` without scoping or restoring it in `finally`, leaving an interactive caller's shell preference modified after the block finishes.
+
+**Phase:** 1
+**Needs:** none
+**Surface:** no
+
+**Build order:**
+
+1. Scope or restore `$ErrorActionPreference` in the `README.md` launcher verification block so an interactive caller's preference is preserved on normal exit and error. Done when: running the block in a PowerShell session leaves `$ErrorActionPreference` unchanged.
+
+- [ ] Update the launcher verification block in `README.md` to save and restore `$ErrorActionPreference` in `finally` (or wrap the block in `& { ... }` child scope). Done when: `README.md` restores or isolates `$ErrorActionPreference` on both success and failure paths. Cheaper substitute: removing `$ErrorActionPreference = 'Stop'`, which weakens error handling inside the block.
+- [ ] Commit: `docs: preserve caller ErrorActionPreference in README launcher verification block`
+
+**Test checkpoint:** Running the scoped/restored `README.md` snippet logic with `$ErrorActionPreference = 'Continue'` in a PowerShell process exits with `$ErrorActionPreference` still equal to `Continue` on both normal exit and thrown error, and `python scripts/todo-graph.py validate` exits 0.
+
 ## Verification
 
 - A clean clone bootstraps, builds both configurations, passes its tests and passes `pwsh scripts/check-all.ps1`, and the `gates` workflow is green for the same commit.
