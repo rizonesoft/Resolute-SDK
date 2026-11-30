@@ -47,9 +47,11 @@ param(
   [string]$IconDir = '',
   [string]$UserEnvKey = 'HKCU:\Environment',
   [string]$Goal = '',
-  # The three below exist for tests: stand-ins for claude and agy, and a guard file outside the real build folder.
+  # The four below exist for tests: stand-ins for claude, agy and wt.exe ('none' forces the pwsh fallback),
+  # and a guard file outside the real build folder.
   [string]$ClaudePath = '',
   [string]$AgyPath = '',
+  [string]$WtPath = '',
   [string]$GuardFile = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -87,14 +89,22 @@ $title = ($shortcuts | Where-Object { $_.Runner -eq $Runner }).Name
 
 if ($InstallShortcut) {
   $pwsh = (Get-Process -Id $PID).Path
+  # Launch through Windows Terminal when installed so --title and --suppressApplicationTitle lock the tab and window
+  # title to the campaign name; agy.exe otherwise emits OSC 2 sequences that overwrite the tab title with the workspace path.
+  $wt = if ($WtPath -eq 'none') { $null }
+        elseif ($WtPath) { $WtPath }
+        else { (Get-Command wt.exe -CommandType Application -ErrorAction Ignore | Select-Object -First 1).Source }
   $iconName = if ($project.PSObject.Properties['icon']) { [string]$project.icon } else { '' }
   if (-not $iconName) { '.conclave/campaign.json names no "icon": the shortcuts carry the project''s icon, so it is needed first'; exit 1 }
   $brand = Join-Path $repo $iconName
   $renderer = Join-Path $repo 'scripts\campaign-icon.py'
   if ($DryRun) {
     foreach ($s in $shortcuts) {
+      $pwshArgs = "-NoLogo -NoExit -NoProfile -File `"$PSCommandPath`" -Runner $($s.Runner)"
+      $targetLine = if ($wt) { "$wt new-tab --title `"$($s.Name)`" --suppressApplicationTitle -d `"$repo`" `"$pwsh`" $pwshArgs" }
+                    else { "$pwsh $pwshArgs" }
       "would write: $(Join-Path $ShortcutDir "$($s.Name).lnk")"
-      "  target: $pwsh -NoLogo -NoExit -NoProfile -File `"$PSCommandPath`" -Runner $($s.Runner)"
+      "  target: $targetLine"
       "  icon: $(Join-Path $IconDir $s.Icon)"
     }
     exit 0
@@ -110,9 +120,15 @@ if ($InstallShortcut) {
     & $python $renderer badge $brand $s.Runner $icon
     if ($LASTEXITCODE -ne 0) { "the icon for $($s.Name) could not be rendered"; exit 1 }
     $link = Join-Path $ShortcutDir "$($s.Name).lnk"
+    $pwshArgs = "-NoLogo -NoExit -NoProfile -File `"$PSCommandPath`" -Runner $($s.Runner)"
     $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-    $shortcut.TargetPath = $pwsh
-    $shortcut.Arguments = "-NoLogo -NoExit -NoProfile -File `"$PSCommandPath`" -Runner $($s.Runner)"
+    if ($wt) {
+      $shortcut.TargetPath = $wt
+      $shortcut.Arguments = "new-tab --title `"$($s.Name)`" --suppressApplicationTitle -d `"$repo`" `"$pwsh`" $pwshArgs"
+    } else {
+      $shortcut.TargetPath = $pwsh
+      $shortcut.Arguments = $pwshArgs
+    }
     $shortcut.WorkingDirectory = $repo
     $shortcut.Description = $s.Description
     $shortcut.IconLocation = "$icon,0"
@@ -197,7 +213,8 @@ if ($agent -eq 'agy') {
   }
 }
 
-# claude.exe shows --name in its title; Antigravity never rewrites the host title, so the one set here persists.
+# claude.exe shows --name in its title; Antigravity emits OSC 2 title sequences that overwrite the host title unless
+# Windows Terminal locks the tab with --suppressApplicationTitle (which -InstallShortcut sets on wt.exe).
 try { $Host.UI.RawUI.WindowTitle = $title } catch { Write-Verbose "window title not set: $($_.Exception.Message)" }
 Set-Location -LiteralPath $repo
 & $program @arguments
