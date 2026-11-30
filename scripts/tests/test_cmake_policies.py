@@ -1,5 +1,6 @@
 """Regression tests for Resolute-SDK CMake policies and root CMakeLists.txt."""
 
+import contextlib
 import ctypes
 import ctypes.wintypes as wintypes
 import json
@@ -8,6 +9,7 @@ import pathlib
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,12 +39,40 @@ CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PROBE_RE = re.compile(r"PROBE_START:(.*?):PROBE_END")
 
 
+def _scratch_base():
+    override = os.environ.get("RESOLUTE_TEST_SCRATCH")
+    if override and pathlib.Path(override).is_dir():
+        return override
+    r_scratch = pathlib.Path(r"R:\scratch")
+    if r_scratch.is_dir():
+        return str(r_scratch)
+    return None
+
+
+def _chmod_and_retry(func, path, _exc):
+    os.chmod(path, stat.S_IWRITE | stat.S_IREAD)
+    func(path)
+
+
+@contextlib.contextmanager
+def _tempdir():
+    base = _scratch_base()
+    path = pathlib.Path(tempfile.mkdtemp(prefix="resolute-cmake-test-", dir=base))
+    try:
+        yield path
+    finally:
+        if path.exists():
+            shutil.rmtree(path, onexc=_chmod_and_retry)
+
+
 if sys.platform == "win32":
     _kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     _JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
     _JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
     _CREATE_SUSPENDED = 0x00000004
     _CREATE_UNICODE_ENVIRONMENT = 0x00000400
+    _EXTENDED_STARTUPINFO_PRESENT = 0x00080000
+    _PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
     _STARTF_USESTDHANDLES = 0x00000100
     _HANDLE_FLAG_INHERIT = 0x00000001
     _WAIT_OBJECT_0 = 0x00000000
@@ -76,6 +106,12 @@ if sys.platform == "win32":
             ("hStdInput", wintypes.HANDLE),
             ("hStdOutput", wintypes.HANDLE),
             ("hStdError", wintypes.HANDLE),
+        ]
+
+    class _STARTUPINFOEXW(ctypes.Structure):
+        _fields_ = [
+            ("StartupInfo", _STARTUPINFOW),
+            ("lpAttributeList", wintypes.LPVOID),
         ]
 
     class _PROCESS_INFORMATION(ctypes.Structure):
@@ -143,10 +179,21 @@ if sys.platform == "win32":
     _kernel32.CreatePipe.restype = wintypes.BOOL
     _kernel32.SetHandleInformation.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.DWORD]
     _kernel32.SetHandleInformation.restype = wintypes.BOOL
+    _kernel32.InitializeProcThreadAttributeList.argtypes = [
+        wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, ctypes.POINTER(ctypes.c_size_t)
+    ]
+    _kernel32.InitializeProcThreadAttributeList.restype = wintypes.BOOL
+    _kernel32.UpdateProcThreadAttribute.argtypes = [
+        wintypes.LPVOID, wintypes.DWORD, ctypes.c_size_t, wintypes.LPVOID,
+        ctypes.c_size_t, wintypes.LPVOID, wintypes.LPVOID,
+    ]
+    _kernel32.UpdateProcThreadAttribute.restype = wintypes.BOOL
+    _kernel32.DeleteProcThreadAttributeList.argtypes = [wintypes.LPVOID]
+    _kernel32.DeleteProcThreadAttributeList.restype = None
     _kernel32.CreateProcessW.argtypes = [
         wintypes.LPCWSTR, wintypes.LPWSTR, wintypes.LPVOID, wintypes.LPVOID,
         wintypes.BOOL, wintypes.DWORD, wintypes.LPVOID, wintypes.LPCWSTR,
-        ctypes.POINTER(_STARTUPINFOW), ctypes.POINTER(_PROCESS_INFORMATION),
+        wintypes.LPVOID, ctypes.POINTER(_PROCESS_INFORMATION),
     ]
     _kernel32.CreateProcessW.restype = wintypes.BOOL
     _kernel32.ResumeThread.argtypes = [wintypes.HANDLE]
@@ -160,6 +207,8 @@ if sys.platform == "win32":
         ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID,
     ]
     _kernel32.ReadFile.restype = wintypes.BOOL
+    _kernel32.CancelIoEx.argtypes = [wintypes.HANDLE, wintypes.LPVOID]
+    _kernel32.CancelIoEx.restype = wintypes.BOOL
 
     def _create_kill_on_close_job():
         job = _kernel32.CreateJobObjectW(None, None)
@@ -198,26 +247,49 @@ if sys.platform == "win32":
             chunks.append(buf.raw[: nread.value])
 
     def _run_win32(argv, *, env=None, cwd=None, timeout=120):
-        """Launch suspended, assign to a kill-on-close Job Object before resuming, and terminate the whole tree."""
+        """Launch suspended with explicit HANDLE_LIST (out_w, err_w only) and a kill-on-close Job Object."""
         job = _create_kill_on_close_job()
         out_r = out_w = err_r = err_w = None
         h_proc = h_thread = None
         assigned = False
+        attr_buf = None
+        attr_initialized = False
         out_chunks, err_chunks = [], []
         out_t = err_t = None
         try:
             out_r, out_w = _make_pipe()
             err_r, err_w = _make_pipe()
-            si = _STARTUPINFOW()
-            si.cb = ctypes.sizeof(_STARTUPINFOW)
-            si.dwFlags = _STARTF_USESTDHANDLES
-            si.hStdOutput = out_w
-            si.hStdError = err_w
+
+            # Restrict handle inheritance strictly to our stdout/stderr pipe write ends.
+            handle_array = (wintypes.HANDLE * 2)(out_w, err_w)
+            attr_size = ctypes.c_size_t(0)
+            _kernel32.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(attr_size))
+            attr_buf = ctypes.create_string_buffer(attr_size.value)
+            if not _kernel32.InitializeProcThreadAttributeList(attr_buf, 1, 0, ctypes.byref(attr_size)):
+                raise OSError(ctypes.get_last_error(), "InitializeProcThreadAttributeList failed")
+            attr_initialized = True
+            if not _kernel32.UpdateProcThreadAttribute(
+                attr_buf,
+                0,
+                _PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                handle_array,
+                ctypes.sizeof(handle_array),
+                None,
+                None,
+            ):
+                raise OSError(ctypes.get_last_error(), "UpdateProcThreadAttribute failed")
+
+            siex = _STARTUPINFOEXW()
+            siex.StartupInfo.cb = ctypes.sizeof(_STARTUPINFOEXW)
+            siex.StartupInfo.dwFlags = _STARTF_USESTDHANDLES
+            siex.StartupInfo.hStdOutput = out_w
+            siex.StartupInfo.hStdError = err_w
+            siex.lpAttributeList = ctypes.addressof(attr_buf)
             pi = _PROCESS_INFORMATION()
 
             cmdline = subprocess.list2cmdline(argv)
             env_buf = None
-            flags = CREATE_NO_WINDOW | _CREATE_SUSPENDED
+            flags = CREATE_NO_WINDOW | _CREATE_SUSPENDED | _EXTENDED_STARTUPINFO_PRESENT
             if env is not None:
                 flags |= _CREATE_UNICODE_ENVIRONMENT
                 env_str = "".join(f"{k}={v}\0" for k, v in env.items()) + "\0"
@@ -232,7 +304,7 @@ if sys.platform == "win32":
                 flags,
                 env_buf,
                 str(cwd) if cwd is not None else None,
-                ctypes.byref(si),
+                ctypes.byref(siex),
                 ctypes.byref(pi),
             )
             if not ok:
@@ -279,6 +351,8 @@ if sys.platform == "win32":
             stderr = b"".join(err_chunks).decode("utf-8", errors="replace")
             return subprocess.CompletedProcess(argv, int(exit_code.value), stdout, stderr)
         finally:
+            if attr_initialized:
+                _kernel32.DeleteProcThreadAttributeList(attr_buf)
             if h_proc and not assigned:
                 _kernel32.TerminateProcess(h_proc, 1)
             _kernel32.TerminateJobObject(job, 1)
@@ -286,12 +360,12 @@ if sys.platform == "win32":
             for h in (out_w, err_w, h_thread, h_proc):
                 if h:
                     _kernel32.CloseHandle(h)
-            if out_t is not None:
-                out_t.join(timeout=2)
-            if err_t is not None:
-                err_t.join(timeout=2)
-            for h in (out_r, err_r):
-                if h:
+            for t, h in ((out_t, out_r), (err_t, err_r)):
+                if t is not None and t.is_alive():
+                    if h:
+                        _kernel32.CancelIoEx(h, None)
+                    t.join(timeout=5)
+                if h and (t is None or not t.is_alive()):
                     _kernel32.CloseHandle(h)
 
 
@@ -323,13 +397,25 @@ def _run(argv, *, env=None, cwd=None, timeout=120):
         raise
 
 
-def _rmtree_force(path):
-    if not path.exists():
-        return
-    if sys.platform == "win32":
-        _run(["cmd", "/c", "rmdir", "/s", "/q", str(path)])
-    else:
-        shutil.rmtree(path, ignore_errors=True)
+def _create_junction(junc_path, target_path):
+    """Create a Windows directory junction via env vars and pwsh so %VAR% and spaces are never expanded."""
+    env = os.environ.copy()
+    env["RESOLUTE_JUNC_PATH"] = str(junc_path)
+    env["RESOLUTE_JUNC_TARGET"] = str(target_path)
+    res = _run(
+        [
+            "pwsh", "-NoLogo", "-NoProfile", "-Command",
+            "New-Item -ItemType Junction -Path $env:RESOLUTE_JUNC_PATH -Target $env:RESOLUTE_JUNC_TARGET | Out-Null",
+        ],
+        env=env,
+    )
+    if res.returncode != 0:
+        raise AssertionError(f"junction creation failed: {res.stdout}\n{res.stderr}")
+
+
+def _remove_junction(junc_path):
+    if junc_path.exists():
+        os.rmdir(junc_path)
 
 
 def _read_binary_strings(bin_path):
@@ -377,6 +463,7 @@ class CMakePolicyTests(unittest.TestCase):
                 "missing pinned toolchain executable(s) under reskit/ (run `pwsh scripts/bootstrap.ps1`): "
                 + ", ".join(missing)
             )
+
     def _configure(self, src_dir, build_dir, extra_args=None, env=None):
         argv = [
             str(CMAKE_EXE),
@@ -398,10 +485,31 @@ class CMakePolicyTests(unittest.TestCase):
     def _build(self, build_dir):
         return _run([str(CMAKE_EXE), "--build", str(build_dir)])
 
+    def test_run_does_not_inherit_unrelated_handles(self):
+        """Regression: PROC_THREAD_ATTRIBUTE_HANDLE_LIST blocks children from inheriting unrelated handles."""
+        r_fd, w_fd = os.pipe()
+        try:
+            os.set_inheritable(w_fd, True)
+            w_handle = ctypes.windll.kernel32.GetStdHandle(-11)  # sanity check API presence
+            self.assertNotEqual(w_handle, 0)
+            import msvcrt
+            os_handle = msvcrt.get_osfhandle(w_fd)
+            code = (
+                "import ctypes, sys; "
+                "n = ctypes.c_ulong(0); "
+                f"ok = ctypes.windll.kernel32.WriteFile(ctypes.c_void_p({os_handle}), b'X', 1, ctypes.byref(n), None); "
+                "sys.exit(0 if ok else 9)"
+            )
+            res = _run([sys.executable, "-c", code], timeout=15)
+            self.assertEqual(res.returncode, 9, f"child unexpectedly wrote to unrelated handle: rc={res.returncode}")
+        finally:
+            os.close(r_fd)
+            os.close(w_fd)
+
     def test_run_kills_grandchild_on_timeout(self):
         """Regression for whole-tree termination: a grandchild spawned by a timed-out child is killed too."""
-        with tempfile.TemporaryDirectory() as tmp:
-            pid_file = pathlib.Path(tmp) / "grandchild.pid"
+        with _tempdir() as base:
+            pid_file = base / "grandchild.pid"
             code = (
                 "import pathlib, subprocess, sys, time; "
                 f"p = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], "
@@ -413,11 +521,10 @@ class CMakePolicyTests(unittest.TestCase):
                 _run([sys.executable, "-c", code], timeout=2)
             self.assertTrue(pid_file.is_file(), "grandchild did not start before timeout")
             gpid = int(pid_file.read_text(encoding="utf-8").strip())
-            if sys.platform == "win32":
-                chk = _run(["tasklist", "/FI", f"PID eq {gpid}", "/NH"])
-                self.assertEqual(chk.returncode, 0, f"tasklist query failed: {chk.stderr}")
-                self.assertTrue(chk.stdout.strip(), "tasklist returned empty stdout")
-                self.assertNotIn(str(gpid), chk.stdout, f"grandchild PID {gpid} survived timeout")
+            chk = _run(["tasklist", "/FI", f"PID eq {gpid}", "/NH"])
+            self.assertEqual(chk.returncode, 0, f"tasklist query failed: {chk.stderr}")
+            self.assertTrue(chk.stdout.strip(), "tasklist returned empty stdout")
+            self.assertNotIn(str(gpid), chk.stdout, f"grandchild PID {gpid} survived timeout")
 
     def test_run_terminates_unassigned_child_on_job_assign_failure(self):
         """Regression: if AssignProcessToJobObject fails, the created suspended child actually terminates."""
@@ -429,7 +536,6 @@ class CMakePolicyTests(unittest.TestCase):
         def spy_create(*args):
             ok = real_create(*args)
             if ok:
-                # args[-1] is ctypes.byref(pi); duplicate hProcess so we can wait on it after _run_win32 closes its handle
                 pi = args[-1]._obj
                 dup = wintypes.HANDLE()
                 cur = _kernel32.GetCurrentProcess()
@@ -456,9 +562,8 @@ class CMakePolicyTests(unittest.TestCase):
                 _kernel32.TerminateProcess(h, 1)
                 _kernel32.CloseHandle(h)
 
-    def test_warnings_literal_prefix_in_parenthesized_path_and_under_deps(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = pathlib.Path(tmp)
+    def test_warnings_literal_prefix_paren_deps_and_bindir_base(self):
+        with _tempdir() as base:
             # Case 1: parenthesized checkout path with a FetchContent dep subdir and a first-party target
             src = base / "Resolute (SDK)"
             dep_dir = src / "build" / "deps" / "fake_dep"
@@ -508,11 +613,28 @@ class CMakePolicyTests(unittest.TestCase):
             self.assertNotEqual(res_deps.returncode, 0)
             self.assertIn("UnmarkedSub", res_deps.stdout + res_deps.stderr)
 
-    def test_link_policy_exact_prefix_maps_all_four_cases(self):
-        """Build real Release (ThinLTO) binaries with physical sources inside each checkout and scan the full binary."""
-        with tempfile.TemporaryDirectory() as tmp:
-            base = pathlib.Path(tmp)
+            # Case 3: FETCHCONTENT_BASE_DIR == CMAKE_BINARY_DIR must NOT exempt first-party SDK targets
+            bindir_src = base / "bindir_fc_consumer"
+            sdk_sub = bindir_src / "sdk_sub"
+            sdk_sub.mkdir(parents=True)
+            (sdk_sub / "lib.cpp").write_text("int lib_fn() { return 4; }\n", encoding="utf-8")
+            (sdk_sub / "CMakeLists.txt").write_text("add_library(UnmarkedSdkLib STATIC lib.cpp)\n", encoding="utf-8")
+            (bindir_src / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.25)\n"
+                "project(BindirFcBaseTest LANGUAGES CXX)\n"
+                f'include("{ROOT.as_posix()}/cmake/ResoluteSdk.cmake")\n'
+                'set(FETCHCONTENT_BASE_DIR "${CMAKE_BINARY_DIR}" CACHE PATH "" FORCE)\n'
+                'add_subdirectory(sdk_sub "${CMAKE_BINARY_DIR}/sdk/lucide")\n'
+                "resolute_assert_warnings_complete()\n",
+                encoding="utf-8",
+            )
+            res_bindir = self._configure(bindir_src, base / "b_bindir_fc_fail", ["-DCMAKE_BUILD_TYPE=Release"])
+            self.assertNotEqual(res_bindir.returncode, 0)
+            self.assertIn("UnmarkedSdkLib", res_bindir.stdout + res_bindir.stderr)
 
+    def test_link_policy_exact_prefix_maps_all_five_cases(self):
+        """Build real Release (ThinLTO) binaries with physical sources inside each checkout and scan IR, COFF .o, and .exe."""
+        with _tempdir() as base:
             # Standalone SDK checkout copy (policies + one physical source inside shared/resolute-ui/src/)
             standalone = base / "standalone_sdk"
             shutil.copytree(ROOT / "cmake", standalone / "cmake")
@@ -556,32 +678,30 @@ class CMakePolicyTests(unittest.TestCase):
             for root_text in std_forbidden:
                 self.assertNotIn(root_text, std_strings)
 
-            # 2: Windows junction standalone Release object + linked executable (with configured -flto=thin)
-            if sys.platform == "win32":
-                junc = base / "Resolute (Junction)"
-                mk = _run(["cmd", "/c", "mklink", "/J", str(junc), str(standalone)])
-                self.assertEqual(mk.returncode, 0, mk.stdout + mk.stderr)
-                try:
-                    junc_build = base / "junc_build"
-                    jr = self._configure(junc, junc_build, ["-DCMAKE_BUILD_TYPE=Release"])
-                    self.assertEqual(jr.returncode, 0, jr.stdout + jr.stderr)
-                    jb = self._build(junc_build)
-                    self.assertEqual(jb.returncode, 0, jb.stdout + jb.stderr)
-                    j_objs = list(junc_build.rglob("probe.cpp.obj"))
-                    self.assertEqual(len(j_objs), 1, f"expected 1 probe.cpp.obj under {junc_build}")
-                    j_forbidden = ["Resolute (Junction)", "standalone_sdk", junc.as_posix()]
-                    j_obj_strings = _read_release_obj_strings(j_objs[0], base, "junc_obj", j_forbidden)
-                    self.assertEqual(PROBE_RE.findall(j_obj_strings), ["shared/resolute-ui/src/probe.cpp"])
-                    for root_text in j_forbidden:
-                        self.assertNotIn(root_text, j_obj_strings)
-                    j_strings = _read_binary_strings(junc_build / "std_probe.exe")
-                    self.assertEqual(PROBE_RE.findall(j_strings), ["shared/resolute-ui/src/probe.cpp"])
-                    for root_text in j_forbidden:
-                        self.assertNotIn(root_text, j_strings)
-                finally:
-                    _run(["cmd", "/c", "rmdir", str(junc)])
+            # 2: Windows junction standalone Release object + linked executable (including literal %OS% in name to prove no cmd expansion)
+            junc = base / "Resolute (Junction %OS%)"
+            _create_junction(junc, standalone)
+            try:
+                junc_build = base / "junc_build"
+                jr = self._configure(junc, junc_build, ["-DCMAKE_BUILD_TYPE=Release"])
+                self.assertEqual(jr.returncode, 0, jr.stdout + jr.stderr)
+                jb = self._build(junc_build)
+                self.assertEqual(jb.returncode, 0, jb.stdout + jb.stderr)
+                j_objs = list(junc_build.rglob("probe.cpp.obj"))
+                self.assertEqual(len(j_objs), 1, f"expected 1 probe.cpp.obj under {junc_build}")
+                j_forbidden = ["Resolute (Junction %OS%)", "standalone_sdk", junc.as_posix()]
+                j_obj_strings = _read_release_obj_strings(j_objs[0], base, "junc_obj", j_forbidden)
+                self.assertEqual(PROBE_RE.findall(j_obj_strings), ["shared/resolute-ui/src/probe.cpp"])
+                for root_text in j_forbidden:
+                    self.assertNotIn(root_text, j_obj_strings)
+                j_strings = _read_binary_strings(junc_build / "std_probe.exe")
+                self.assertEqual(PROBE_RE.findall(j_strings), ["shared/resolute-ui/src/probe.cpp"])
+                for root_text in j_forbidden:
+                    self.assertNotIn(root_text, j_strings)
+            finally:
+                _remove_junction(junc)
 
-            # 3 & 4: Sibling consumer Release objects + linked executable compiling physical consumer + physical SDK sources
+            # 3 & 4: Sibling consumer Release objects + linked executable
             cons = base / "consumer_app"
             (cons / "src").mkdir(parents=True)
             (cons / "src" / "app.cpp").write_text(
@@ -622,10 +742,8 @@ class CMakePolicyTests(unittest.TestCase):
                 sorted(PROBE_RE.findall(cons_strings)),
                 ["sdk/shared/resolute-ui/src/probe.cpp", "src/app.cpp"],
             )
-            self.assertNotIn("consumer_app", cons_strings)
-            self.assertNotIn("standalone_sdk", cons_strings)
-            self.assertNotIn(cons.as_posix(), cons_strings)
-            self.assertNotIn(standalone.as_posix(), cons_strings)
+            for root_text in cons_forbidden:
+                self.assertNotIn(root_text, cons_strings)
 
             # 5: Nested <consumer>/sdk layout (overlapping prefix maps: <consumer>=. and <consumer>/sdk=./sdk)
             nested_cons = base / "nested_consumer"
@@ -698,18 +816,26 @@ class CMakePolicyTests(unittest.TestCase):
             self.assertEqual(cache.get("FETCHCONTENT_UPDATES_DISCONNECTED"), "ON")
             self.assertEqual(cache.get("CMAKE_EXPORT_COMPILE_COMMANDS"), "ON")
 
+            # Accept optional quotes around compiler and sccache paths (for checkouts containing spaces)
             rules_path = bdir / "CMakeFiles" / "rules.ninja"
             self.assertTrue(rules_path.is_file(), f"preset {preset} missing {rules_path}")
             rules_text = rules_path.read_text(encoding="utf-8").replace("\\", "/")
-            self.assertIn(
-                f"command = ${{LAUNCHER}}${{CODE_CHECK}}{CLANGXX_EXE.as_posix()}",
+            clangxx_re = re.compile(
+                r"command = \$\{LAUNCHER\}\$\{CODE_CHECK\}\"?" + re.escape(CLANGXX_EXE.as_posix()) + r"\"?(?:\s|$)"
+            )
+            self.assertRegex(
                 rules_text,
+                clangxx_re,
                 f"preset {preset} rules.ninja CXX_COMPILER rule does not invoke pinned clang++ with LAUNCHER",
             )
             ninja_text = ninja_path.read_text(encoding="utf-8").replace("\\", "/")
-            self.assertIn(
-                f"LAUNCHER = {SCCACHE_EXE.as_posix()}",
+            sccache_re = re.compile(
+                r"^\s*LAUNCHER = \"?" + re.escape(SCCACHE_EXE.as_posix()) + r"\"?\s*$",
+                re.MULTILINE,
+            )
+            self.assertRegex(
                 ninja_text,
+                sccache_re,
                 f"preset {preset} build.ninja does not bind LAUNCHER to pinned sccache.exe",
             )
 
@@ -718,26 +844,59 @@ class CMakePolicyTests(unittest.TestCase):
             self.assertEqual(len(theme), 1, f"preset {preset} compile_commands.json missing theme.cpp")
             self.assertEqual("-flto=thin" in theme[0]["command"], expect_lto)
 
-        # Negative CTest check: omitting enable_testing() must omit top-level CTestTestfile.cmake
-        with tempfile.TemporaryDirectory() as tmp:
-            base = pathlib.Path(tmp)
-            src = base / "no_ctest_src"
-            src.mkdir()
-            (src / "a.cpp").write_text("int a() { return 0; }\n", encoding="utf-8")
-            (src / "CMakeLists.txt").write_text(
-                "cmake_minimum_required(VERSION 3.25)\n"
-                "project(NoCTest LANGUAGES CXX)\n"
-                "add_library(ALib STATIC a.cpp)\n",
-                encoding="utf-8",
-            )
-            bdir = base / "no_ctest_build"
-            res = self._configure(src, bdir, ["-DCMAKE_BUILD_TYPE=Debug"])
-            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            self.assertFalse((bdir / "CTestTestfile.cmake").exists())
+        # Negative CTest check on the actual root CMakeLists.txt: omitting enable_testing() must omit CTestTestfile.cmake
+        src_lunasvg = ROOT / "build" / "deps" / "debug" / "lunasvg-src"
+        if not src_lunasvg.is_dir():
+            src_lunasvg = ROOT / "build" / "deps" / "release" / "lunasvg-src"
+        self.assertTrue(src_lunasvg.is_dir(), "pre-fetched lunasvg-src required for root CTest negative test")
+        root_cm_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("enable_testing()", root_cm_text)
+        with _tempdir() as base:
+            sdk_copy = base / "sdk_root"
+            sdk_copy.mkdir()
+            _create_junction(sdk_copy / "cmake", ROOT / "cmake")
+            _create_junction(sdk_copy / "shared", ROOT / "shared")
+            lunasvg_copy = base / "lunasvg_local"
+            shutil.copytree(src_lunasvg, lunasvg_copy, ignore=shutil.ignore_patterns(".git"))
+            try:
+                # With enable_testing() intact: CTestTestfile.cmake is freshly generated
+                (sdk_copy / "CMakeLists.txt").write_text(root_cm_text, encoding="utf-8")
+                b_with = base / "b_with_ctest"
+                r_with = self._configure(
+                    sdk_copy,
+                    b_with,
+                    [
+                        "-DCMAKE_BUILD_TYPE=Debug",
+                        f"-DFETCHCONTENT_SOURCE_DIR_LUNASVG={lunasvg_copy.as_posix()}",
+                        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+                    ],
+                )
+                self.assertEqual(r_with.returncode, 0, r_with.stdout + r_with.stderr)
+                self.assertTrue((b_with / "CTestTestfile.cmake").is_file())
+
+                # With enable_testing() omitted from the actual root CMakeLists.txt: CTestTestfile.cmake is absent
+                (sdk_copy / "CMakeLists.txt").write_text(
+                    root_cm_text.replace("enable_testing()", "# enable_testing() omitted"),
+                    encoding="utf-8",
+                )
+                b_without = base / "b_without_ctest"
+                r_without = self._configure(
+                    sdk_copy,
+                    b_without,
+                    [
+                        "-DCMAKE_BUILD_TYPE=Debug",
+                        f"-DFETCHCONTENT_SOURCE_DIR_LUNASVG={lunasvg_copy.as_posix()}",
+                        "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+                    ],
+                )
+                self.assertEqual(r_without.returncode, 0, r_without.stdout + r_without.stderr)
+                self.assertFalse((b_without / "CTestTestfile.cmake").exists())
+            finally:
+                _remove_junction(sdk_copy / "cmake")
+                _remove_junction(sdk_copy / "shared")
 
     def test_link_policy_refuses_equals_in_path(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            base = pathlib.Path(tmp)
+        with _tempdir() as base:
             eq_src = base / "team=one" / "app"
             eq_src.mkdir(parents=True)
             (eq_src / "app.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
@@ -763,8 +922,7 @@ class CMakePolicyTests(unittest.TestCase):
             src_lunasvg.is_dir(),
             "pre-fetched lunasvg-src under build/deps/{debug,release}/ is required (run cmake --preset debug first)",
         )
-        with tempfile.TemporaryDirectory() as tmp:
-            base = pathlib.Path(tmp)
+        with _tempdir() as base:
             lunasvg_copy = base / "lunasvg_local"
             shutil.copytree(src_lunasvg, lunasvg_copy, ignore=shutil.ignore_patterns(".git"))
             build_dir = base / "env_debug_build"

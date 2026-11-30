@@ -67,7 +67,10 @@ Both presets compile `ResoluteUI_static` and `Lucide_static` under the same poli
 ```powershell
 $env:RESOLUTE_SDK_DIR = (Get-Location).Path
 Push-Location ..\Resolute
+# If sdk/ is already a pinned clone rather than a junction to this checkout, remove it first so scripts/sdk.ps1 links RESOLUTE_SDK_DIR.
+if ((Test-Path sdk) -and (Get-Item sdk).Target -ne $env:RESOLUTE_SDK_DIR) { Remove-Item -Recurse -Force sdk }
 pwsh scripts/sdk.ps1
+if ((Get-Item sdk).Target -ne $env:RESOLUTE_SDK_DIR) { throw "sdk/ does not point to $env:RESOLUTE_SDK_DIR" }
 pwsh scripts/build.ps1 -All -Config Debug
 sdk\reskit\cmake\bin\ctest.exe --preset debug
 Pop-Location

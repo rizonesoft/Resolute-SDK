@@ -81,11 +81,24 @@ function(_resolute_collect_targets dir out_var)
     get_property(_subs DIRECTORY "${dir}" PROPERTY SUBDIRECTORIES)
     get_property(_here DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
     set(_acc ${_here})
+    # Collect any FETCHCONTENT_SOURCE_DIR_<DEP> offline overrides once for this call.
+    set(_fc_source_overrides "")
+    get_cmake_property(_all_vars VARIABLES)
+    foreach(_var IN LISTS _all_vars)
+        if(_var MATCHES "^FETCHCONTENT_SOURCE_DIR_")
+            if(NOT "${${_var}}" STREQUAL "")
+                file(TO_CMAKE_PATH "${${_var}}" _ov_path)
+                list(APPEND _fc_source_overrides "${_ov_path}")
+            endif()
+        endif()
+    endforeach()
+
     foreach(_sub IN LISTS _subs)
-        # A FetchContent dependency is materialised under FETCHCONTENT_BASE_DIR
-        # (or CMake's default ${CMAKE_BINARY_DIR}/_deps) and is not ours to police.
-        # Use literal path containment (never regex or a bare `/_deps/` substring,
-        # which would falsely exempt a first-party checkout living under `_deps`).
+        # A FetchContent dependency's SOURCE directory lives under FETCHCONTENT_BASE_DIR
+        # (or CMake's default ${CMAKE_BINARY_DIR}/_deps) or under an explicit
+        # FETCHCONTENT_SOURCE_DIR_<DEP> override. Never check BINARY_DIR, because a
+        # consumer setting FETCHCONTENT_BASE_DIR=${CMAKE_BINARY_DIR} would otherwise
+        # exempt first-party targets placed under ${CMAKE_BINARY_DIR}/sdk.
         set(_is_dep FALSE)
         if(DEFINED FETCHCONTENT_BASE_DIR AND NOT "${FETCHCONTENT_BASE_DIR}" STREQUAL "")
             file(TO_CMAKE_PATH "${FETCHCONTENT_BASE_DIR}" _fc_base)
@@ -95,11 +108,12 @@ function(_resolute_collect_targets dir out_var)
         file(TO_CMAKE_PATH "${_sub}" _fc_sub)
         cmake_path(IS_PREFIX _fc_base "${_fc_sub}" NORMALIZE _is_dep)
         if(NOT _is_dep)
-            get_property(_sub_bin DIRECTORY "${_sub}" PROPERTY BINARY_DIR)
-            if(_sub_bin)
-                file(TO_CMAKE_PATH "${_sub_bin}" _fc_sub_bin)
-                cmake_path(IS_PREFIX _fc_base "${_fc_sub_bin}" NORMALIZE _is_dep)
-            endif()
+            foreach(_ov IN LISTS _fc_source_overrides)
+                cmake_path(IS_PREFIX _ov "${_fc_sub}" NORMALIZE _is_dep)
+                if(_is_dep)
+                    break()
+                endif()
+            endforeach()
         endif()
         if(NOT _is_dep)
             _resolute_collect_targets("${_sub}" _sub_targets)

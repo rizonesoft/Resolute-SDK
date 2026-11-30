@@ -23,8 +23,9 @@ void ContentView::Create(HWND parent, HINSTANCE hInst, int id) {
     wc.lpszClassName  = L"ResoluteContentView";
     RegisterClassExW(&wc);
 
+    DWORD exStyle = (m_emptyVisible || !m_errorText.empty()) ? 0u : WS_EX_TRANSPARENT;
     m_hwnd = CreateWindowExW(
-        WS_EX_TRANSPARENT,  // click-through when nothing visible
+        exStyle,  // click-through only when no overlay is already visible
         L"ResoluteContentView", nullptr,
         WS_CHILD | WS_VISIBLE,
         0, 0, 400, 400,
