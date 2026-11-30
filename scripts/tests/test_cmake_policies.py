@@ -3,8 +3,10 @@
 import json
 import os
 import pathlib
+import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -18,18 +20,44 @@ NINJA_EXE = ROOT / "reskit" / "ninja" / "ninja.exe"
 LLVM_STRINGS = ROOT / "reskit" / "llvm-mingw" / "bin" / "llvm-strings.exe"
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+PROBE_RE = re.compile(r"PROBE_START:(.*?):PROBE_END")
 
 
-def _run(argv, *, env=None, cwd=None):
-    return subprocess.run(
-        argv,
-        capture_output=True,
-        text=True,
-        env=env,
-        cwd=cwd,
-        timeout=120,
-        creationflags=CREATE_NO_WINDOW,
-    )
+def _kill_tree(pid):
+    if sys.platform == "win32":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            capture_output=True,
+            timeout=15,
+            creationflags=CREATE_NO_WINDOW,
+        )
+    else:
+        try:
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def _run(argv, *, env=None, cwd=None, timeout=120):
+    kwargs = {
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "env": env,
+        "cwd": cwd,
+    }
+    if sys.platform == "win32":
+        kwargs["creationflags"] = CREATE_NO_WINDOW
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(argv, **kwargs)
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc.pid)
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(argv, proc.returncode, stdout, stderr)
 
 
 def _rmtree_force(path):
@@ -39,6 +67,13 @@ def _rmtree_force(path):
         _run(["cmd", "/c", "rmdir", "/s", "/q", str(path)])
     else:
         shutil.rmtree(path, ignore_errors=True)
+
+
+def _extract_probe_paths(obj_path):
+    res = _run([str(LLVM_STRINGS), str(obj_path)])
+    if res.returncode != 0:
+        raise AssertionError(f"llvm-strings failed: {res.stderr}")
+    return [m.replace("\\", "/") for m in PROBE_RE.findall(res.stdout)]
 
 
 @unittest.skipUnless(
@@ -63,6 +98,28 @@ class CMakePolicyTests(unittest.TestCase):
         if extra_args:
             argv.extend(extra_args)
         return _run(argv, env=env)
+
+    def _prefix_flags_from_cc(self, build_dir, suffix):
+        cc = json.loads((build_dir / "compile_commands.json").read_text(encoding="utf-8"))
+        matches = [e for e in cc if e["file"].replace("\\", "/").endswith(suffix)]
+        self.assertEqual(len(matches), 1, f"expected 1 entry ending with {suffix}, got {len(matches)}")
+        return [
+            tok.strip('"')
+            for tok in shlex.split(matches[0]["command"], posix=False)
+            if tok.strip('"').startswith("-ffile-prefix-map=")
+        ]
+
+    def _compile_probe(self, prefix_flags, line_path, work_dir, name):
+        src = work_dir / f"{name}.cpp"
+        obj = work_dir / f"{name}.o"
+        src.write_text(
+            f'#line 1 "{line_path}"\n'
+            'extern const char kProbe[] = "PROBE_START:" __FILE__ ":PROBE_END";\n',
+            encoding="utf-8",
+        )
+        res = _run([str(CLANGXX_EXE), "-std=c++23", "-O2", "-c", *prefix_flags, src.as_posix(), "-o", str(obj)])
+        self.assertEqual(res.returncode, 0, res.stderr)
+        return _extract_probe_paths(obj)
 
     def test_warnings_literal_prefix_in_parenthesized_path_and_under_deps(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -116,13 +173,14 @@ class CMakePolicyTests(unittest.TestCase):
             self.assertNotEqual(res_deps.returncode, 0)
             self.assertIn("UnmarkedSub", res_deps.stdout + res_deps.stderr)
 
-    def test_link_policy_prefix_map_standalone_junction_and_consumer(self):
+    def test_link_policy_exact_prefix_maps_all_four_cases(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
-            # Consumer beside SDK
+
+            # 1 & 2: Consumer beside SDK (consumer source + consumer SDK source)
             cons = base / "consumer"
             cons.mkdir()
-            (cons / "app.cpp").write_text("extern const char* const kApp = __FILE__;\n", encoding="utf-8")
+            (cons / "app.cpp").write_text("int app_stub() { return 0; }\n", encoding="utf-8")
             (cons / "CMakeLists.txt").write_text(
                 "cmake_minimum_required(VERSION 3.25)\n"
                 "project(ConsumerPrefixTest LANGUAGES CXX)\n"
@@ -135,85 +193,65 @@ class CMakePolicyTests(unittest.TestCase):
             cons_build = base / "cons_build"
             res = self._configure(cons, cons_build, ["-DCMAKE_BUILD_TYPE=Release"])
             self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-            cc = json.loads((cons_build / "compile_commands.json").read_text(encoding="utf-8"))
-            prefix_flags = [
-                tok.strip('"')
-                for tok in shlex.split(cc[0]["command"], posix=False)
-                if tok.strip('"').startswith("-ffile-prefix-map=")
-            ]
-            self.assertTrue(any(f.endswith("=.") for f in prefix_flags), prefix_flags)
-            self.assertTrue(any(f.endswith("=./sdk") for f in prefix_flags), prefix_flags)
+            cons_flags = self._prefix_flags_from_cc(cons_build, "app.cpp")
+            self.assertIn(f"-ffile-prefix-map={cons.as_posix()}=.", cons_flags)
+            self.assertIn(f"-ffile-prefix-map={ROOT.as_posix()}=./sdk", cons_flags)
 
-            app_obj = base / "cons_app.o"
-            r1 = _run([str(CLANGXX_EXE), "-std=c++23", "-O2", "-c", *prefix_flags, (cons / "app.cpp").as_posix(), "-o", str(app_obj)])
-            self.assertEqual(r1.returncode, 0, r1.stderr)
-            app_strings = _run([str(LLVM_STRINGS), str(app_obj)]).stdout.replace("\\", "/")
-            self.assertIn("app.cpp", app_strings)
-            self.assertNotIn("consumer", app_strings)
-            self.assertNotIn("Resolute-SDK", app_strings)
+            app_paths = self._compile_probe(cons_flags, f"{cons.as_posix()}/src/app.cpp", base, "cons_app")
+            self.assertEqual(app_paths, ["src/app.cpp"])
 
-            # Compile a synthetic probe using a #line directive under the SDK root (no repo files touched)
-            sdk_probe = base / "sdk_probe.cpp"
-            sdk_probe.write_text(
-                f'#line 1 "{ROOT.as_posix()}/shared/resolute-ui/src/probe.cpp"\n'
-                "extern const char* const kSdk = __FILE__;\n",
+            sdk_paths = self._compile_probe(
+                cons_flags, f"{ROOT.as_posix()}/shared/resolute-ui/src/probe.cpp", base, "cons_sdk"
+            )
+            self.assertEqual(sdk_paths, ["sdk/shared/resolute-ui/src/probe.cpp"])
+
+            # 3 & 4: Standalone SDK root (ordinary spelling + Windows junction spelling), offline with zero deps cache
+            standalone = base / "standalone_sdk"
+            shutil.copytree(ROOT / "cmake", standalone / "cmake")
+            (standalone / "shared" / "resolute-ui" / "src").mkdir(parents=True)
+            (standalone / "shared" / "resolute-ui" / "src" / "stub.cpp").write_text(
+                "int stub() { return 0; }\n", encoding="utf-8"
+            )
+            (standalone / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.25)\n"
+                "project(StandalonePrefixTest LANGUAGES CXX)\n"
+                'include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ResoluteSdk.cmake")\n'
+                "add_library(StubLib STATIC shared/resolute-ui/src/stub.cpp)\n"
+                "resolute_set_warnings(StubLib)\n"
+                "resolute_assert_warnings_complete()\n",
                 encoding="utf-8",
             )
-            sdk_obj = base / "cons_sdk.o"
-            r2 = _run([str(CLANGXX_EXE), "-std=c++23", "-O2", "-c", *prefix_flags, sdk_probe.as_posix(), "-o", str(sdk_obj)])
-            self.assertEqual(r2.returncode, 0, r2.stderr)
-            sdk_strings = _run([str(LLVM_STRINGS), str(sdk_obj)]).stdout.replace("\\", "/")
-            self.assertIn("sdk/shared/resolute-ui/src/probe.cpp", sdk_strings)
-            self.assertNotIn("Resolute-SDK", sdk_strings)
-            self.assertNotIn("consumer", sdk_strings)
 
-            # Standalone via Windows junction: no ./sdk map is added
+            # 3: Ordinary standalone checkout
+            std_build = base / "std_build"
+            sr = self._configure(standalone, std_build, ["-DCMAKE_BUILD_TYPE=Release"])
+            self.assertEqual(sr.returncode, 0, sr.stdout + sr.stderr)
+            std_flags = self._prefix_flags_from_cc(std_build, "shared/resolute-ui/src/stub.cpp")
+            self.assertEqual(std_flags, [f"-ffile-prefix-map={standalone.as_posix()}=."])
+            std_paths = self._compile_probe(
+                std_flags, f"{standalone.as_posix()}/shared/resolute-ui/src/probe.cpp", base, "std_probe"
+            )
+            self.assertEqual(std_paths, ["shared/resolute-ui/src/probe.cpp"])
+
+            # 4: Junction standalone checkout (Windows)
             if sys.platform == "win32":
                 junc = base / "Resolute (Junction)"
-                mk = _run(["cmd", "/c", "mklink", "/J", str(junc), str(ROOT)])
+                mk = _run(["cmd", "/c", "mklink", "/J", str(junc), str(standalone)])
                 self.assertEqual(mk.returncode, 0, mk.stdout + mk.stderr)
                 try:
-                    junc_deps = base / "junc_deps"
-                    src_lunasvg = ROOT / "build" / "deps" / "release" / "lunasvg-src"
-                    if not src_lunasvg.is_dir():
-                        src_lunasvg = ROOT / "build" / "deps" / "debug" / "lunasvg-src"
-                    if src_lunasvg.is_dir():
-                        shutil.copytree(src_lunasvg, junc_deps / "lunasvg-src", ignore=shutil.ignore_patterns(".git"))
-                        junc_build = base / "junc_build"
-                        jr = self._configure(
-                            junc,
-                            junc_build,
-                            [
-                                "-DCMAKE_BUILD_TYPE=Release",
-                                f"-DFETCHCONTENT_BASE_DIR={junc_deps.as_posix()}",
-                                "-DFETCHCONTENT_UPDATES_DISCONNECTED=ON",
-                            ],
-                        )
-                        self.assertEqual(jr.returncode, 0, jr.stdout + jr.stderr)
-                        jcc = json.loads((junc_build / "compile_commands.json").read_text(encoding="utf-8"))
-                        jtheme = [e for e in jcc if e["file"].replace("\\", "/").endswith("shared/resolute-ui/src/theme.cpp")][0]["command"]
-                        jflags = [
-                            tok.strip('"')
-                            for tok in shlex.split(jtheme, posix=False)
-                            if tok.strip('"').startswith("-ffile-prefix-map=")
-                        ]
-                        self.assertFalse(any("./sdk" in f for f in jflags), jflags)
-                        jprobe = base / "junc_probe.cpp"
-                        jprobe.write_text(
-                            f'#line 1 "{junc.as_posix()}/shared/resolute-ui/src/probe.cpp"\n'
-                            "extern const char* const kJunc = __FILE__;\n",
-                            encoding="utf-8",
-                        )
-                        jobj = base / "junc_probe.o"
-                        r3 = _run([str(CLANGXX_EXE), "-std=c++23", "-O2", "-c", *jflags, jprobe.as_posix(), "-o", str(jobj)])
-                        self.assertEqual(r3.returncode, 0, r3.stderr)
-                        jstrings = _run([str(LLVM_STRINGS), str(jobj)]).stdout.replace("\\", "/")
-                        self.assertIn("shared/resolute-ui/src/probe.cpp", jstrings)
-                        self.assertNotIn("Resolute (Junction)", jstrings)
-                        self.assertNotIn("Resolute-SDK", jstrings)
+                    junc_build = base / "junc_build"
+                    jr = self._configure(junc, junc_build, ["-DCMAKE_BUILD_TYPE=Release"])
+                    self.assertEqual(jr.returncode, 0, jr.stdout + jr.stderr)
+                    jflags = self._prefix_flags_from_cc(junc_build, "shared/resolute-ui/src/stub.cpp")
+                    self.assertFalse(any("./sdk" in f for f in jflags), jflags)
+                    self.assertIn(f"-ffile-prefix-map={junc.as_posix()}=.", jflags)
+                    self.assertIn(f"-ffile-prefix-map={standalone.as_posix()}=.", jflags)
+                    j_paths = self._compile_probe(
+                        jflags, f"{junc.as_posix()}/shared/resolute-ui/src/probe.cpp", base, "junc_probe"
+                    )
+                    self.assertEqual(j_paths, ["shared/resolute-ui/src/probe.cpp"])
                 finally:
                     _run(["cmd", "/c", "rmdir", str(junc)])
-                    _rmtree_force(base / "junc_deps")
 
     def test_link_policy_refuses_equals_in_path(self):
         with tempfile.TemporaryDirectory() as tmp:
