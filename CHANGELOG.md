@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-11-30** (`d7ff126`): `cmake` and `resolute-ui`: exempt `FETCHCONTENT_SOURCE_DIR_<DEP>` offline dependency overrides by checking subdirectory `BINARY_DIR` against `FETCHCONTENT_BASE_DIR` in `cmake/ResoluteWarnings.cmake`, and update `ContentView::ShowEmpty` / `HideEmpty` state before returning on null `HWND` (preserving both headless state checks and zero Win32/animation side effects when uncreated).
 - **2026-11-30** (`f786d1e`): `cmake`: refuse checkout paths containing `=` in `cmake/ResoluteLinkPolicy.cmake` (which Clang `-ffile-prefix-map` cannot escape), remove the bare `/_deps/` substring exemption in `cmake/ResoluteWarnings.cmake` so only `FETCHCONTENT_BASE_DIR` (or `${CMAKE_BINARY_DIR}/_deps`) is exempt, respect `ENV{CMAKE_BUILD_TYPE}` in root `CMakeLists.txt`, and add `scripts/tests/test_cmake_policies.py`.
 - **2026-11-30** (`05e2be1`): `cmake`: add standalone root `CMakeLists.txt` and `CMakePresets.json` (`debug` and `release` presets), harden `cmake/ResoluteLinkPolicy.cmake` with canonical Windows path comparison across junctions and drive-letter case, and replace regex `FETCHCONTENT_BASE_DIR` matching with literal `cmake_path(IS_PREFIX)` in `cmake/ResoluteWarnings.cmake`.
 - **2026-11-25** (`3ae684a`): `resolute-ui`: clear queued animations in `AnimationManager::Stop` even when `SetTimer` failed during `Start`.
