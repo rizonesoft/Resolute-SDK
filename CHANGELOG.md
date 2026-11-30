@@ -6,6 +6,8 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-11-30** (`f786d1e`): `cmake`: refuse checkout paths containing `=` in `cmake/ResoluteLinkPolicy.cmake` (which Clang `-ffile-prefix-map` cannot escape), remove the bare `/_deps/` substring exemption in `cmake/ResoluteWarnings.cmake` so only `FETCHCONTENT_BASE_DIR` (or `${CMAKE_BINARY_DIR}/_deps`) is exempt, respect `ENV{CMAKE_BUILD_TYPE}` in root `CMakeLists.txt`, and add `scripts/tests/test_cmake_policies.py`.
+- **2026-11-30** (`05e2be1`): `cmake`: add standalone root `CMakeLists.txt` and `CMakePresets.json` (`debug` and `release` presets), harden `cmake/ResoluteLinkPolicy.cmake` with canonical Windows path comparison across junctions and drive-letter case, and replace regex `FETCHCONTENT_BASE_DIR` matching with literal `cmake_path(IS_PREFIX)` in `cmake/ResoluteWarnings.cmake`.
 - **2026-11-25** (`3ae684a`): `resolute-ui`: clear queued animations in `AnimationManager::Stop` even when `SetTimer` failed during `Start`.
 - **2026-11-25** (`d613820`) **Breaking**: `resolute-ui`: check `SetTimer` result in `AnimationManager::Start` and change `ContentView::Repaint()` return type from `void` to `bool` (returns `false` on null `HWND` or failed `InvalidateRect`; ordinary callers ignoring the return value are unaffected, while consumers taking `&ContentView::Repaint` as a `void (ContentView::*)()` member pointer must update the signature to `bool (ContentView::*)()`).
 - **2026-11-25** (`3f0a2db`): `resolute-ui`: release mouse capture on `ListView::ClearColumns` and guard null `HWND` in `ContentView`.
