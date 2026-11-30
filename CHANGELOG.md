@@ -7,17 +7,17 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 ## Entries
 
 - **2026-11-25** (`3ae684a`): `resolute-ui`: clear queued animations in `AnimationManager::Stop` even when `SetTimer` failed during `Start`.
-- **2026-11-25** (`d613820`): `resolute-ui`: check `SetTimer` result in `AnimationManager::Start` and change `ContentView::Repaint()` return type from `void` to `bool` (returns `false` on null `HWND` or failed `InvalidateRect`; ordinary callers ignoring the return value are unaffected, while code taking `&ContentView::Repaint` as a `void (ContentView::*)()` member pointer must update the signature to `bool (ContentView::*)()`).
+- **2026-11-25** (`d613820`) **Breaking**: `resolute-ui`: check `SetTimer` result in `AnimationManager::Start` and change `ContentView::Repaint()` return type from `void` to `bool` (returns `false` on null `HWND` or failed `InvalidateRect`; ordinary callers ignoring the return value are unaffected, while consumers taking `&ContentView::Repaint` as a `void (ContentView::*)()` member pointer must update the signature to `bool (ContentView::*)()`).
 - **2026-11-25** (`3f0a2db`): `resolute-ui`: release mouse capture on `ListView::ClearColumns` and guard null `HWND` in `ContentView`.
 - **2026-11-25** (`49e9e51`): `resolute-ui`: guard toolbar overflow calculation, `ListView` column/row bounds, and `AnimationManager` stop/throw paths.
 - **2026-11-25** (`532361e`): `resolute-ui`: avoid `TTTOOLINFOW_V2_SIZE` null-dereference undefined behavior in `Sidebar` tooltips.
 - **2026-11-25** (`47e34c0`): `brand`: enlarge the SDK icon's plate stack a further 5%.
 - **2026-11-25** (`db78185`): `brand`: enlarge the SDK icon's plate stack on the tile.
-- **2026-11-18** (`d23b8b8`): `brand`: apply the Deep-with-gloss icon finish to every tool icon built by `brandkit`.
+- **2026-11-18** (`d23b8b8`) **Breaking**: `brand`: apply the Deep-with-gloss icon finish (`finish=True` default in `brand/brandkit.py` `app_assets`) to every tool icon. Consumers taking the new default must re-run `python brand/build.py` to regenerate tracked icons or `python brand/build.py --check` fails; the launcher must pass `finish=False` to preserve its hand-shaded icon.
 - **2026-11-18** (`38e9729`): `DESIGN.md`: specify the installer contract exact to the unit, with reference renders and the adoption guide.
 - **2026-11-18** (`b23ee39`): `DESIGN.md`: define the installer frame (Graphite panel with Graphite arrow badge).
 - **2026-11-17** (`1a3e139`): `DESIGN.md`: allow gradients on tool icons and approve Busview's letter mark.
-- **2026-11-16** (`1b11e55`): `brand`: write generated brand SVGs with LF line endings everywhere.
+- **2026-11-16** (`1b11e55`): `brand`: add `brand/.gitattributes` (`*.svg text eol=lf`) so Git checks out brand SVGs with LF line endings everywhere, including under `core.autocrlf`.
 - **2026-11-16** (`06c952c`): `brand`: allow a brand definition to pass its own credit line in `brandkit`.
 - **2026-11-16** (`e4ead01`): `brand`: fit long tool names cleanly in the banner and social preview assets.
 - **2026-11-15** (`4d08cbf`): `DESIGN.md`: establish the sidebar layout as the suite's shared tool window structure.

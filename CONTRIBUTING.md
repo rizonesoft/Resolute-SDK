@@ -16,7 +16,7 @@ Every consumer-visible change must be recorded in [CHANGELOG.md](./CHANGELOG.md)
 
 A git commit cannot contain its own SHA hash: editing `CHANGELOG.md` inside the change commit changes that commit's hash. Always use the two-commit sequence when recording a new consumer-visible change:
 
-1. Commit the SDK change itself (with `Breaking` in the subject if it is a breaking change).
-2. Read the committed hash with `git rev-parse --short HEAD`.
-3. Add the new entry at the top of `CHANGELOG.md` naming that exact resolved hash, and commit it in a follow-up commit (for example `docs: record <hash> in CHANGELOG.md`).
+1. Commit the SDK change itself (with `Breaking` in the subject if it is a breaking change) and capture the exact short commit hash printed by that `git commit` output.
+2. Confirm that captured hash resolves to your change commit (for example `git show --stat <hash>`) rather than reading mutable `HEAD`, which could have moved if another session committed in between.
+3. Add the new entry at the top of `CHANGELOG.md` naming that exact captured hash, and commit it in a follow-up `docs:` commit (subject starting with `docs:`, such as `docs: record <hash> in CHANGELOG.md`).
 4. Push both commits together so the changelog entry and the commit it cites land on `main` together and `git cat-file -e <hash>^{commit}` resolves to the change commit itself.
