@@ -383,7 +383,7 @@ std::vector<std::string> HookFailures(const std::vector<DWORD>& pids) {
     return out;
 }
 
-void AdoptProcess(DWORD pid) {
+bool AdoptProcess(DWORD pid) {
     {
         std::lock_guard<std::mutex> hold(g_lock);
         g_pids.insert(pid);
@@ -399,14 +399,16 @@ void AdoptProcess(DWORD pid) {
         if (!g_failEvents.count(pid)) g_failEvents[pid] = CreateEventW(nullptr, TRUE, FALSE, eventName.c_str());
     }
     // The hooks are in place before this returns: a case starts the process
-    // suspended, adopts it, and only then lets it run.
+    // suspended, adopts it, and resumes it only when adoption succeeds.
     g_adoptOk = false;
     if (!g_thread || !PostThreadMessageW(g_threadId, kAdopt, pid, 0) ||
         WaitForSingleObject(g_adoptDone, 5000) != WAIT_OBJECT_0 || !g_adoptOk) {
         std::printf("FOCUS-VIOLATION the focus guard could not watch process %lu\n", pid);
         std::fflush(stdout);
         ++g_violations;
+        return false;
     }
+    return true;
 }
 
 std::vector<Event> Drain() {

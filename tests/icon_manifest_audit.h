@@ -40,7 +40,10 @@ inline std::vector<std::string> SplitTabs(const std::string& line) {
 inline std::vector<ManifestEntry> ReadManifest(const std::filesystem::path& manifestPath) {
     std::vector<ManifestEntry> entries;
     std::ifstream              in(manifestPath);
-    std::string                line;
+    const std::string          manifestStr = manifestPath.generic_string();
+    CAPTURE(manifestStr);
+    REQUIRE(in.is_open());
+    std::string line;
     while (std::getline(in, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         if (line.empty() || line[0] == '#') continue;
@@ -52,13 +55,19 @@ inline std::vector<ManifestEntry> ReadManifest(const std::filesystem::path& mani
         e.referrers.assign(fields.begin() + 1, fields.end());
         entries.push_back(std::move(e));
     }
+    CHECK(in.eof());
+    CHECK_FALSE(in.bad());
     return entries;
 }
 
 inline std::string ReferrerText(const std::filesystem::path& sourceRoot, const std::string& relPath) {
-    std::ifstream      in(sourceRoot / relPath, std::ios::binary);
+    std::ifstream in(sourceRoot / relPath, std::ios::binary);
+    CAPTURE(relPath);
+    CHECK(in.is_open());
+    if (!in.is_open()) return {};
     std::ostringstream text;
     text << in.rdbuf();
+    CHECK_FALSE(in.bad());
     return text.str();
 }
 
@@ -110,7 +119,9 @@ inline int CheckSourceLiteralsListed(const std::filesystem::path& sourceRoot,
             if (!f.is_regular_file() || (ext != ".h" && ext != ".hpp" && ext != ".cpp")) continue;
             const std::string rel = f.path().lexically_relative(sourceRoot).generic_string();
             std::ifstream     in(f.path());
-            std::string       line;
+            CAPTURE(rel);
+            REQUIRE(in.is_open());
+            std::string line;
             for (int n = 1; std::getline(in, line); ++n) {
                 for (std::sregex_iterator it(line.begin(), line.end(), literal), end; it != end; ++it) {
                     ++scanned;
@@ -120,6 +131,8 @@ inline int CheckSourceLiteralsListed(const std::filesystem::path& sourceRoot,
                     CHECK(listed[lit].count(rel) == 1);
                 }
             }
+            CHECK(in.eof());
+            CHECK_FALSE(in.bad());
         }
     }
     return scanned;

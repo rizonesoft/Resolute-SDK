@@ -86,6 +86,21 @@ TEST_CASE("A visible run never stops on input and a skipped case never counts as
     fence::Open(fence::Mode::Skip);
     CHECK_FALSE(fence::Headful());
     fence::Close();
+
+    // Carrying a validated baseline sample from Now() into Open() catches
+    // operator input that arrived between Now() and Open().
+    LASTINPUTINFO li{};
+    li.cbSize = sizeof(li);
+    if (GetLastInputInfo(&li)) {
+        fence::Verdict stale{};
+        stale.mode           = fence::Mode::Collect;
+        stale.hasInputSample = true;
+        stale.inputBaseline  = li.dwTime - 1u;
+        fence::Open(stale);
+        CHECK(fence::Headful());
+        CHECK(fence::InputResumed());
+        fence::Close();
+    }
 }
 
 TEST_CASE("The census sees the windows the suite owns", "[fence]") {

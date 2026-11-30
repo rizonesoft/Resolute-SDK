@@ -44,8 +44,10 @@ bool InQuietHours(int minuteOfDay);
 enum class Mode : std::uint8_t { Skip, Visible, Collect };
 
 struct Verdict {
-    Mode        mode = Mode::Skip;
-    std::string reason;  // why it runs, or why it skips
+    Mode          mode           = Mode::Skip;
+    std::string   reason;  // why it runs, or why it skips
+    bool          hasInputSample = false;
+    unsigned long inputBaseline  = 0;
 };
 
 // The decision from its inputs, so boundary fixtures can pin it: the two
@@ -64,8 +66,9 @@ Verdict Now();
 // outside a headful case.
 bool InputResumed();
 
-// Called by the gate: records the case's mode and the input baseline.
+// Called by the gate: records the case's mode and the validated input baseline.
 void Open(Mode mode);
+void Open(const Verdict& verdict);
 // Called by the focus guard when a case ends.
 void Close();
 // Whether the running case passed the gate as headful.
@@ -84,7 +87,7 @@ bool Headful();
             std::fflush(stdout);                                                                                 \
             SKIP(fenceVerdict_.reason);                                                                          \
         }                                                                                                        \
-        ::fence::Open(fenceVerdict_.mode);                                                                       \
+        ::fence::Open(fenceVerdict_);                                                                            \
     } while (false)
 
 // Inside a collecting headful case: stop at once when the operator returns,

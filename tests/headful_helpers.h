@@ -10,6 +10,7 @@
 #include <windows.h>
 
 #include <string>
+#include <vector>
 
 namespace headful {
 
@@ -57,21 +58,39 @@ inline HANDLE CaseJob() {
     return job;
 }
 
-// Starts `cmd` suspended inside CaseJob(); the caller adopts and resumes it.
+// Starts `cmd` suspended and ATOMICALLY assigned to CaseJob() inside the
+// kernel via PROC_THREAD_ATTRIBUTE_JOB_LIST (Win8+), eliminating any orphan
+// window between CreateProcessW and AssignProcessToJobObject.
 inline bool StartInJob(std::wstring cmd, const STARTUPINFOW& si, PROCESS_INFORMATION& pi) {
-    STARTUPINFOW copy = si;
-    if (!CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED, nullptr, nullptr, &copy, &pi))
-        return false;
     HANDLE job = CaseJob();
-    if (!job || !AssignProcessToJobObject(job, pi.hProcess)) {
-        TerminateProcess(pi.hProcess, 1);
-        WaitForSingleObject(pi.hProcess, 5000);
-        CloseHandle(pi.hThread);
-        CloseHandle(pi.hProcess);
-        pi = {};
-        return false;
-    }
-    return true;
+    if (!job) return false;
+
+    SIZE_T attrSize = 0;
+    InitializeProcThreadAttributeList(nullptr, 1, 0, &attrSize);
+    if (attrSize == 0) return false;
+
+    std::vector<unsigned char> attrBuf(attrSize);
+    auto*                      attrList = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(attrBuf.data());
+    if (!InitializeProcThreadAttributeList(attrList, 1, 0, &attrSize)) return false;
+
+    HANDLE jobs[1] = {job};
+    struct AttrListGuard {
+        LPPROC_THREAD_ATTRIBUTE_LIST list;
+        ~AttrListGuard() { DeleteProcThreadAttributeList(list); }
+    } attrGuard{attrList};
+
+    // PROC_THREAD_ATTRIBUTE_JOB_LIST = ProcThreadAttributeValue(13, FALSE, TRUE, FALSE) = 0x0002000D.
+    constexpr DWORD_PTR kJobListAttr = 0x0002000Du;
+    if (!UpdateProcThreadAttribute(attrList, 0, kJobListAttr, jobs, sizeof(jobs), nullptr, nullptr)) return false;
+
+    STARTUPINFOEXW siex{};
+    siex.StartupInfo    = si;
+    siex.StartupInfo.cb = sizeof(STARTUPINFOEXW);
+    siex.lpAttributeList = attrList;
+
+    return CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                          CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, nullptr, nullptr, &siex.StartupInfo, &pi) !=
+           FALSE;
 }
 
 }  // namespace headful

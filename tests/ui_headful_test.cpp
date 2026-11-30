@@ -241,7 +241,7 @@ TEST_CASE("An adopted window is placed where it was shown, not where it moved", 
     headful::Child flasher;
     std::wstring   cmd = L"\"" + std::filesystem::path(RESOLUTE_FLASHER).wstring() + L"\"";
     REQUIRE(headful::StartInJob(cmd, si, flasher.pi));
-    focusguard::AdoptProcess(flasher.pi.dwProcessId);
+    REQUIRE(focusguard::AdoptProcess(flasher.pi.dwProcessId));
     ResumeThread(flasher.pi.hThread);
     const bool done =
         headful::WaitOrStandDown([&] { return WaitForSingleObject(flasher.pi.hProcess, 0) == WAIT_OBJECT_0; }, 10000);

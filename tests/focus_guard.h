@@ -50,8 +50,8 @@ void Stop();
 
 // Windows of `pid` count as the suite's from now until the case ends. Its
 // hooks are installed before this returns, so start the process suspended,
-// adopt it, and then resume it.
-void AdoptProcess(DWORD pid);
+// adopt it, and resume it only if AdoptProcess returns true.
+bool AdoptProcess(DWORD pid);
 
 // The events observed since the last drain, after the observer has caught up.
 std::vector<Event> Drain();

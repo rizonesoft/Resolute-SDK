@@ -861,10 +861,6 @@ class CMakePolicyTests(unittest.TestCase):
             _create_junction(sdk_copy / "cmake", ROOT / "cmake")
             _create_junction(sdk_copy / "shared", ROOT / "shared")
             _create_junction(sdk_copy / "tests", ROOT / "tests")
-            lunasvg_copy = base / "lunasvg_local"
-            shutil.copytree(src_lunasvg, lunasvg_copy, ignore=shutil.ignore_patterns(".git"))
-            catch2_copy = base / "catch2_local"
-            shutil.copytree(src_catch2, catch2_copy, ignore=shutil.ignore_patterns(".git"))
             try:
                 # With enable_testing() intact: CTestTestfile.cmake is freshly generated
                 (sdk_copy / "CMakeLists.txt").write_text(root_cm_text, encoding="utf-8")
@@ -874,19 +870,18 @@ class CMakePolicyTests(unittest.TestCase):
                     b_with,
                     [
                         "-DCMAKE_BUILD_TYPE=Debug",
-                        f"-DFETCHCONTENT_SOURCE_DIR_LUNASVG={lunasvg_copy.as_posix()}",
-                        f"-DFETCHCONTENT_SOURCE_DIR_CATCH2={catch2_copy.as_posix()}",
+                        f"-DFETCHCONTENT_SOURCE_DIR_LUNASVG={src_lunasvg.as_posix()}",
+                        f"-DFETCHCONTENT_SOURCE_DIR_CATCH2={src_catch2.as_posix()}",
                         "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
                     ],
                 )
                 self.assertEqual(r_with.returncode, 0, r_with.stdout + r_with.stderr)
                 self.assertTrue((b_with / "CTestTestfile.cmake").is_file())
 
-                # With enable_testing() omitted from the actual root CMakeLists.txt: CTestTestfile.cmake is absent
+                # Mutate ONLY root enable_testing() (keeping add_subdirectory(tests) and both offline overrides):
+                # top-level CTestTestfile.cmake must be absent.
                 (sdk_copy / "CMakeLists.txt").write_text(
-                    root_cm_text.replace("enable_testing()", "# enable_testing() omitted").replace(
-                        "add_subdirectory(tests)", "# add_subdirectory(tests) omitted"
-                    ),
+                    root_cm_text.replace("enable_testing()", "# enable_testing() omitted"),
                     encoding="utf-8",
                 )
                 b_without = base / "b_without_ctest"
@@ -895,7 +890,8 @@ class CMakePolicyTests(unittest.TestCase):
                     b_without,
                     [
                         "-DCMAKE_BUILD_TYPE=Debug",
-                        f"-DFETCHCONTENT_SOURCE_DIR_LUNASVG={lunasvg_copy.as_posix()}",
+                        f"-DFETCHCONTENT_SOURCE_DIR_LUNASVG={src_lunasvg.as_posix()}",
+                        f"-DFETCHCONTENT_SOURCE_DIR_CATCH2={src_catch2.as_posix()}",
                         "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
                     ],
                 )
