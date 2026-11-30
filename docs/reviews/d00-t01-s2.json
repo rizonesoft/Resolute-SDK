@@ -1,0 +1,105 @@
+{
+  "ref": "D00 T01 \u00a72",
+  "title": "Build Script for the SDK",
+  "implementation_sha": "a35fe9fa2a1c4289e3830b17fdd02f7b7f3d6150",
+  "date": "2026-11-30",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/00-workspace/D00-T01-s2.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "pwsh scripts/build.ps1 (default Release, -Config Debug, -Config Release, -Config Bogus exit 1), pwsh scripts/cpp-env.ps1 (5/5 pinned), python -m unittest scripts.tests.test_build -v (14 tests OK, 0 skips), genuine negative stale-cleanup proof (FAILED when disabled), todo-graph.py validate (78 sections), design-lint.py (exit 0)"
+  ],
+  "completion": {
+    "report": "docs/reviews/00-workspace/D00-T01-s2.md",
+    "verdict": "reconciled",
+    "candidate": "a35fe9fa2a1c4289e3830b17fdd02f7b7f3d6150",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/00-workspace/D00-T01-s2.md",
+    "candidate": "ac3175329820fb8a3626b43cd702080630060460",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "ac3175329820fb8a3626b43cd702080630060460",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 4,
+  "pass_cap": 33
+}

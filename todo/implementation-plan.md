@@ -22,7 +22,7 @@ Sections: 10 | Checklist items: 59
 | Status | Reference   | Deliverable                                     | Needs                         | Items |
 | ------ | ----------- | ----------------------------------------------- | ----------------------------- | ----- |
 | [x]    | D00 T01 §1  | Root CMake Project and Presets                  | windows-host                  | 6     |
-| [ ]    | D00 T01 §2  | Build Script for the SDK                        | windows-host                  | 6     |
+| [x]    | D00 T01 §2  | Build Script for the SDK                        | windows-host                  | 6     |
 | [ ]    | D00 T01 §3  | UI Test Suite Moved From Resolute               | windows-host, display-session | 6     |
 | [ ]    | D00 T01 §4  | Gate Script and CI Workflow                     | windows-host                  | 5     |
 | [ ]    | D00 T01 §5  | Language Servers on the Pinned clangd           | windows-host                  | 4     |
@@ -126,6 +126,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 2/78 verified sections, 11 ready to run now.
+Progress: 3/78 verified sections, 11 ready to run now.
 
-Checklist: 20/449 items completed (includes Commit items).
+Checklist: 21/449 items completed (includes Commit items).

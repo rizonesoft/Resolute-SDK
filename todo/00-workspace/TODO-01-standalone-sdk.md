@@ -36,7 +36,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | Order | Section | Deliverable | Depends On | Status |
 | ----- | ------- | ----------- | ---------- | ------ |
 | 1 | §1 | Root CMake project and presets | -- | [x] |
-| 2 | §2 | Build script for the SDK | §1 | [ ] |
+| 2 | §2 | Build script for the SDK | §1 | [x] |
 | 3 | §3 | UI test suite moved from Resolute | §2 | [ ] |
 | 4 | §4 | Gate script and CI workflow | §3 | [ ] |
 | 5 | §5 | Language servers on the pinned clangd | §1 | [ ] |
@@ -95,9 +95,12 @@ One command builds the SDK, as `scripts/build.ps1` does in Resolute, with the sa
 - [x] Write full configure/compile logs under the scratch directory (`R:\scratch\resolute-sdk-build-logs` if `R:\scratch` exists, else system temp `resolute-sdk-build-logs`, overridable via `-LogDir`; never inside the checkout) and print only the last 25 lines of tool output plus the full log path on failure; return nonzero on configure or compile failure without building after a failed configure and without printing `OK` for any target even if a prior archive exists. Done when: separate configure-failure and compile-failure (>25 diagnostic lines) tests prove nonzero exit, no build after failed configure, no `OK` over pre-existing archives, full log containing first and last lines, and console containing only the final 25 lines and log path, while passing builds print one `OK` line per target (`ResoluteUI_static`, `Lucide_static`) after verifying both archives in the requested tree. Cheaper substitute: writing logs into `build/logs/` inside the repo, dumping unbounded compiler output, or reporting `OK` without checking build exit code and fresh archives.
 - [x] Add `scripts/tests/test_build.py` covering default (`Release`) and explicit `Debug`/`Release` builds from empty config trees (reading back `CMAKE_BUILD_TYPE` and verifying both archives and untouched sibling tree), invalid `-Config` refusal naming accepted values before touching `build/`, strict `Assert-Toolchain` cases, combined stale+healthy cleanup + untouched tree, and configure/compile failure exit codes and log truncation. Done when: `python -m unittest scripts.tests.test_build -v` passes with zero skips and fails when stale cleanup is disabled.
 - [x] Document `pwsh scripts/build.ps1` (default `Release`, `-Config Debug`, bootstrap prerequisite, and scratch log reporting on failure) in `README.md`, keeping the launcher verification block separate. Done when: `README.md` documents the standalone build script accurately alongside the launcher verification block.
-- [ ] Commit: `build: one command builds the SDK in either configuration`
+- [x] Commit: `build: one command builds the SDK in either configuration`
 
 **Test checkpoint:** Starting from empty `build/debug` and `build/release` trees, `pwsh scripts/build.ps1` (default `Release`), `pwsh scripts/build.ps1 -Config Debug`, and `pwsh scripts/build.ps1 -Config Release` each exit 0 producing both `libResoluteUI_static.a` and `libLucide_static.a` in the requested tree with matching `CMAKE_BUILD_TYPE` and leaving the sibling tree untouched; invalid `-Config` exits nonzero; and `python -m unittest scripts.tests.test_build -v` passes with zero skips covering strict `reskit/` pin checks, combined stale+healthy cleanup, untouched tree preservation, and configure/compile failure log truncation.
+
+> **Verified:** 2026-11-30 | §2 | a35fe9fa2a1c4289e3830b17fdd02f7b7f3d6150
+> **Review:** `docs/reviews/d00-t01-s2.json`
 
 ## 3. UI Test Suite Moved From Resolute
 
