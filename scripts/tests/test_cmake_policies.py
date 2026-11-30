@@ -1042,6 +1042,87 @@ class CMakePolicyTests(unittest.TestCase):
             self.assertEqual(run_res.returncode, 0, f"probe failed rc={run_res.returncode}: {run_res.stdout}\n{run_res.stderr}")
             self.assertIn("CONTENTVIEW_EXSTYLE_OK", run_res.stdout)
 
+    def test_runner_main_overrides_pass_and_skip_on_focus_violation(self):
+        """Regression: tests/main.cpp maps Catch2 exit 0 (pass) and 4 (skip) to exit 5 on violation, failing CTest."""
+        catch2_src = ROOT / "build" / "deps" / "debug" / "catch2-src"
+        catch2_bld = ROOT / "build" / "deps" / "debug" / "catch2-build"
+        catch2_lib = catch2_bld / "src" / "libCatch2d.a"
+        if not catch2_lib.is_file():
+            catch2_lib = catch2_bld / "src" / "libCatch2.a"
+        ctest_exe = ROOT / "reskit" / "cmake" / "bin" / "ctest.exe"
+        for req in (catch2_src / "extras" / "Catch.cmake", catch2_lib, ctest_exe):
+            self.assertTrue(req.exists(), f"missing built Catch2/CTest artifact {req} (run cmake --build --preset debug)")
+        with _tempdir() as base:
+            src_dir = base / "src"
+            bld_dir = base / "bld"
+            src_dir.mkdir(parents=True)
+            (src_dir / "probe.cpp").write_text(
+                "#include <catch2/catch_test_macros.hpp>\n"
+                "#include \"focus_guard.h\"\n"
+                "#include <windows.h>\n"
+                "namespace focusguard {\n"
+                "void Start() {}\n"
+                "void Stop() {}\n"
+                "int Violations() {\n"
+                "    wchar_t buf[8] = {};\n"
+                "    DWORD n = GetEnvironmentVariableW(L\"TEST_SIMULATE_VIOLATION\", buf, 8);\n"
+                "    return (n > 0 && buf[0] == L'1') ? 1 : 0;\n"
+                "}\n"
+                "}\n"
+                "TEST_CASE(\"Runner pass path\", \"[probe]\") { REQUIRE(1 == 1); }\n"
+                "TEST_CASE(\"Runner skip path\", \"[probe]\") { SKIP(\"fenced skip\"); }\n",
+                encoding="utf-8",
+            )
+            (src_dir / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.25)\n"
+                "project(RunnerExitProbe LANGUAGES CXX)\n"
+                "enable_testing()\n"
+                "add_executable(runner_probe\n"
+                f"    \"{(ROOT / 'tests' / 'main.cpp').as_posix()}\"\n"
+                "    probe.cpp\n"
+                ")\n"
+                "target_compile_features(runner_probe PRIVATE cxx_std_23)\n"
+                "target_compile_definitions(runner_probe PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN _WIN32_WINNT=0x0A00 WINVER=0x0A00 NTDDI_VERSION=0x0A000006)\n"
+                "target_include_directories(runner_probe PRIVATE\n"
+                f"    \"{(ROOT / 'tests').as_posix()}\"\n"
+                f"    \"{(catch2_src / 'src').as_posix()}\"\n"
+                f"    \"{(catch2_bld / 'generated-includes').as_posix()}\"\n"
+                ")\n"
+                f"target_link_libraries(runner_probe PRIVATE \"{catch2_lib.as_posix()}\" user32)\n"
+                "target_link_options(runner_probe PRIVATE -municode -static -static-libgcc -static-libstdc++)\n"
+                f"list(APPEND CMAKE_MODULE_PATH \"{(catch2_src / 'extras').as_posix()}\")\n"
+                "include(Catch)\n"
+                "catch_discover_tests(runner_probe ADD_TAGS_AS_LABELS PROPERTIES SKIP_RETURN_CODE 4)\n",
+                encoding="utf-8",
+            )
+            cfg = self._configure(src_dir, bld_dir, ["-DCMAKE_BUILD_TYPE=Debug"])
+            self.assertEqual(cfg.returncode, 0, cfg.stdout + cfg.stderr)
+            bld = _run([str(CMAKE_EXE), "--build", str(bld_dir), "--target", "runner_probe"], cwd=ROOT)
+            self.assertEqual(bld.returncode, 0, bld.stdout + bld.stderr)
+            probe_exe = bld_dir / "runner_probe.exe"
+            self.assertTrue(probe_exe.is_file())
+
+            env_clean = os.environ.copy()
+            env_clean["TEST_SIMULATE_VIOLATION"] = "0"
+            self.assertEqual(_run([str(probe_exe), "Runner pass path"], env=env_clean, timeout=30).returncode, 0)
+            self.assertEqual(_run([str(probe_exe), "Runner skip path"], env=env_clean, timeout=30).returncode, 4)
+            ct_clean = _run([str(ctest_exe), "--test-dir", str(bld_dir), "--output-on-failure"], env=env_clean, timeout=30)
+            self.assertEqual(ct_clean.returncode, 0, ct_clean.stdout + ct_clean.stderr)
+            self.assertIn("Runner pass path", ct_clean.stdout)
+            self.assertIn("Passed", ct_clean.stdout)
+            self.assertIn("Runner skip path", ct_clean.stdout)
+            self.assertIn("Skipped", ct_clean.stdout)
+
+            env_viol = os.environ.copy()
+            env_viol["TEST_SIMULATE_VIOLATION"] = "1"
+            self.assertEqual(_run([str(probe_exe), "Runner pass path"], env=env_viol, timeout=30).returncode, 5)
+            self.assertEqual(_run([str(probe_exe), "Runner skip path"], env=env_viol, timeout=30).returncode, 5)
+            ct_viol = _run([str(ctest_exe), "--test-dir", str(bld_dir), "--output-on-failure"], env=env_viol, timeout=30)
+            self.assertNotEqual(ct_viol.returncode, 0, "CTest must fail when focusguard reports a violation")
+            self.assertIn("Runner pass path", ct_viol.stdout)
+            self.assertIn("Runner skip path", ct_viol.stdout)
+            self.assertIn("0% tests passed, 2 tests failed out of 2", ct_viol.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
