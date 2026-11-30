@@ -22,6 +22,7 @@ Resolute is Rizonesoft's suite of Windows system utilities. Each tool lives in i
 | `toolchain.json` | The pinned toolchain: llvm-mingw, CMake, Ninja, CPython and sccache, each with a SHA-256 |
 | `scripts/bootstrap.ps1` | Downloads the pinned toolchain into `reskit/`, hash-checked, nothing system-wide |
 | `scripts/cpp-env.ps1` | Reports each toolchain component; fails by name when one is missing or off the pin |
+| `scripts/build.ps1` | Builds `ResoluteUI_static` and `Lucide_static` in Release (default) or Debug |
 | `scripts/toolchain-latest.ps1` | Says whether a pin has fallen behind upstream. It never changes a pin |
 | `DESIGN.md` | The suite's design contract: every surface of every tool answers to it |
 | `brand/` | The SDK's icon, wordmark and banners, built by `brand/build.py` |
@@ -56,13 +57,11 @@ git clone https://github.com/rizonesoft/Resolute-SDK.git
 cd Resolute-SDK
 pwsh scripts/bootstrap.ps1                  # downloads the pinned toolchain into reskit/, hash-checked
 pwsh scripts/cpp-env.ps1                    # reports what resolved
-reskit\cmake\bin\cmake.exe --preset debug
-reskit\cmake\bin\cmake.exe --build --preset debug
-reskit\cmake\bin\cmake.exe --preset release
-reskit\cmake\bin\cmake.exe --build --preset release
+pwsh scripts/build.ps1                      # builds Release (default) via CMakePresets.json
+pwsh scripts/build.ps1 -Config Debug        # builds Debug
 ```
 
-Both presets compile `ResoluteUI_static` and `Lucide_static` under the same policies a consumer inherits. Until the UI library's Catch2 test suite moves here (`D00 T01 §3`), verify changes against the [Resolute](https://github.com/rizonesoft/Resolute) launcher checkout with `sdk/` linked to this checkout:
+`scripts/build.ps1` validates every pinned executable under `reskit/` against `toolchain.json` before touching `build/`, builds both `ResoluteUI_static` and `Lucide_static` under the same policies a consumer inherits, cleans only stale build trees, and writes full logs to scratch (`R:\scratch\resolute-sdk-build-logs` when `R:\scratch` exists, else `%TEMP%\resolute-sdk-build-logs`), printing the final 25 lines and exact log path on failure. Until the UI library's Catch2 test suite moves here (`D00 T01 §3`), verify changes separately against the [Resolute](https://github.com/rizonesoft/Resolute) launcher checkout with `sdk/` linked to this checkout:
 
 ```powershell
 $ErrorActionPreference = 'Stop'
