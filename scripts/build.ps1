@@ -191,11 +191,16 @@ function Assert-Toolchain {
             if ([string]::IsNullOrWhiteSpace($rawManifest)) {
                 $problems += 'invalid: toolchain.json is empty'
             } else {
-                $parsed = $rawManifest | ConvertFrom-Json
-                if ($null -eq $parsed -or $parsed -isnot [pscustomobject]) {
-                    $problems += 'invalid: toolchain.json must be a JSON object'
+                $doc = [System.Text.Json.JsonDocument]::Parse($rawManifest)
+                try {
+                    $rootKind = $doc.RootElement.ValueKind
+                } finally {
+                    $doc.Dispose()
+                }
+                if ($rootKind -ne [System.Text.Json.JsonValueKind]::Object) {
+                    $problems += "invalid: toolchain.json must be a JSON object (found $rootKind)"
                 } else {
-                    $pins = $parsed
+                    $pins = $rawManifest | ConvertFrom-Json -NoEnumerate
                 }
             }
         } catch {

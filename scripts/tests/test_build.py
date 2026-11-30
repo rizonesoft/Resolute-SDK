@@ -406,6 +406,15 @@ class BuildScriptTests(unittest.TestCase):
                 self.assertIn("toolchain.json is empty", empty_out)
                 self.assertTrue(stale_cache.is_file(), "empty manifest refusal must happen before cleanup")
 
+                # 2b. One-element JSON array wrapping a valid manifest must fail (ConvertFrom-Json -NoEnumerate).
+                wrapped_manifest = [json.loads(TOOLCHAIN_JSON.read_text(encoding="utf-8"))]
+                (repo / "toolchain.json").write_text(json.dumps(wrapped_manifest, indent=2), encoding="utf-8")
+                arr_res = _run_build(["-RepoRoot", str(repo), "-LogDir", str(logs), "-ResetMovedTrees"])
+                arr_out = arr_res.stdout + "\n" + arr_res.stderr
+                self.assertEqual(arr_res.returncode, 1, f"array-wrapped toolchain.json must fail:\n{arr_out}")
+                self.assertIn("must be a JSON object", arr_out)
+                self.assertTrue(stale_cache.is_file(), "array manifest refusal must happen before cleanup")
+
                 # 3. Additional 6th manifest component must also be pin-checked.
                 full_manifest = json.loads(TOOLCHAIN_JSON.read_text(encoding="utf-8"))
                 full_manifest["components"].append(
