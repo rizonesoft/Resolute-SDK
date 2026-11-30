@@ -44,6 +44,7 @@ target_link_libraries(resolute_tests PRIVATE
     Lucide_static
     windowscodecs
     ole32
+    shell32
     shcore
 )
 

@@ -16,23 +16,43 @@
 #include "fixtures.h"
 
 #include <windows.h>
+#include <knownfolders.h>
+#include <shlobj.h>
 
 #include <filesystem>
+#include <string>
 
 namespace {
+
+std::filesystem::path AccountFixtureLockPath() {
+    PWSTR rawPath = nullptr;
+    const HRESULT hr = SHGetKnownFolderPath(FOLDERID_LocalAppData, KF_FLAG_CREATE, nullptr, &rawPath);
+    struct CoTaskGuard {
+        PWSTR ptr;
+        ~CoTaskGuard() {
+            if (ptr) CoTaskMemFree(ptr);
+        }
+    } guard{rawPath};
+    if (FAILED(hr) || !rawPath || !*rawPath) {
+        throw resolute::fixtures::FixtureError(
+            "fixture coordination could not resolve FOLDERID_LocalAppData (HRESULT " + std::to_string(hr) + ")");
+    }
+    return std::filesystem::path(rawPath) / L"ResoluteTestFixtures.lock";
+}
 
 class FixtureStoreTeardown : public Catch::EventListenerBase {
 public:
     using Catch::EventListenerBase::EventListenerBase;
 
     void testRunStarting(const Catch::TestRunInfo&) override {
-        const auto lockPath = std::filesystem::temp_directory_path() / L"resolute-test-fixtures-sweep.lock";
+        const auto lockPath = AccountFixtureLockPath();
         m_lockFile = CreateFileW(lockPath.c_str(), GENERIC_READ | GENERIC_WRITE,
                                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
                                  FILE_ATTRIBUTE_NORMAL, nullptr);
         if (m_lockFile == INVALID_HANDLE_VALUE) {
-            // Fall back to safe non-destructive behavior if lock creation fails.
-            return;
+            throw resolute::fixtures::FixtureError(
+                "fixture coordination could not open " + lockPath.string() +
+                " (Win32 error " + std::to_string(GetLastError()) + ")");
         }
 
         OVERLAPPED ov{};
@@ -47,15 +67,30 @@ public:
                 throw;
             }
             UnlockFileEx(m_lockFile, 0, 1, 0, &ov);
+        } else {
+            const DWORD err = GetLastError();
+            if (err != ERROR_LOCK_VIOLATION) {
+                CloseHandle(m_lockFile);
+                m_lockFile = INVALID_HANDLE_VALUE;
+                throw resolute::fixtures::FixtureError(
+                    "fixture coordination exclusive-lock probe failed on " + lockPath.string() +
+                    " (Win32 error " + std::to_string(err) + ")");
+            }
         }
 
         // Hold a shared lock for the remainder of this run (blocks until any
         // in-progress exclusive sweep finishes, and prevents later processes
         // from sweeping while this run is active).
         OVERLAPPED sharedOv{};
-        if (LockFileEx(m_lockFile, 0, 0, 1, 0, &sharedOv)) {
-            m_sharedLocked = true;
+        if (!LockFileEx(m_lockFile, 0, 0, 1, 0, &sharedOv)) {
+            const DWORD err = GetLastError();
+            CloseHandle(m_lockFile);
+            m_lockFile = INVALID_HANDLE_VALUE;
+            throw resolute::fixtures::FixtureError(
+                "fixture coordination could not acquire shared lock on " + lockPath.string() +
+                " (Win32 error " + std::to_string(err) + ")");
         }
+        m_sharedLocked = true;
     }
 
     void testRunEnded(const Catch::TestRunStats&) override {

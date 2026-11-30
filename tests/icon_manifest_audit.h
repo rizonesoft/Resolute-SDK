@@ -65,10 +65,16 @@ inline std::string ReferrerText(const std::filesystem::path& sourceRoot, const s
     CAPTURE(relPath);
     CHECK(in.is_open());
     if (!in.is_open()) return {};
-    std::ostringstream text;
-    text << in.rdbuf();
+    std::string text;
+    std::string line;
+    while (std::getline(in, line)) {
+        text.append(line);
+        text.push_back('\n');
+    }
+    CHECK(in.eof());
     CHECK_FALSE(in.bad());
-    return text.str();
+    if (!in.eof() || in.bad()) return {};
+    return text;
 }
 
 // Direction 1: every positive icon row in `entries` resolves to SVG and bitmap
