@@ -1,0 +1,27 @@
+# Changelog
+
+All consumer-visible changes to Resolute-SDK are recorded here, newest first. A consumer pins this repository by commit in its `sdk.json`; read the entries between your current pin and the target commit before bumping. Entries that require a consumer to change code, build files, or assets are marked **Breaking** and state what to change.
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible and breaking changes.
+
+## Entries
+
+- **2026-11-25** (`3ae684a`): `resolute-ui`: clear queued animations in `AnimationManager::Stop` even when `SetTimer` failed during `Start`.
+- **2026-11-25** (`d613820`): `resolute-ui`: check `SetTimer` result in `AnimationManager::Start` and change `ContentView::Repaint()` return type from `void` to `bool` (returns `false` on null `HWND` or failed `InvalidateRect`; ordinary callers ignoring the return value are unaffected, while code taking `&ContentView::Repaint` as a `void (ContentView::*)()` member pointer must update the signature to `bool (ContentView::*)()`).
+- **2026-11-25** (`3f0a2db`): `resolute-ui`: release mouse capture on `ListView::ClearColumns` and guard null `HWND` in `ContentView`.
+- **2026-11-25** (`49e9e51`): `resolute-ui`: guard toolbar overflow calculation, `ListView` column/row bounds, and `AnimationManager` stop/throw paths.
+- **2026-11-25** (`532361e`): `resolute-ui`: avoid `TTTOOLINFOW_V2_SIZE` null-dereference undefined behavior in `Sidebar` tooltips.
+- **2026-11-25** (`47e34c0`): `brand`: enlarge the SDK icon's plate stack a further 5%.
+- **2026-11-25** (`db78185`): `brand`: enlarge the SDK icon's plate stack on the tile.
+- **2026-11-18** (`d23b8b8`): `brand`: apply the Deep-with-gloss icon finish to every tool icon built by `brandkit`.
+- **2026-11-18** (`38e9729`): `DESIGN.md`: specify the installer contract exact to the unit, with reference renders and the adoption guide.
+- **2026-11-18** (`b23ee39`): `DESIGN.md`: define the installer frame (Graphite panel with Graphite arrow badge).
+- **2026-11-17** (`1a3e139`): `DESIGN.md`: allow gradients on tool icons and approve Busview's letter mark.
+- **2026-11-16** (`1b11e55`): `brand`: write generated brand SVGs with LF line endings everywhere.
+- **2026-11-16** (`06c952c`): `brand`: allow a brand definition to pass its own credit line in `brandkit`.
+- **2026-11-16** (`e4ead01`): `brand`: fit long tool names cleanly in the banner and social preview assets.
+- **2026-11-15** (`4d08cbf`): `DESIGN.md`: establish the sidebar layout as the suite's shared tool window structure.
+- **2026-11-15** (`d1fb2c9`): `brand`: wrap the social banner's tagline inside its column.
+- **2026-11-15** (`b776ce4`): `brand`: share the asset builder (`brandkit`) and drop the tile background from application icons.
+- **2026-11-15** (`8af3cac`): `brand` and `DESIGN.md`: add the Layers SDK identity and the suite interface design contract.
+- **2026-11-15** (`cae686b`): Initial extraction from `rizonesoft/Resolute`: `shared/resolute-ui` (`ResoluteUI_static`), `shared/lucide` (`Lucide_static`), `cmake/ResoluteSdk.cmake` (platform, link, job-pool, and warning policies), and the pinned toolchain (`toolchain.json`, `scripts/bootstrap.ps1`, `scripts/cpp-env.ps1`).

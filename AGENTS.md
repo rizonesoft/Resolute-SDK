@@ -19,11 +19,12 @@ Resolute-SDK is the shared code of Rizonesoft's Resolute suite of Windows system
 | `scripts/bootstrap.ps1` | Downloads the pinned toolchain into `reskit/` (ignored), hash-checked |
 | `scripts/cpp-env.ps1` | Reports each toolchain component; fails by name when one is missing or off the pin |
 | `brand/`, `DESIGN.md` | The SDK's identity and the suite's interface design contract (from the design step) |
+| `CHANGELOG.md`, `CONTRIBUTING.md` | Consumer-visible change log and breaking-change recording rules |
 | `todo/` | The plan. Read `todo/README.md` before authoring or implementing |
 
 Rules that are this project's own:
 
-- **Every change here reaches every tool.** A consumer takes it only when it bumps its pin, so a commit never breaks a tool silently, and a breaking change says so in its message and in `CHANGELOG.md` once that exists.
+- **Every change here reaches every tool.** A consumer takes it only when it bumps its pin, so a commit never breaks a tool silently, and every consumer-visible change is recorded in [CHANGELOG.md](./CHANGELOG.md) following [CONTRIBUTING.md](./CONTRIBUTING.md).
 - **Shared means shared at build time.** Nothing here may become a runtime dependency: no DLL, no suite-wide file. Every consumer ships as one executable.
 - **A tool never copies from here.** If a tool needs something shared, it is added here with a plan section that says so, and the tool bumps its pin.
 - **No external dependency** beyond the pinned toolchain, lunasvg (pinned by commit in `shared/lucide/CMakeLists.txt`) and Catch2. Adding one is a recorded decision.
