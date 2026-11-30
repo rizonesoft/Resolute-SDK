@@ -13,7 +13,7 @@ Sections: 2 | Checklist items: 7
 | Status | Reference  | Deliverable                        | Needs          | Items |
 | ------ | ---------- | ---------------------------------- | -------------- | ----- |
 | [ ]    | D00 T01 §6 | Toolchain Pin Currency Decision    | owner-decision | 4     |
-| [ ]    | D00 T01 §8 | Changelog and Breaking-Change Rule | none           | 3     |
+| [x]    | D00 T01 §8 | Changelog and Breaking-Change Rule | none           | 3     |
 
 ### Phase 1: The SDK builds, tests and gates itself
 
@@ -125,6 +125,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 0/77 verified sections, 10 ready to run now.
+Progress: 1/77 verified sections, 9 ready to run now.
 
-Checklist: 8/445 items completed (includes Commit items).
+Checklist: 9/445 items completed (includes Commit items).

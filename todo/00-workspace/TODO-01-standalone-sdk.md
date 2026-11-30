@@ -42,7 +42,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 5 | §5 | Language servers on the pinned clangd | §1 | [ ] |
 | 6 | §6 | Toolchain pin currency decision | -- | [ ] |
 | 7 | §7 | Brand asset check in the gates | §4 | [ ] |
-| 8 | §8 | Changelog and breaking-change rule | -- | [ ] |
+| 8 | §8 | Changelog and breaking-change rule | -- | [x] |
 | 9 | §9 | Conformance and smoke checks for any tool | §4 | [ ] |
 | 10 | §10 | Memory-safety hardening policy for every build | §8, §9 | [ ] |
 | 11 | §11 | AddressSanitizer preset and instrumentation probe | §10 | [ ] |
@@ -203,9 +203,12 @@ A tool takes SDK changes by bumping a commit hash, so the person bumping needs o
 
 - [x] Write `CHANGELOG.md` with one entry per pushed change that a consumer can observe (changes under `shared/`, `cmake/`, `toolchain.json`, `scripts/bootstrap.ps1`, `scripts/cpp-env.ps1`, `brand/`, `DESIGN.md`), newest first, each naming its resolved commit hash and marked `Breaking` when a consumer must change code or build files. Done when: `cae686b` (extraction) and `8af3cac` (identity) are the two oldest chronological entries at the bottom, and every subsequent consumer-visible commit through HEAD (including `d613820` changing `ContentView::Repaint` return type) appears in newest-first order with an accurate summary and valid commit hash. Cheaper substitute: listing only the two seed entries and omitting later public API or build changes.
 - [x] Write `CONTRIBUTING.md` with the ongoing changelog rule covering both compatible and breaking consumer-visible changes: every consumer-visible change gets a `CHANGELOG.md` entry; a breaking change says `Breaking` in its commit subject and its changelog entry and states exactly what a consumer must change; and because a commit cannot contain its own SHA, the author commits the change first and records its hash in a follow-up `docs:` commit pushed together. Done when: `CONTRIBUTING.md` contains all three rules and `AGENTS.md` under "This project" links both `CHANGELOG.md` and `CONTRIBUTING.md`. Cheaper substitute: a heading-only `CONTRIBUTING.md` or a rule that omits compatible changes or the hash-recording sequence.
-- [ ] Commit: `docs: a changelog a consumer reads before bumping its pin`
+- [x] Commit: `docs: a changelog a consumer reads before bumping its pin`
 
 **Test checkpoint:** `python scripts/todo-graph.py validate` exits 0, every commit hash cited in `CHANGELOG.md` resolves via `git cat-file -e <hash>^{commit}` in strict newest-first order from HEAD down to `cae686b` covering all consumer-visible commits including `d613820`, and `AGENTS.md` links both `CHANGELOG.md` and `CONTRIBUTING.md` whose text states the compatible, breaking, and two-commit hash rules.
+
+> **Verified:** 2026-11-30 | §8 | 9c77d891cfd3f5d4006b078b820556c8b3b047e2
+> **Review:** `docs/reviews/d00-t01-s8.json`
 
 ## 9. Conformance and Smoke Checks for Any Tool
 
