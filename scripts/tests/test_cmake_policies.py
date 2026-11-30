@@ -319,12 +319,30 @@ def _read_binary_strings(bin_path):
     return res.stdout.replace("\\", "/")
 
 
-def _read_release_obj_strings(obj_path, work_dir, name):
-    """Lower a configured Release ThinLTO bitcode .obj to native COFF .o and scan all strings."""
+def _read_release_obj_strings(obj_path, work_dir, name, forbidden_roots):
+    """Inspect a configured Release ThinLTO bitcode .obj both as LLVM IR and lowered native COFF .o.
+
+    Upstream Clang 23 writes the driver's input filename verbatim into the LLVM IR header lines
+    (`; ModuleID =` and `source_filename =`) before `-ffile-prefix-map` applies; those header lines
+    are never emitted into native COFF objects or PE executables. Every other line of the IR
+    (globals, `!DIFile`, debug metadata) and every byte of the lowered COFF object must be free
+    of checkout roots.
+    """
+    ir_res = _run([str(CLANGXX_EXE), "-x", "ir", str(obj_path), "-S", "-emit-llvm", "-o", "-"])
+    if ir_res.returncode != 0:
+        raise AssertionError(f"clang++ -x ir -S -emit-llvm failed for {obj_path}: {ir_res.stderr}")
+    ir_body = "\n".join(
+        line for line in ir_res.stdout.replace("\\", "/").splitlines()
+        if not line.startswith("; ModuleID = ") and not line.startswith("source_filename = ")
+    )
+    for root_text in forbidden_roots:
+        if root_text in ir_body:
+            raise AssertionError(f"checkout root {root_text!r} leaked into LLVM IR body of {obj_path}")
+
     native_obj = work_dir / f"{name}_native.o"
     res = _run([str(CLANGXX_EXE), "-x", "ir", str(obj_path), "-c", "-o", str(native_obj)])
     if res.returncode != 0:
-        raise AssertionError(f"clang++ -x ir failed for {obj_path}: {res.stderr}")
+        raise AssertionError(f"clang++ -x ir -c failed for {obj_path}: {res.stderr}")
     return _read_binary_strings(native_obj)
 
 
@@ -374,6 +392,26 @@ class CMakePolicyTests(unittest.TestCase):
                 self.assertEqual(chk.returncode, 0, f"tasklist query failed: {chk.stderr}")
                 self.assertTrue(chk.stdout.strip(), "tasklist returned empty stdout")
                 self.assertNotIn(str(gpid), chk.stdout, f"grandchild PID {gpid} survived timeout")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows Job Object assignment-failure test")
+    def test_run_terminates_unassigned_child_on_job_assign_failure(self):
+        """Regression: if AssignProcessToJobObject fails, the suspended child is terminated and never leaks."""
+        from unittest import mock
+
+        real_terminate = _kernel32.TerminateProcess
+        terminated_handles = []
+
+        def spy_terminate(handle, code):
+            terminated_handles.append(int(handle))
+            return real_terminate(handle, code)
+
+        with mock.patch.object(_kernel32, "AssignProcessToJobObject", return_value=0), mock.patch.object(
+            _kernel32, "TerminateProcess", side_effect=spy_terminate
+        ):
+            with self.assertRaises(OSError) as ctx:
+                _run_win32([sys.executable, "-c", "import time; time.sleep(60)"], timeout=5)
+        self.assertIn("AssignProcessToJobObject failed", str(ctx.exception))
+        self.assertTrue(terminated_handles, "suspended child was not terminated after AssignProcessToJobObject failure")
 
     def test_warnings_literal_prefix_in_parenthesized_path_and_under_deps(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -465,14 +503,15 @@ class CMakePolicyTests(unittest.TestCase):
             self.assertEqual(sb.returncode, 0, sb.stdout + sb.stderr)
             std_objs = list(std_build.rglob("probe.cpp.obj"))
             self.assertEqual(len(std_objs), 1, f"expected 1 probe.cpp.obj under {std_build}")
-            std_obj_strings = _read_release_obj_strings(std_objs[0], base, "std_obj")
+            std_forbidden = ["standalone_sdk", standalone.as_posix()]
+            std_obj_strings = _read_release_obj_strings(std_objs[0], base, "std_obj", std_forbidden)
             self.assertEqual(PROBE_RE.findall(std_obj_strings), ["shared/resolute-ui/src/probe.cpp"])
-            self.assertNotIn("standalone_sdk", std_obj_strings)
-            self.assertNotIn(standalone.as_posix(), std_obj_strings)
+            for root_text in std_forbidden:
+                self.assertNotIn(root_text, std_obj_strings)
             std_strings = _read_binary_strings(std_build / "std_probe.exe")
             self.assertEqual(PROBE_RE.findall(std_strings), ["shared/resolute-ui/src/probe.cpp"])
-            self.assertNotIn("standalone_sdk", std_strings)
-            self.assertNotIn(standalone.as_posix(), std_strings)
+            for root_text in std_forbidden:
+                self.assertNotIn(root_text, std_strings)
 
             # 2: Windows junction standalone Release object + linked executable (with configured -flto=thin)
             if sys.platform == "win32":
@@ -487,16 +526,15 @@ class CMakePolicyTests(unittest.TestCase):
                     self.assertEqual(jb.returncode, 0, jb.stdout + jb.stderr)
                     j_objs = list(junc_build.rglob("probe.cpp.obj"))
                     self.assertEqual(len(j_objs), 1, f"expected 1 probe.cpp.obj under {junc_build}")
-                    j_obj_strings = _read_release_obj_strings(j_objs[0], base, "junc_obj")
+                    j_forbidden = ["Resolute (Junction)", "standalone_sdk", junc.as_posix()]
+                    j_obj_strings = _read_release_obj_strings(j_objs[0], base, "junc_obj", j_forbidden)
                     self.assertEqual(PROBE_RE.findall(j_obj_strings), ["shared/resolute-ui/src/probe.cpp"])
-                    self.assertNotIn("Resolute (Junction)", j_obj_strings)
-                    self.assertNotIn("standalone_sdk", j_obj_strings)
-                    self.assertNotIn(junc.as_posix(), j_obj_strings)
+                    for root_text in j_forbidden:
+                        self.assertNotIn(root_text, j_obj_strings)
                     j_strings = _read_binary_strings(junc_build / "std_probe.exe")
                     self.assertEqual(PROBE_RE.findall(j_strings), ["shared/resolute-ui/src/probe.cpp"])
-                    self.assertNotIn("Resolute (Junction)", j_strings)
-                    self.assertNotIn("standalone_sdk", j_strings)
-                    self.assertNotIn(junc.as_posix(), j_strings)
+                    for root_text in j_forbidden:
+                        self.assertNotIn(root_text, j_strings)
                 finally:
                     _run(["cmd", "/c", "rmdir", str(junc)])
 
@@ -528,15 +566,14 @@ class CMakePolicyTests(unittest.TestCase):
             cons_sdk_objs = list(cons_build.rglob("probe.cpp.obj"))
             self.assertEqual(len(cons_app_objs), 1)
             self.assertEqual(len(cons_sdk_objs), 1)
-            cons_app_obj_s = _read_release_obj_strings(cons_app_objs[0], base, "cons_app_obj")
-            cons_sdk_obj_s = _read_release_obj_strings(cons_sdk_objs[0], base, "cons_sdk_obj")
+            cons_forbidden = ["consumer_app", "standalone_sdk", cons.as_posix(), standalone.as_posix()]
+            cons_app_obj_s = _read_release_obj_strings(cons_app_objs[0], base, "cons_app_obj", cons_forbidden)
+            cons_sdk_obj_s = _read_release_obj_strings(cons_sdk_objs[0], base, "cons_sdk_obj", cons_forbidden)
             self.assertEqual(PROBE_RE.findall(cons_app_obj_s), ["src/app.cpp"])
             self.assertEqual(PROBE_RE.findall(cons_sdk_obj_s), ["sdk/shared/resolute-ui/src/probe.cpp"])
             for obj_s in (cons_app_obj_s, cons_sdk_obj_s):
-                self.assertNotIn("consumer_app", obj_s)
-                self.assertNotIn("standalone_sdk", obj_s)
-                self.assertNotIn(cons.as_posix(), obj_s)
-                self.assertNotIn(standalone.as_posix(), obj_s)
+                for root_text in cons_forbidden:
+                    self.assertNotIn(root_text, obj_s)
             cons_strings = _read_binary_strings(cons_build / "cons_probe.exe")
             self.assertEqual(
                 sorted(PROBE_RE.findall(cons_strings)),
