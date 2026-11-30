@@ -67,13 +67,26 @@ Both presets compile `ResoluteUI_static` and `Lucide_static` under the same poli
 ```powershell
 $env:RESOLUTE_SDK_DIR = (Get-Location).Path
 Push-Location ..\Resolute
-# If sdk/ is already a pinned clone rather than a junction to this checkout, remove it first so scripts/sdk.ps1 links RESOLUTE_SDK_DIR.
-if ((Test-Path sdk) -and (Get-Item sdk).Target -ne $env:RESOLUTE_SDK_DIR) { Remove-Item -Recurse -Force sdk }
-pwsh scripts/sdk.ps1
-if ((Get-Item sdk).Target -ne $env:RESOLUTE_SDK_DIR) { throw "sdk/ does not point to $env:RESOLUTE_SDK_DIR" }
-pwsh scripts/build.ps1 -All -Config Debug
-sdk\reskit\cmake\bin\ctest.exe --preset debug
-Pop-Location
+try {
+    # Park an existing pinned clone reversibly (never delete it) so local work is preserved.
+    $parked = $false
+    if ((Test-Path sdk) -and (Get-Item sdk).Target -ne $env:RESOLUTE_SDK_DIR) {
+        if (Test-Path sdk.bak) { throw "sdk.bak already exists; move it aside before switching sdk/" }
+        Move-Item sdk sdk.bak
+        $parked = $true
+    }
+    pwsh scripts/sdk.ps1
+    if ($LASTEXITCODE -ne 0) { throw "scripts/sdk.ps1 failed (exit $LASTEXITCODE)" }
+    if ((Get-Item sdk).Target -ne $env:RESOLUTE_SDK_DIR) { throw "sdk/ does not point to $env:RESOLUTE_SDK_DIR" }
+    pwsh scripts/build.ps1 -All -Config Debug
+    if ($LASTEXITCODE -ne 0) { throw "scripts/build.ps1 failed (exit $LASTEXITCODE); skipping tests so stale binaries are never run" }
+    sdk\reskit\cmake\bin\ctest.exe --preset debug
+    if ($LASTEXITCODE -ne 0) { throw "ctest failed (exit $LASTEXITCODE)" }
+} finally {
+    # To restore the parked pinned clone afterward, remove the junction and move sdk.bak back:
+    # if ($parked) { (Get-Item sdk).Delete(); Move-Item sdk.bak sdk }
+    Pop-Location
+}
 ```
 
 ## Status

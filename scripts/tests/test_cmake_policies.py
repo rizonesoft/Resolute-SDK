@@ -941,6 +941,85 @@ class CMakePolicyTests(unittest.TestCase):
             cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
             self.assertIn("CMAKE_BUILD_TYPE:STRING=Debug", cache)
 
+    def test_contentview_initial_exstyle_after_precreate_empty_or_error(self):
+        """Regression: ContentView::Create clears WS_EX_TRANSPARENT when ShowEmpty/ShowError ran before Create."""
+        ui_lib = ROOT / "build" / "debug" / "sdk" / "resolute-ui" / "libResoluteUI_static.a"
+        lucide_lib = ROOT / "build" / "debug" / "sdk" / "lucide" / "libLucide_static.a"
+        lunasvg_lib = ROOT / "build" / "deps" / "debug" / "lunasvg-build" / "liblunasvg.a"
+        plutovg_lib = ROOT / "build" / "deps" / "debug" / "lunasvg-build" / "plutovg" / "libplutovg.a"
+        for archive in (ui_lib, lucide_lib, lunasvg_lib, plutovg_lib):
+            self.assertTrue(archive.is_file(), f"missing built archive {archive} (run cmake --build --preset debug)")
+        with _tempdir() as base:
+            probe_cpp = base / "cv_exstyle_probe.cpp"
+            probe_exe = base / "cv_exstyle_probe.exe"
+            probe_cpp.write_text(
+                "#include <windows.h>\n"
+                "#include <cstdio>\n"
+                "#include <resolute/animation.h>\n"
+                "#include <resolute/render.h>\n"
+                "#include <resolute/controls/contentview.h>\n"
+                "int main() {\n"
+                "    if (!rui::RenderContext::Init()) { std::puts(\"RenderContext::Init failed\"); return 9; }\n"
+                "    HINSTANCE hi = GetModuleHandleW(nullptr);\n"
+                "    WNDCLASSEXW wc{}; wc.cbSize = sizeof(wc); wc.lpfnWndProc = DefWindowProcW;\n"
+                "    wc.hInstance = hi; wc.lpszClassName = L\"ResoluteCvExStyleProbeHost\";\n"
+                "    RegisterClassExW(&wc);\n"
+                "    HWND host = CreateWindowExW(0, wc.lpszClassName, L\"\", WS_OVERLAPPEDWINDOW,\n"
+                "                                0, 0, 200, 200, nullptr, nullptr, hi, nullptr);\n"
+                "    if (!host) { std::puts(\"host create failed\"); return 10; }\n"
+                "    int rc = 0;\n"
+                "    {\n"
+                "        rui::ContentView cvDefault;\n"
+                "        cvDefault.Create(host, hi, 101);\n"
+                "        LONG_PTR ex = GetWindowLongPtrW(cvDefault.Handle(), GWL_EXSTYLE);\n"
+                "        if ((ex & WS_EX_TRANSPARENT) == 0) { std::puts(\"default missing WS_EX_TRANSPARENT\"); rc = 1; }\n"
+                "        DestroyWindow(cvDefault.Handle());\n"
+                "    }\n"
+                "    {\n"
+                "        rui::ContentView cvEmpty;\n"
+                "        cvEmpty.ShowEmpty(L\"Empty\", L\"Sub\", \"inbox\");\n"
+                "        cvEmpty.Create(host, hi, 102);\n"
+                "        LONG_PTR ex = GetWindowLongPtrW(cvEmpty.Handle(), GWL_EXSTYLE);\n"
+                "        if ((ex & WS_EX_TRANSPARENT) != 0) { std::puts(\"pre-create ShowEmpty kept WS_EX_TRANSPARENT\"); rc = 2; }\n"
+                "        DestroyWindow(cvEmpty.Handle());\n"
+                "    }\n"
+                "    {\n"
+                "        rui::ContentView cvError;\n"
+                "        cvError.ShowError(L\"boom\");\n"
+                "        cvError.Create(host, hi, 103);\n"
+                "        LONG_PTR ex = GetWindowLongPtrW(cvError.Handle(), GWL_EXSTYLE);\n"
+                "        if ((ex & WS_EX_TRANSPARENT) != 0) { std::puts(\"pre-create ShowError kept WS_EX_TRANSPARENT\"); rc = 3; }\n"
+                "        cvError.DismissError();\n"
+                "        DestroyWindow(cvError.Handle());\n"
+                "    }\n"
+                "    rui::AnimationManager::Instance().CancelAll();\n"
+                "    DestroyWindow(host);\n"
+                "    UnregisterClassW(wc.lpszClassName, hi);\n"
+                "    if (rc == 0) std::puts(\"CONTENTVIEW_EXSTYLE_OK\");\n"
+                "    return rc;\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            comp = _run([
+                str(CLANGXX_EXE),
+                "-std=c++23",
+                "-DUNICODE", "-D_UNICODE", "-DNOMINMAX",
+                "-D_WIN32_WINNT=0x0A00", "-DWINVER=0x0A00", "-DNTDDI_VERSION=0x0A000006",
+                "-DRESOLUTEUI_STATIC", "-DLUCIDE_STATIC",
+                f"-I{(ROOT / 'shared' / 'resolute-ui' / 'include').as_posix()}",
+                f"-I{(ROOT / 'shared' / 'lucide' / 'include').as_posix()}",
+                probe_cpp.as_posix(),
+                str(ui_lib), str(lucide_lib), str(lunasvg_lib), str(plutovg_lib),
+                "-static", "-static-libgcc", "-static-libstdc++",
+                "-lcomctl32", "-ldwmapi", "-ld2d1", "-ldwrite", "-lole32", "-lmsimg32",
+                "-lgdi32", "-luser32", "-luxtheme",
+                "-o", str(probe_exe),
+            ])
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            run_res = _run([str(probe_exe)], timeout=30)
+            self.assertEqual(run_res.returncode, 0, f"probe failed rc={run_res.returncode}: {run_res.stdout}\n{run_res.stderr}")
+            self.assertIn("CONTENTVIEW_EXSTYLE_OK", run_res.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
