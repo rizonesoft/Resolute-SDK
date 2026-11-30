@@ -13,6 +13,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 - **2026-11-25** (`532361e`): `resolute-ui`: avoid `TTTOOLINFOW_V2_SIZE` null-dereference undefined behavior in `Sidebar` tooltips.
 - **2026-11-25** (`47e34c0`): `brand`: enlarge the SDK icon's plate stack a further 5%.
 - **2026-11-25** (`db78185`): `brand`: enlarge the SDK icon's plate stack on the tile.
+- **2026-11-22** (`d716309`): `DESIGN.md`: scope section 14's application icon rule to Resolute suite tools so non-suite products built on the SDK keep their own icon while following the shared surfaces, tokens, and behavior.
 - **2026-11-18** (`d23b8b8`) **Breaking**: `brand`: apply the Deep-with-gloss icon finish (`finish=True` default in `brand/brandkit.py` `app_assets`) to every tool icon. Consumers taking the new default must re-run `python brand/build.py` to regenerate tracked icons or `python brand/build.py --check` fails; the launcher must pass `finish=False` to preserve its hand-shaded icon.
 - **2026-11-18** (`38e9729`): `DESIGN.md`: specify the installer contract exact to the unit, with reference renders and the adoption guide.
 - **2026-11-18** (`b23ee39`): `DESIGN.md`: define the installer frame (Graphite panel with Graphite arrow badge).
