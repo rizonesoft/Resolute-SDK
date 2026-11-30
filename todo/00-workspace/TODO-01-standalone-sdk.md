@@ -77,6 +77,7 @@ The SDK is configured today only from inside a consumer. This section gives it a
 > **Review:** `docs/reviews/d00-t01-s1.json`
 
 ## 2. Build Script for the SDK
+> **Started:** 2026-11-30T11:42:00Z
 
 One command builds the SDK, as `scripts/build.ps1` does in Resolute, with the same output discipline: a bounded excerpt on failure and the full log under `build/logs/`. It must rebuild a tree made at another path or naming a tool that is gone, which Resolute's script learned twice.
 
