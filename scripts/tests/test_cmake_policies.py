@@ -110,6 +110,8 @@ if sys.platform == "win32":
     _kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
     _kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
     _kernel32.TerminateJobObject.restype = wintypes.BOOL
+    _kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _kernel32.TerminateProcess.restype = wintypes.BOOL
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     _kernel32.CloseHandle.restype = wintypes.BOOL
     _kernel32.CreatePipe.argtypes = [
@@ -180,6 +182,7 @@ if sys.platform == "win32":
         job = _create_kill_on_close_job()
         out_r = out_w = err_r = err_w = None
         h_proc = h_thread = None
+        assigned = False
         out_chunks, err_chunks = [], []
         out_t = err_t = None
         try:
@@ -225,7 +228,9 @@ if sys.platform == "win32":
 
             if not _kernel32.AssignProcessToJobObject(job, h_proc):
                 err = ctypes.get_last_error()
+                _kernel32.TerminateProcess(h_proc, 1)
                 raise OSError(err, "AssignProcessToJobObject failed")
+            assigned = True
 
             out_t = threading.Thread(target=_drain_handle, args=(out_r, out_chunks), daemon=True)
             err_t = threading.Thread(target=_drain_handle, args=(err_r, err_chunks), daemon=True)
@@ -254,6 +259,8 @@ if sys.platform == "win32":
             stderr = b"".join(err_chunks).decode("utf-8", errors="replace")
             return subprocess.CompletedProcess(argv, int(exit_code.value), stdout, stderr)
         finally:
+            if h_proc and not assigned:
+                _kernel32.TerminateProcess(h_proc, 1)
             _kernel32.TerminateJobObject(job, 1)
             _kernel32.CloseHandle(job)
             for h in (out_w, err_w, h_thread, h_proc):
@@ -312,6 +319,15 @@ def _read_binary_strings(bin_path):
     return res.stdout.replace("\\", "/")
 
 
+def _read_release_obj_strings(obj_path, work_dir, name):
+    """Lower a configured Release ThinLTO bitcode .obj to native COFF .o and scan all strings."""
+    native_obj = work_dir / f"{name}_native.o"
+    res = _run([str(CLANGXX_EXE), "-x", "ir", str(obj_path), "-c", "-o", str(native_obj)])
+    if res.returncode != 0:
+        raise AssertionError(f"clang++ -x ir failed for {obj_path}: {res.stderr}")
+    return _read_binary_strings(native_obj)
+
+
 @unittest.skipUnless(
     CMAKE_EXE.is_file() and CLANGXX_EXE.is_file() and NINJA_EXE.is_file() and LLVM_STRINGS.is_file(),
     "pinned Windows toolchain under reskit/ is required",
@@ -355,6 +371,8 @@ class CMakePolicyTests(unittest.TestCase):
             gpid = int(pid_file.read_text(encoding="utf-8").strip())
             if sys.platform == "win32":
                 chk = _run(["tasklist", "/FI", f"PID eq {gpid}", "/NH"])
+                self.assertEqual(chk.returncode, 0, f"tasklist query failed: {chk.stderr}")
+                self.assertTrue(chk.stdout.strip(), "tasklist returned empty stdout")
                 self.assertNotIn(str(gpid), chk.stdout, f"grandchild PID {gpid} survived timeout")
 
     def test_warnings_literal_prefix_in_parenthesized_path_and_under_deps(self):
@@ -439,18 +457,24 @@ class CMakePolicyTests(unittest.TestCase):
                 encoding="utf-8",
             )
 
-            # 1: Ordinary standalone Release executable (with configured -flto=thin)
+            # 1: Ordinary standalone Release object + linked executable (with configured -flto=thin)
             std_build = base / "std_build"
             sr = self._configure(standalone, std_build, ["-DCMAKE_BUILD_TYPE=Release"])
             self.assertEqual(sr.returncode, 0, sr.stdout + sr.stderr)
             sb = self._build(std_build)
             self.assertEqual(sb.returncode, 0, sb.stdout + sb.stderr)
+            std_objs = list(std_build.rglob("probe.cpp.obj"))
+            self.assertEqual(len(std_objs), 1, f"expected 1 probe.cpp.obj under {std_build}")
+            std_obj_strings = _read_release_obj_strings(std_objs[0], base, "std_obj")
+            self.assertEqual(PROBE_RE.findall(std_obj_strings), ["shared/resolute-ui/src/probe.cpp"])
+            self.assertNotIn("standalone_sdk", std_obj_strings)
+            self.assertNotIn(standalone.as_posix(), std_obj_strings)
             std_strings = _read_binary_strings(std_build / "std_probe.exe")
             self.assertEqual(PROBE_RE.findall(std_strings), ["shared/resolute-ui/src/probe.cpp"])
             self.assertNotIn("standalone_sdk", std_strings)
             self.assertNotIn(standalone.as_posix(), std_strings)
 
-            # 2: Windows junction standalone Release executable (with configured -flto=thin)
+            # 2: Windows junction standalone Release object + linked executable (with configured -flto=thin)
             if sys.platform == "win32":
                 junc = base / "Resolute (Junction)"
                 mk = _run(["cmd", "/c", "mklink", "/J", str(junc), str(standalone)])
@@ -461,6 +485,13 @@ class CMakePolicyTests(unittest.TestCase):
                     self.assertEqual(jr.returncode, 0, jr.stdout + jr.stderr)
                     jb = self._build(junc_build)
                     self.assertEqual(jb.returncode, 0, jb.stdout + jb.stderr)
+                    j_objs = list(junc_build.rglob("probe.cpp.obj"))
+                    self.assertEqual(len(j_objs), 1, f"expected 1 probe.cpp.obj under {junc_build}")
+                    j_obj_strings = _read_release_obj_strings(j_objs[0], base, "junc_obj")
+                    self.assertEqual(PROBE_RE.findall(j_obj_strings), ["shared/resolute-ui/src/probe.cpp"])
+                    self.assertNotIn("Resolute (Junction)", j_obj_strings)
+                    self.assertNotIn("standalone_sdk", j_obj_strings)
+                    self.assertNotIn(junc.as_posix(), j_obj_strings)
                     j_strings = _read_binary_strings(junc_build / "std_probe.exe")
                     self.assertEqual(PROBE_RE.findall(j_strings), ["shared/resolute-ui/src/probe.cpp"])
                     self.assertNotIn("Resolute (Junction)", j_strings)
@@ -469,7 +500,7 @@ class CMakePolicyTests(unittest.TestCase):
                 finally:
                     _run(["cmd", "/c", "rmdir", str(junc)])
 
-            # 3 & 4: Sibling consumer Release executable compiling physical consumer + physical SDK sources
+            # 3 & 4: Sibling consumer Release objects + linked executable compiling physical consumer + physical SDK sources
             cons = base / "consumer_app"
             (cons / "src").mkdir(parents=True)
             (cons / "src" / "app.cpp").write_text(
@@ -493,6 +524,19 @@ class CMakePolicyTests(unittest.TestCase):
             self.assertEqual(cr.returncode, 0, cr.stdout + cr.stderr)
             cb = self._build(cons_build)
             self.assertEqual(cb.returncode, 0, cb.stdout + cb.stderr)
+            cons_app_objs = list(cons_build.rglob("app.cpp.obj"))
+            cons_sdk_objs = list(cons_build.rglob("probe.cpp.obj"))
+            self.assertEqual(len(cons_app_objs), 1)
+            self.assertEqual(len(cons_sdk_objs), 1)
+            cons_app_obj_s = _read_release_obj_strings(cons_app_objs[0], base, "cons_app_obj")
+            cons_sdk_obj_s = _read_release_obj_strings(cons_sdk_objs[0], base, "cons_sdk_obj")
+            self.assertEqual(PROBE_RE.findall(cons_app_obj_s), ["src/app.cpp"])
+            self.assertEqual(PROBE_RE.findall(cons_sdk_obj_s), ["sdk/shared/resolute-ui/src/probe.cpp"])
+            for obj_s in (cons_app_obj_s, cons_sdk_obj_s):
+                self.assertNotIn("consumer_app", obj_s)
+                self.assertNotIn("standalone_sdk", obj_s)
+                self.assertNotIn(cons.as_posix(), obj_s)
+                self.assertNotIn(standalone.as_posix(), obj_s)
             cons_strings = _read_binary_strings(cons_build / "cons_probe.exe")
             self.assertEqual(
                 sorted(PROBE_RE.findall(cons_strings)),
