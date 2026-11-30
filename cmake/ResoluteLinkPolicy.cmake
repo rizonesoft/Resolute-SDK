@@ -61,6 +61,20 @@ file(REAL_PATH "${CMAKE_SOURCE_DIR}" _resolute_source_real)
 get_filename_component(_resolute_sdk_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 file(REAL_PATH "${_resolute_sdk_root}" _resolute_sdk_real)
 
+# Clang's -ffile-prefix-map=old=new splits on the first '=' and has no escape
+# syntax, so a path containing '=' would silently corrupt __FILE__ and leak the
+# workspace directory name into compiled objects. Refuse it at configure time.
+foreach(_resolute_map_path IN ITEMS
+    "${CMAKE_SOURCE_DIR}" "${_resolute_source_real}"
+    "${_resolute_sdk_root}" "${_resolute_sdk_real}")
+    string(FIND "${_resolute_map_path}" "=" _resolute_eq_idx)
+    if(NOT _resolute_eq_idx EQUAL -1)
+        message(FATAL_ERROR
+            "ResoluteLinkPolicy: path contains '=' which Clang -ffile-prefix-map cannot represent: '${_resolute_map_path}'. "
+            "Move the checkout to a directory path without '=' so reproducible builds do not leak workspace paths.")
+    endif()
+endforeach()
+
 set(_resolute_source_cmp "${_resolute_source_real}")
 set(_resolute_sdk_cmp "${_resolute_sdk_real}")
 if(WIN32)

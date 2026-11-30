@@ -82,15 +82,19 @@ function(_resolute_collect_targets dir out_var)
     get_property(_here DIRECTORY "${dir}" PROPERTY BUILDSYSTEM_TARGETS)
     set(_acc ${_here})
     foreach(_sub IN LISTS _subs)
-        # A FetchContent dependency is materialised under the FetchContent
-        # base directory and is not ours to police.
+        # A FetchContent dependency is materialised under FETCHCONTENT_BASE_DIR
+        # (or CMake's default ${CMAKE_BINARY_DIR}/_deps) and is not ours to police.
+        # Use literal path containment (never regex or a bare `/_deps/` substring,
+        # which would falsely exempt a first-party checkout living under `_deps`).
         set(_is_dep FALSE)
         if(DEFINED FETCHCONTENT_BASE_DIR AND NOT "${FETCHCONTENT_BASE_DIR}" STREQUAL "")
             file(TO_CMAKE_PATH "${FETCHCONTENT_BASE_DIR}" _fc_base)
-            file(TO_CMAKE_PATH "${_sub}" _fc_sub)
-            cmake_path(IS_PREFIX _fc_base "${_fc_sub}" NORMALIZE _is_dep)
+        else()
+            file(TO_CMAKE_PATH "${CMAKE_BINARY_DIR}/_deps" _fc_base)
         endif()
-        if(NOT _is_dep AND NOT _sub MATCHES "/_deps/")
+        file(TO_CMAKE_PATH "${_sub}" _fc_sub)
+        cmake_path(IS_PREFIX _fc_base "${_fc_sub}" NORMALIZE _is_dep)
+        if(NOT _is_dep)
             _resolute_collect_targets("${_sub}" _sub_targets)
             list(APPEND _acc ${_sub_targets})
         endif()

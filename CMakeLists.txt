@@ -1,7 +1,8 @@
 cmake_minimum_required(VERSION 3.25)
 
-# Default build type (must be set before project() for CMake 4.x Ninja rules)
-if(NOT CMAKE_BUILD_TYPE)
+# Default build type (must be set before project() for CMake 4.x Ninja rules,
+# while respecting an explicit CMAKE_BUILD_TYPE environment variable)
+if(NOT CMAKE_BUILD_TYPE AND "$ENV{CMAKE_BUILD_TYPE}" STREQUAL "")
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
 endif()
 
