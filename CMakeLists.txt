@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.25)
+
+# Default build type (must be set before project() for CMake 4.x Ninja rules)
+if(NOT CMAKE_BUILD_TYPE)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
+project(ResoluteSDK
+    VERSION 0.1.0
+    DESCRIPTION "Resolute-SDK: shared UI library, icons, and build policies for the Resolute suite"
+    LANGUAGES CXX
+)
+
+include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ResoluteSdk.cmake")
+
+resolute_sdk_add_libraries()
+
+enable_testing()
+
+resolute_assert_warnings_complete()

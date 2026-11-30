@@ -54,11 +54,15 @@ On Windows 10 or 11 x64 with Git and PowerShell 7:
 ```powershell
 git clone https://github.com/rizonesoft/Resolute-SDK.git
 cd Resolute-SDK
-pwsh scripts/bootstrap.ps1     # downloads the pinned toolchain into reskit/, hash-checked
-pwsh scripts/cpp-env.ps1       # reports what resolved
+pwsh scripts/bootstrap.ps1                  # downloads the pinned toolchain into reskit/, hash-checked
+pwsh scripts/cpp-env.ps1                    # reports what resolved
+reskit\cmake\bin\cmake.exe --preset debug
+reskit\cmake\bin\cmake.exe --build --preset debug
+reskit\cmake\bin\cmake.exe --preset release
+reskit\cmake\bin\cmake.exe --build --preset release
 ```
 
-The SDK is built as part of a consumer today. Its own standalone build and test run are planned work in [`todo/`](todo/): until they land, the UI library's test suite runs from the [Resolute](https://github.com/rizonesoft/Resolute) launcher repository against the SDK commit it pins.
+Both presets compile `ResoluteUI_static` and `Lucide_static` under the same policies a consumer inherits. Until the UI library's Catch2 test suite moves here (`D00 T01 §3`), the suite continues to run from the [Resolute](https://github.com/rizonesoft/Resolute) launcher repository against the SDK commit it pins.
 
 ## Status
 

@@ -54,9 +54,28 @@ add_link_options(-Wl,--no-insert-timestamp)
 # Two roots since 2026-11-15, when this file moved to the SDK: the consumer's
 # own source tree, and the SDK's, which sits at `sdk/` inside the consumer or
 # beside it. Mapping only this file's parent would leave every path under the
-# consumer's src/ absolute in the binary.
-add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.)
+# consumer's src/ absolute in the binary. Compare canonical real paths (case-
+# folded on Windows) so standalone detection holds across junctions and drive-
+# letter case differences.
+file(REAL_PATH "${CMAKE_SOURCE_DIR}" _resolute_source_real)
 get_filename_component(_resolute_sdk_root "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
-if(NOT _resolute_sdk_root STREQUAL "${CMAKE_SOURCE_DIR}")
+file(REAL_PATH "${_resolute_sdk_root}" _resolute_sdk_real)
+
+set(_resolute_source_cmp "${_resolute_source_real}")
+set(_resolute_sdk_cmp "${_resolute_sdk_real}")
+if(WIN32)
+    string(TOLOWER "${_resolute_source_cmp}" _resolute_source_cmp)
+    string(TOLOWER "${_resolute_sdk_cmp}" _resolute_sdk_cmp)
+endif()
+
+add_compile_options(-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.)
+if(NOT _resolute_source_real STREQUAL "${CMAKE_SOURCE_DIR}")
+    add_compile_options(-ffile-prefix-map=${_resolute_source_real}=.)
+endif()
+
+if(NOT _resolute_sdk_cmp STREQUAL "${_resolute_source_cmp}")
     add_compile_options(-ffile-prefix-map=${_resolute_sdk_root}=./sdk)
+    if(NOT _resolute_sdk_real STREQUAL "${_resolute_sdk_root}")
+        add_compile_options(-ffile-prefix-map=${_resolute_sdk_real}=./sdk)
+    endif()
 endif()
