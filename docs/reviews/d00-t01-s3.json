@@ -1,0 +1,105 @@
+{
+  "ref": "D00 T01 \u00a73",
+  "title": "UI Test Suite Moved From Resolute",
+  "implementation_sha": "b60be641ad2f8e052ed203493a270b51211daf2d",
+  "date": "2026-11-30",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/00-workspace/D00-T01-s3.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "SDK concurrent Debug+Release ctest -j 4 108/108 each (RESOLUTE_UPDATE_GOLDENS unset, 48/48 goldens SHA-256 identical to Resolute@f1de0f46), headful-visible 5/5 green (violations=0), 26/26 Python tests offline (including tests/main.cpp exit-5 override through CTest), 16 unchanged moved files byte-identical + fixtures.cpp per-PID isolation, split assertions preserved; Resolute@c9b5d0b2 pinned to c8493f8 with sdk.ps1 -Check, fresh Debug/Release ctest 34/34, test-sanitizer 34/34 ok, gates.yml 32/32 green (46436310497/46437550577), incremental stale flasher removed, exact 151+1 inventory union, Night-owed stamped on D00 T04 s50 for \\Resolute\\Nightly"
+  ],
+  "completion": {
+    "report": "docs/reviews/00-workspace/D00-T01-s3.md",
+    "verdict": "reconciled",
+    "candidate": "b60be641ad2f8e052ed203493a270b51211daf2d",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/00-workspace/D00-T01-s3.md",
+    "candidate": "36b1bf92ff6c1f0bed3ce2617842e1ffb8710f22",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "36b1bf92ff6c1f0bed3ce2617842e1ffb8710f22",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 5,
+  "pass_cap": 33
+}
