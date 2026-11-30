@@ -65,26 +65,30 @@ reskit\cmake\bin\cmake.exe --build --preset release
 Both presets compile `ResoluteUI_static` and `Lucide_static` under the same policies a consumer inherits. Until the UI library's Catch2 test suite moves here (`D00 T01 §3`), verify changes against the [Resolute](https://github.com/rizonesoft/Resolute) launcher checkout with `sdk/` linked to this checkout:
 
 ```powershell
+$ErrorActionPreference = 'Stop'
 $env:RESOLUTE_SDK_DIR = (Get-Location).Path
 Push-Location ..\Resolute
 try {
     # Park an existing pinned clone reversibly (never delete it) so local work is preserved.
     $parked = $false
-    if ((Test-Path sdk) -and (Get-Item sdk).Target -ne $env:RESOLUTE_SDK_DIR) {
-        if (Test-Path sdk.bak) { throw "sdk.bak already exists; move it aside before switching sdk/" }
-        Move-Item sdk sdk.bak
+    if ((Test-Path -LiteralPath sdk) -and (Get-Item -LiteralPath sdk).Target -ne $env:RESOLUTE_SDK_DIR) {
+        if (Test-Path -LiteralPath sdk.bak) { throw "sdk.bak already exists; move it aside before switching sdk/" }
+        Move-Item -LiteralPath sdk -Destination sdk.bak -ErrorAction Stop
+        if ((Test-Path -LiteralPath sdk) -or -not (Test-Path -LiteralPath sdk.bak)) {
+            throw "failed to park existing sdk/ clone at sdk.bak; aborting before scripts/sdk.ps1"
+        }
         $parked = $true
     }
     pwsh scripts/sdk.ps1
     if ($LASTEXITCODE -ne 0) { throw "scripts/sdk.ps1 failed (exit $LASTEXITCODE)" }
-    if ((Get-Item sdk).Target -ne $env:RESOLUTE_SDK_DIR) { throw "sdk/ does not point to $env:RESOLUTE_SDK_DIR" }
+    if ((Get-Item -LiteralPath sdk).Target -ne $env:RESOLUTE_SDK_DIR) { throw "sdk/ does not point to $env:RESOLUTE_SDK_DIR" }
     pwsh scripts/build.ps1 -All -Config Debug
     if ($LASTEXITCODE -ne 0) { throw "scripts/build.ps1 failed (exit $LASTEXITCODE); skipping tests so stale binaries are never run" }
     sdk\reskit\cmake\bin\ctest.exe --preset debug
     if ($LASTEXITCODE -ne 0) { throw "ctest failed (exit $LASTEXITCODE)" }
 } finally {
     # To restore the parked pinned clone afterward, remove the junction and move sdk.bak back:
-    # if ($parked) { (Get-Item sdk).Delete(); Move-Item sdk.bak sdk }
+    # if ($parked) { (Get-Item -LiteralPath sdk).Delete(); Move-Item -LiteralPath sdk.bak -Destination sdk -ErrorAction Stop }
     Pop-Location
 }
 ```
