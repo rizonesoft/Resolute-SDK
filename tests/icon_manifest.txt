@@ -1,0 +1,73 @@
+# Icon manifest. D00 T02 §8, repointed to shared/ by D00 T01 §3.
+#
+# Every Lucide icon name the SDK UI library references, with each file that
+# references it (a path relative to the repository root). icon_manifest_test.cpp
+# asserts that each name resolves to SVG and to a bitmap, and that each listed
+# file still quotes the name, so a typo, a removed icon, or a reference that
+# left its file fails the gate by name.
+#
+# Scope:
+#   shared/resolute-ui/include  and  shared/resolute-ui/src
+# Every single-token narrow literal (letters, digits, `-`, `_`, any case) in
+# those sources must be listed for its file, either as an icon referrer here
+# or as a declared non-icon line starting with `!` below.
+#
+# A name no referrer uses any more is kept with the referrer `dead`, so it
+# still has to resolve until it is removed from the set.
+#
+# name	referrer [referrer ...]   (fields separated by tabs)
+view-list	shared/resolute-ui/include/resolute/controls/sidebar.h	shared/resolute-ui/include/resolute/controls/toolbar.h
+system	shared/resolute-ui/include/resolute/controls/sidebar.h
+network	shared/resolute-ui/include/resolute/controls/sidebar.h
+security	shared/resolute-ui/include/resolute/controls/sidebar.h
+display	shared/resolute-ui/include/resolute/controls/sidebar.h
+programs	shared/resolute-ui/include/resolute/controls/sidebar.h
+view-large-icons	shared/resolute-ui/include/resolute/controls/toolbar.h
+view-small-icons	shared/resolute-ui/include/resolute/controls/toolbar.h
+view-details	shared/resolute-ui/include/resolute/controls/toolbar.h
+refresh	shared/resolute-ui/include/resolute/controls/toolbar.h
+settings	shared/resolute-ui/include/resolute/controls/toolbar.h
+theme-dark	shared/resolute-ui/include/resolute/controls/toolbar.h	shared/resolute-ui/src/controls/toolbar.cpp
+theme-light	shared/resolute-ui/src/controls/toolbar.cpp
+theme-system	shared/resolute-ui/src/controls/toolbar.cpp
+chevron-down	shared/resolute-ui/src/controls/toolbar.cpp
+ellipsis	shared/resolute-ui/src/controls/toolbar.cpp
+folder-open	shared/resolute-ui/include/resolute/controls/contentview.h
+inbox	shared/resolute-ui/src/controls/contentview.cpp
+alert-triangle	shared/resolute-ui/src/controls/contentview.cpp	shared/resolute-ui/src/controls/statusbar.cpp
+check-circle	shared/resolute-ui/src/controls/contentview.cpp
+chevron-up	shared/resolute-ui/src/controls/listview.cpp
+chevron-left	shared/resolute-ui/src/controls/sidebar.cpp
+chevron-right	shared/resolute-ui/src/controls/sidebar.cpp
+circle	shared/resolute-ui/src/controls/statusbar.cpp
+loader-2	shared/resolute-ui/src/controls/statusbar.cpp
+check	shared/resolute-ui/src/controls/statusbar.cpp
+square-dashed	shared/resolute-ui/include/resolute/icons.h
+#
+# Declared non-icon literals: !literal<TAB>file [file ...]
+# from: a word in a comment
+!from	shared/resolute-ui/src/theme.cpp
+# height: an SVG attribute
+!height	shared/resolute-ui/src/render.cpp
+# otf: a font file extension
+!otf	shared/resolute-ui/src/typography.cpp
+# settings: a doc comment's example
+!settings	shared/resolute-ui/include/resolute/render.h
+# ttf: a font file extension
+!ttf	shared/resolute-ui/src/typography.cpp
+# width: an SVG attribute
+!width	shared/resolute-ui/src/render.cpp
+# LucideCreateHBitmap: an entry point GetProcAddress resolves
+!LucideCreateHBitmap	shared/resolute-ui/src/icons.cpp
+# LucideFree: an entry point GetProcAddress resolves
+!LucideFree	shared/resolute-ui/src/icons.cpp
+# LucideGetIconCount: an entry point GetProcAddress resolves
+!LucideGetIconCount	shared/resolute-ui/src/icons.cpp
+# LucideGetIconName: an entry point GetProcAddress resolves
+!LucideGetIconName	shared/resolute-ui/src/icons.cpp
+# LucideGetSvgData: an entry point GetProcAddress resolves
+!LucideGetSvgData	shared/resolute-ui/src/icons.cpp
+# LucideRenderIcon: an entry point GetProcAddress resolves
+!LucideRenderIcon	shared/resolute-ui/src/icons.cpp
+# currentColor: the SVG colour keyword the renderer replaces
+!currentColor	shared/resolute-ui/src/render.cpp

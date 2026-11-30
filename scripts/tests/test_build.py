@@ -871,6 +871,19 @@ class BuildScriptTests(unittest.TestCase):
                 _cleanup_junctions(repo, ("reskit",))
 
     def test_default_and_explicit_configs_from_empty_trees_real_sdk_offline(self):
+        cached_lunasvg = None
+        for candidate in (
+            ROOT / "build" / "deps" / "release" / "lunasvg-src",
+            ROOT / "build" / "deps" / "debug" / "lunasvg-src",
+        ):
+            if (candidate / "CMakeLists.txt").is_file():
+                cached_lunasvg = candidate
+                break
+        self.assertIsNotNone(
+            cached_lunasvg,
+            "pre-fetched lunasvg-src under build/deps/{debug,release}/ is required for offline real-SDK build test",
+        )
+
         with _tempdir() as td:
             repo = td / "sdk-copy"
             logs = td / "logs"
@@ -880,27 +893,19 @@ class BuildScriptTests(unittest.TestCase):
             for dname in ("reskit", "cmake", "shared"):
                 _create_junction(repo / dname, ROOT / dname)
             try:
-                # Point FETCHCONTENT_SOURCE_DIR_LUNASVG directly at a verified local lunasvg source cache
-                # when present so CMake never discards an unstamped copy or hits the network.
+                # Library-only fixture explicitly sets RESOLUTE_BUILD_TESTS=OFF and poisons HTTPS unconditionally.
                 presets = json.loads((ROOT / "CMakePresets.json").read_text(encoding="utf-8"))
-                cached_lunasvg = None
-                for candidate in (
-                    ROOT / "build" / "deps" / "release" / "lunasvg-src",
-                    ROOT / "build" / "deps" / "debug" / "lunasvg-src",
-                ):
-                    if (candidate / "CMakeLists.txt").is_file():
-                        cached_lunasvg = candidate
-                        break
+                for cp in presets.get("configurePresets", []):
+                    cv = cp.setdefault("cacheVariables", {})
+                    cv["RESOLUTE_BUILD_TESTS"] = "OFF"
+                    cv["FETCHCONTENT_SOURCE_DIR_LUNASVG"] = cached_lunasvg.as_posix()
+                    cv["FETCHCONTENT_FULLY_DISCONNECTED"] = "ON"
+                (repo / "CMakePresets.json").write_text(json.dumps(presets, indent=4), encoding="utf-8")
 
                 base_env = os.environ.copy()
-                if cached_lunasvg is not None:
-                    for cp in presets.get("configurePresets", []):
-                        cp.setdefault("cacheVariables", {})["FETCHCONTENT_SOURCE_DIR_LUNASVG"] = cached_lunasvg.as_posix()
-                    # Poison git HTTPS fetches so any accidental network clone fails immediately.
-                    base_env["GIT_CONFIG_COUNT"] = "1"
-                    base_env["GIT_CONFIG_KEY_0"] = "url.http://127.0.0.1:9/.insteadOf"
-                    base_env["GIT_CONFIG_VALUE_0"] = "https://"
-                (repo / "CMakePresets.json").write_text(json.dumps(presets, indent=4), encoding="utf-8")
+                base_env["GIT_CONFIG_COUNT"] = "1"
+                base_env["GIT_CONFIG_KEY_0"] = "url.http://127.0.0.1:9/.insteadOf"
+                base_env["GIT_CONFIG_VALUE_0"] = "https://"
 
                 with _isolated_sccache_env(repo / "build" / "sccache", base_env=base_env) as env:
                     # 1. Default invocation (no -Config) must build Release and leave build/debug absent.
@@ -966,6 +971,56 @@ class BuildScriptTests(unittest.TestCase):
                     self.assertFalse((repo / "build" / "logs").exists(), "logs must never be written inside the checkout")
             finally:
                 _cleanup_junctions(repo, ("reskit", "cmake", "shared"))
+
+    def test_tests_enabled_real_sdk_configure_offline(self):
+        """Tests-enabled real SDK preset configures strictly offline with staged tests/ and local overrides."""
+        cached_lunasvg = next(
+            (p for p in (ROOT / "build" / "deps" / "debug" / "lunasvg-src", ROOT / "build" / "deps" / "release" / "lunasvg-src")
+             if (p / "CMakeLists.txt").is_file()),
+            None,
+        )
+        cached_catch2 = next(
+            (p for p in (ROOT / "build" / "deps" / "debug" / "catch2-src", ROOT / "build" / "deps" / "release" / "catch2-src")
+             if (p / "CMakeLists.txt").is_file()),
+            None,
+        )
+        self.assertIsNotNone(cached_lunasvg, "pre-fetched lunasvg-src required for offline tests-enabled check")
+        self.assertIsNotNone(cached_catch2, "pre-fetched catch2-src required for offline tests-enabled check")
+
+        with _tempdir() as td:
+            repo = td / "sdk-tests-copy"
+            repo.mkdir()
+            shutil.copy2(ROOT / "CMakeLists.txt", repo / "CMakeLists.txt")
+            shutil.copy2(ROOT / "toolchain.json", repo / "toolchain.json")
+            for dname in ("reskit", "cmake", "shared", "tests"):
+                _create_junction(repo / dname, ROOT / dname)
+            try:
+                presets = json.loads((ROOT / "CMakePresets.json").read_text(encoding="utf-8"))
+                for cp in presets.get("configurePresets", []):
+                    cv = cp.setdefault("cacheVariables", {})
+                    cv["RESOLUTE_BUILD_TESTS"] = "ON"
+                    cv["FETCHCONTENT_SOURCE_DIR_LUNASVG"] = cached_lunasvg.as_posix()
+                    cv["FETCHCONTENT_SOURCE_DIR_CATCH2"] = cached_catch2.as_posix()
+                    cv["FETCHCONTENT_FULLY_DISCONNECTED"] = "ON"
+                (repo / "CMakePresets.json").write_text(json.dumps(presets, indent=4), encoding="utf-8")
+
+                base_env = os.environ.copy()
+                base_env["GIT_CONFIG_COUNT"] = "1"
+                base_env["GIT_CONFIG_KEY_0"] = "url.http://127.0.0.1:9/.insteadOf"
+                base_env["GIT_CONFIG_VALUE_0"] = "https://"
+
+                with _isolated_sccache_env(repo / "build" / "sccache", base_env=base_env) as env:
+                    cfg = _run(
+                        [str(RESKIT / "cmake" / "bin" / "cmake.exe"), "--preset", "debug"],
+                        env=env,
+                        cwd=repo,
+                        timeout=180,
+                    )
+                    self.assertEqual(cfg.returncode, 0, f"offline tests-enabled configure failed:\n{cfg.stdout}\n{cfg.stderr}")
+                    self.assertTrue((repo / "build" / "debug" / "CTestTestfile.cmake").is_file())
+                    self.assertTrue((repo / "build" / "debug" / "tests" / "CTestTestfile.cmake").is_file())
+            finally:
+                _cleanup_junctions(repo, ("reskit", "cmake", "shared", "tests"))
 
 
 if __name__ == "__main__":

@@ -55,13 +55,15 @@ On Windows 10 or 11 x64 with Git and PowerShell 7:
 ```powershell
 git clone https://github.com/rizonesoft/Resolute-SDK.git
 cd Resolute-SDK
-pwsh scripts/bootstrap.ps1                  # downloads the pinned toolchain into reskit/, hash-checked
-pwsh scripts/cpp-env.ps1                    # reports what resolved
-pwsh scripts/build.ps1                      # builds Release (default) via CMakePresets.json
-pwsh scripts/build.ps1 -Config Debug        # builds Debug
+pwsh scripts/bootstrap.ps1                          # downloads the pinned toolchain into reskit/, hash-checked
+pwsh scripts/cpp-env.ps1                            # reports what resolved
+pwsh scripts/build.ps1                              # builds Release (default) via CMakePresets.json
+reskit\cmake\bin\ctest.exe --preset release         # runs the SDK Catch2 suite (Release)
+pwsh scripts/build.ps1 -Config Debug                # builds Debug
+reskit\cmake\bin\ctest.exe --preset debug           # runs the SDK Catch2 suite (Debug)
 ```
 
-`scripts/build.ps1` validates every pinned executable under `reskit/` against `toolchain.json` before touching `build/`, builds both `ResoluteUI_static` and `Lucide_static` under the same policies a consumer inherits, cleans only stale build trees, and writes full logs to scratch (`R:\scratch\resolute-sdk-build-logs` when `R:\scratch` exists, else `%TEMP%\resolute-sdk-build-logs`), printing the final 25 lines and exact log path on failure. Until the UI library's Catch2 test suite moves here (`D00 T01 §3`), verify changes separately against the [Resolute](https://github.com/rizonesoft/Resolute) launcher checkout with `sdk/` linked to this checkout:
+`scripts/build.ps1` validates every pinned executable under `reskit/` against `toolchain.json` before touching `build/`, builds both `ResoluteUI_static` and `Lucide_static` (plus the Catch2 suite under `tests/`) under the same policies a consumer inherits, cleans only stale build trees, and writes full logs to scratch (`R:\scratch\resolute-sdk-build-logs` when `R:\scratch` exists, else `%TEMP%\resolute-sdk-build-logs`), printing the final 25 lines and exact log path on failure. To verify integration against the [Resolute](https://github.com/rizonesoft/Resolute) launcher checkout with `sdk/` linked to this checkout:
 
 ```powershell
 $ErrorActionPreference = 'Stop'

@@ -849,6 +849,10 @@ class CMakePolicyTests(unittest.TestCase):
         if not src_lunasvg.is_dir():
             src_lunasvg = ROOT / "build" / "deps" / "release" / "lunasvg-src"
         self.assertTrue(src_lunasvg.is_dir(), "pre-fetched lunasvg-src required for root CTest negative test")
+        src_catch2 = ROOT / "build" / "deps" / "debug" / "catch2-src"
+        if not src_catch2.is_dir():
+            src_catch2 = ROOT / "build" / "deps" / "release" / "catch2-src"
+        self.assertTrue(src_catch2.is_dir(), "pre-fetched catch2-src required for root CTest negative test")
         root_cm_text = (ROOT / "CMakeLists.txt").read_text(encoding="utf-8")
         self.assertIn("enable_testing()", root_cm_text)
         with _tempdir() as base:
@@ -856,8 +860,11 @@ class CMakePolicyTests(unittest.TestCase):
             sdk_copy.mkdir()
             _create_junction(sdk_copy / "cmake", ROOT / "cmake")
             _create_junction(sdk_copy / "shared", ROOT / "shared")
+            _create_junction(sdk_copy / "tests", ROOT / "tests")
             lunasvg_copy = base / "lunasvg_local"
             shutil.copytree(src_lunasvg, lunasvg_copy, ignore=shutil.ignore_patterns(".git"))
+            catch2_copy = base / "catch2_local"
+            shutil.copytree(src_catch2, catch2_copy, ignore=shutil.ignore_patterns(".git"))
             try:
                 # With enable_testing() intact: CTestTestfile.cmake is freshly generated
                 (sdk_copy / "CMakeLists.txt").write_text(root_cm_text, encoding="utf-8")
@@ -868,6 +875,7 @@ class CMakePolicyTests(unittest.TestCase):
                     [
                         "-DCMAKE_BUILD_TYPE=Debug",
                         f"-DFETCHCONTENT_SOURCE_DIR_LUNASVG={lunasvg_copy.as_posix()}",
+                        f"-DFETCHCONTENT_SOURCE_DIR_CATCH2={catch2_copy.as_posix()}",
                         "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
                     ],
                 )
@@ -876,7 +884,9 @@ class CMakePolicyTests(unittest.TestCase):
 
                 # With enable_testing() omitted from the actual root CMakeLists.txt: CTestTestfile.cmake is absent
                 (sdk_copy / "CMakeLists.txt").write_text(
-                    root_cm_text.replace("enable_testing()", "# enable_testing() omitted"),
+                    root_cm_text.replace("enable_testing()", "# enable_testing() omitted").replace(
+                        "add_subdirectory(tests)", "# add_subdirectory(tests) omitted"
+                    ),
                     encoding="utf-8",
                 )
                 b_without = base / "b_without_ctest"
@@ -894,6 +904,7 @@ class CMakePolicyTests(unittest.TestCase):
             finally:
                 _remove_junction(sdk_copy / "cmake")
                 _remove_junction(sdk_copy / "shared")
+                _remove_junction(sdk_copy / "tests")
 
     def test_link_policy_refuses_equals_in_path(self):
         with _tempdir() as base:
@@ -932,6 +943,7 @@ class CMakePolicyTests(unittest.TestCase):
                 ROOT,
                 build_dir,
                 [
+                    "-DRESOLUTE_BUILD_TESTS=OFF",
                     f"-DFETCHCONTENT_SOURCE_DIR_LUNASVG={lunasvg_copy.as_posix()}",
                     "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
                 ],

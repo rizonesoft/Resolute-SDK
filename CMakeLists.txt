@@ -16,6 +16,10 @@ include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/ResoluteSdk.cmake")
 
 resolute_sdk_add_libraries()
 
-enable_testing()
+option(RESOLUTE_BUILD_TESTS "Build the Catch2 test suite" ON)
+if(RESOLUTE_BUILD_TESTS)
+    enable_testing()
+    add_subdirectory(tests)
+endif()
 
 resolute_assert_warnings_complete()
