@@ -20,6 +20,10 @@
       "bytes": 190677197,
       "dir": "llvm-mingw",
       "probe": "bin/clang.exe",
+      "companions": [
+        "bin/clang++.exe",
+        "bin/llvm-windres.exe"
+      ],
       "versionArgs": [
         "--version"
       ],

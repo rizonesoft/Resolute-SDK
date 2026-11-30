@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Bootstrap the pinned C++ toolchain for Resolute.
 
@@ -103,6 +103,30 @@ function Get-InstalledVersion {
     return $null
 }
 
+function Get-MissingCompanions {
+    <#  Companion executables a component must carry beside its probe (for
+        example clang++.exe and llvm-windres.exe under llvm-mingw). A partial
+        install missing a companion must not be treated as complete and skipped. #>
+    param($Component, [string]$Dir)
+
+    $missing = @()
+    if ($null -eq $Component.PSObject.Properties['companions'] -or -not $Component.companions) {
+        return $missing
+    }
+    $dirFull = [System.IO.Path]::GetFullPath($Dir).TrimEnd('\')
+    foreach ($rel in @($Component.companions)) {
+        $target = [System.IO.Path]::GetFullPath((Join-Path $dirFull $rel))
+        if (-not $target.StartsWith($dirFull + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+            $missing += [string]$rel
+            continue
+        }
+        if (-not (Test-Path -LiteralPath $target -PathType Leaf)) {
+            $missing += [string]$rel
+        }
+    }
+    return $missing
+}
+
 function Test-PinnedVersion {
     <#  llvm-mingw reports a clang version, not its own release date, so its
         release cannot be read back from the binary. For that component the
@@ -112,12 +136,19 @@ function Test-PinnedVersion {
 
     $reported = Get-InstalledVersion -Component $Component -Dir $Dir
     if ($null -eq $reported) { return $false }   # cannot probe: not the pin
+    if ((Get-MissingCompanions -Component $Component -Dir $Dir).Count -gt 0) { return $false }
     if ($Component.reportsOwnVersion) {
         # Its own answer is authoritative; a stamp cannot override it.
         return ($reported -eq $Component.version)
     }
     $stamp = Join-Path $Dir '.pinned-version'
-    return (Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $Component.version)
+    if (-not (Test-Path -LiteralPath $stamp -PathType Leaf)) { return $false }
+    try {
+        $raw = [System.IO.File]::ReadAllText($stamp)
+        return ($raw.Trim() -eq $Component.version)
+    } catch {
+        return $false
+    }
 }
 
 function Assert-InsideResKit {
@@ -161,8 +192,11 @@ foreach ($c in $Pins.components) {
         # Present, but NOT the pin. Silence here is what makes two machines
         # disagree while both report success.
         $found = Get-InstalledVersion -Component $c -Dir $dir
+        $missingCompanions = @(Get-MissingCompanions -Component $c -Dir $dir)
         $hasStamp = Test-Path (Join-Path $dir '.pinned-version')
-        $foundText = if (-not $hasStamp) {
+        $foundText = if ($missingCompanions.Count -gt 0) {
+            "an incomplete install (missing: $($missingCompanions -join ', '))"
+        } elseif (-not $hasStamp) {
             # No stamp means this install was not made by a verified run of this
             # script, so its provenance is unknown. Saying "found 21.1.8" would
             # be worse than saying nothing: 21.1.8 is the clang version, not the

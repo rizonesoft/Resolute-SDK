@@ -1,29 +1,33 @@
-<#
+﻿<#
 .SYNOPSIS
     Build the Resolute-SDK static libraries in Debug or Release configuration.
 
 .DESCRIPTION
     One command builds ResoluteUI_static and Lucide_static through the root
-    CMakePresets.json presets, validates every pinned reskit/ executable and
-    toolchain.json version/stamp before touching any build tree, cleans only
-    stale build configurations (and their matching build/deps/<preset>), keeps
-    full logs in scratch (never inside the repository), and prints only the
-    last 25 lines of tool output plus the full log path on failure.
+    CMakePresets.json presets, validates toolchain.json and every pinned
+    reskit/ executable (including companion binaries and stamps) before
+    touching any build tree, removes only stale build configurations and their
+    matching build/deps/<preset> after verifying deletion paths stay inside
+    the checkout, streams full logs into a unique per-run scratch directory
+    (never inside the repository), and prints only the last 25 lines of tool
+    output plus the full log path on failure.
 
 .PARAMETER Config
     Debug or Release. Defaults to Release.
 
 .PARAMETER ResetMovedTrees
-    Remove stale build trees (made for another source directory or naming a
-    rooted tool path that no longer exists) along with their matching
-    build/deps/<preset> directories, and build nothing.
+    Validate the pinned toolchain, then remove stale build trees (made for
+    another source directory or naming a rooted tool path that no longer
+    exists) along with their matching build/deps/<preset> directories, and
+    build nothing.
 
 .PARAMETER RepoRoot
     Override the repository root directory (for isolated tests).
 
 .PARAMETER LogDir
-    Override the scratch log directory (defaults to R:\scratch\resolute-sdk-build-logs
-    when R:\scratch exists, else <Temp>\resolute-sdk-build-logs).
+    Override the scratch log root directory (defaults to
+    R:\scratch\resolute-sdk-build-logs when R:\scratch exists, else
+    <Temp>\resolute-sdk-build-logs). Must resolve outside the checkout.
 
 .EXAMPLE
     pwsh scripts/build.ps1
@@ -49,101 +53,235 @@ if ($PSVersionTable.PSVersion -ge [version]'7.3') {
     $PSNativeCommandUseErrorActionPreference = $false
 }
 
+$CallerCwd = (Get-Location).ProviderPath
 if (-not $RepoRoot) {
     $RepoRoot = Split-Path $PSScriptRoot -Parent
 }
-$RepoRoot = [IO.Path]::GetFullPath($RepoRoot).TrimEnd('\')
+$RepoRoot = [IO.Path]::GetFullPath($RepoRoot, $CallerCwd).TrimEnd('\')
 
-if (-not $LogDir) {
-    if (Test-Path -LiteralPath 'R:\scratch' -PathType Container) {
-        $LogDir = 'R:\scratch\resolute-sdk-build-logs'
-    } else {
-        $LogDir = Join-Path ([IO.Path]::GetTempPath()) 'resolute-sdk-build-logs'
+# ── Physical path resolution and containment checks ──────────
+function Resolve-PhysicalPath {
+    param([string]$Path)
+
+    $full = [IO.Path]::GetFullPath($Path)
+    $root = [IO.Path]::GetPathRoot($full)
+    $rest = $full.Substring($root.Length)
+    $segments = @($rest -split '[\\/]+' | Where-Object { $_ -ne '' })
+    $cur = $root.TrimEnd('\') + '\'
+
+    foreach ($seg in $segments) {
+        $cur = Join-Path $cur $seg
+        $hops = 0
+        while ((Test-Path -LiteralPath $cur) -and $hops -lt 16) {
+            $item = Get-Item -LiteralPath $cur -Force
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) {
+                break
+            }
+            $target = $item.ResolveLinkTarget($true)
+            if ($null -eq $target) {
+                break
+            }
+            $cur = $target.FullName
+            $hops++
+        }
+    }
+    return [IO.Path]::GetFullPath($cur).TrimEnd('\')
+}
+
+function Test-IsInsideRoot {
+    param([string]$PhysicalPath, [string]$PhysicalRoot)
+
+    $normPath = $PhysicalPath.TrimEnd('\')
+    $normRoot = $PhysicalRoot.TrimEnd('\')
+    if ($normPath -ieq $normRoot) { return $true }
+    return $normPath.StartsWith($normRoot + '\', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
+function Assert-SafeRemovalPath {
+    param([string]$Path, [string]$AllowedPhysicalRoot)
+
+    if (-not (Test-Path -LiteralPath $Path)) { return }
+    $item = Get-Item -LiteralPath $Path -Force
+    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        Write-Host "build: refusing to recursively delete reparse point $Path" -ForegroundColor Red
+        exit 1
+    }
+    $phys = Resolve-PhysicalPath $Path
+    if (-not ($phys.StartsWith($AllowedPhysicalRoot + '\', [System.StringComparison]::OrdinalIgnoreCase))) {
+        Write-Host "build: refusing to delete $Path because its physical destination ($phys) lies outside the checkout ($AllowedPhysicalRoot)" -ForegroundColor Red
+        exit 1
     }
 }
 
+$RepoPhysicalRoot = Resolve-PhysicalPath $RepoRoot
+
+# Resolve -LogDir against the caller's working directory before any Push-Location,
+# and refuse any path (direct, relative, or junctioned) that lands inside the checkout.
+if ($LogDir) {
+    $LogRoot = [IO.Path]::GetFullPath($LogDir, $CallerCwd).TrimEnd('\')
+} elseif (Test-Path -LiteralPath 'R:\scratch' -PathType Container) {
+    $LogRoot = 'R:\scratch\resolute-sdk-build-logs'
+} else {
+    $LogRoot = Join-Path ([IO.Path]::GetTempPath()) 'resolute-sdk-build-logs'
+}
+$LogPhysicalRoot = Resolve-PhysicalPath $LogRoot
+if (Test-IsInsideRoot -PhysicalPath $LogPhysicalRoot -PhysicalRoot $RepoPhysicalRoot) {
+    Write-Host "build: refusing -LogDir '$LogDir' because its resolved path ($LogPhysicalRoot) is inside the checkout ($RepoPhysicalRoot); full logs must live in scratch" -ForegroundColor Red
+    exit 1
+}
+
+$RunId     = "{0}-{1}-{2}" -f ([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmssfff')), $PID, ([Guid]::NewGuid().ToString('N').Substring(0, 8))
+$RunLogDir = Join-Path $LogRoot $RunId
+
 $ResKitRoot = Join-Path $RepoRoot 'reskit'
-$Cmake      = Join-Path $ResKitRoot 'cmake\bin\cmake.exe'
-$Ninja      = Join-Path $ResKitRoot 'ninja\ninja.exe'
-$Clang      = Join-Path $ResKitRoot 'llvm-mingw\bin\clang.exe'
-$Clangxx    = Join-Path $ResKitRoot 'llvm-mingw\bin\clang++.exe'
-$Windres    = Join-Path $ResKitRoot 'llvm-mingw\bin\llvm-windres.exe'
-$Python     = Join-Path $ResKitRoot 'python\python.exe'
-$Sccache    = Join-Path $ResKitRoot 'sccache\sccache.exe'
+
+# Single authoritative map of every toolchain component and repository-local tool the presets require.
+$ExpectedComponents = [ordered]@{
+    'cmake'      = @{ Dir = 'cmake';      Probe = 'bin\cmake.exe';  Companions = @() }
+    'ninja'      = @{ Dir = 'ninja';      Probe = 'ninja.exe';      Companions = @() }
+    'llvm-mingw' = @{ Dir = 'llvm-mingw'; Probe = 'bin\clang.exe';  Companions = @('bin\clang++.exe', 'bin\llvm-windres.exe') }
+    'python'     = @{ Dir = 'python';     Probe = 'python.exe';     Companions = @() }
+    'sccache'    = @{ Dir = 'sccache';    Probe = 'sccache.exe';    Companions = @() }
+}
+$Cmake = Join-Path $ResKitRoot (Join-Path $ExpectedComponents['cmake'].Dir $ExpectedComponents['cmake'].Probe)
 
 # ── Strict repository-local toolchain and pin verification ───
 # Never falls back to PATH: presets bind ${sourceDir}/reskit/ tools directly,
-# and an off-pin reskit/ installation must be caught before cleanup or configure.
+# and an incomplete manifest, partial install, or off-pin reskit/ installation
+# must be caught before cleanup or configure.
 function Assert-Toolchain {
     $problems = @()
-    $hasVersionMismatch = $false
+    $needsReplace = $false
 
-    $requiredFiles = @(
-        'reskit\cmake\bin\cmake.exe',
-        'reskit\ninja\ninja.exe',
-        'reskit\llvm-mingw\bin\clang.exe',
-        'reskit\llvm-mingw\bin\clang++.exe',
-        'reskit\llvm-mingw\bin\llvm-windres.exe',
-        'reskit\python\python.exe',
-        'reskit\sccache\sccache.exe'
-    )
     $missingPaths = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($rel in $requiredFiles) {
-        $full = Join-Path $RepoRoot $rel
-        if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
-            [void]$missingPaths.Add($rel)
-            $problems += "missing: $rel (repository copy required; PATH binaries are not accepted)"
+    foreach ($compName in $ExpectedComponents.Keys) {
+        $spec = $ExpectedComponents[$compName]
+        $compDir = Join-Path $ResKitRoot $spec.Dir
+        $compDirExists = Test-Path -LiteralPath $compDir -PathType Container
+        $relFiles = @($spec.Probe) + @($spec.Companions)
+        foreach ($relInComp in $relFiles) {
+            $rel = "reskit\$($spec.Dir)\$relInComp"
+            $full = Join-Path $RepoRoot $rel
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) {
+                [void]$missingPaths.Add($rel)
+                if ($compDirExists) {
+                    $needsReplace = $true
+                }
+                $problems += "missing: $rel (repository copy required; PATH binaries are not accepted)"
+            }
         }
     }
 
     $pinsFile = Join-Path $RepoRoot 'toolchain.json'
+    $pins = $null
     if (-not (Test-Path -LiteralPath $pinsFile -PathType Leaf)) {
         $problems += 'missing: toolchain.json'
     } else {
-        $pins = Get-Content -LiteralPath $pinsFile -Raw | ConvertFrom-Json
-        foreach ($c in $pins.components) {
-            $dir      = Join-Path $ResKitRoot $c.dir
-            $relProbe = "reskit\$($c.dir)\$($c.probe -replace '/', '\')"
-            $probe    = Join-Path $dir $c.probe
+        try {
+            $pins = [IO.File]::ReadAllText($pinsFile) | ConvertFrom-Json
+        } catch {
+            $problems += "invalid: toolchain.json is not valid JSON ($($_.Exception.Message))"
+        }
+    }
 
-            if (-not (Test-Path -LiteralPath $probe -PathType Leaf)) {
-                if (-not $missingPaths.Contains($relProbe)) {
-                    [void]$missingPaths.Add($relProbe)
-                    $problems += "missing: $relProbe (component $($c.name) wanted $($c.version))"
+    if ($null -ne $pins) {
+        $components = @()
+        if ($null -ne $pins.PSObject.Properties['components'] -and $pins.components) {
+            $components = @($pins.components)
+        }
+        if ($components.Count -eq 0) {
+            $problems += "invalid: toolchain.json has no 'components' entries"
+        } else {
+            $requiredFields = @('name', 'version', 'dir', 'probe', 'versionArgs', 'versionMatch', 'reportsOwnVersion')
+            $byName = @{}
+            $resKitFull = [IO.Path]::GetFullPath($ResKitRoot).TrimEnd('\')
+
+            foreach ($c in $components) {
+                $missingField = $false
+                foreach ($f in $requiredFields) {
+                    if ($null -eq $c.PSObject.Properties[$f]) {
+                        $label = if ($null -ne $c.PSObject.Properties['name'] -and $c.name) { [string]$c.name } else { '<unnamed>' }
+                        $problems += "invalid: toolchain.json component '$label' is missing required field '$f'"
+                        $missingField = $true
+                    }
                 }
-                continue
+                if ($missingField) { continue }
+
+                $nameKey = [string]$c.name
+                if ($byName.ContainsKey($nameKey)) {
+                    $problems += "invalid: toolchain.json lists component '$nameKey' more than once"
+                    continue
+                }
+                $byName[$nameKey] = $c
             }
 
-            $reported = $null
-            try {
-                $global:LASTEXITCODE = 0
-                $out = & $probe @($c.versionArgs) 2>&1 | Out-String
-                if ($LASTEXITCODE -eq 0 -and $out -match $c.versionMatch) { $reported = $Matches[1] }
-            } catch {
+            foreach ($expectedName in $ExpectedComponents.Keys) {
+                $spec = $ExpectedComponents[$expectedName]
+                if (-not $byName.ContainsKey($expectedName)) {
+                    $problems += "invalid: toolchain.json is missing required component '$expectedName'"
+                    continue
+                }
+                $c = $byName[$expectedName]
+                $manifestDir = ([string]$c.dir -replace '/', '\').Trim('\')
+                $manifestProbe = ([string]$c.probe -replace '/', '\').Trim('\')
+                $dirFull = [IO.Path]::GetFullPath((Join-Path $resKitFull $manifestDir)).TrimEnd('\')
+                $probeFull = [IO.Path]::GetFullPath((Join-Path $dirFull $manifestProbe))
+                if (-not $dirFull.StartsWith($resKitFull + '\', [System.StringComparison]::OrdinalIgnoreCase) -or
+                    -not $probeFull.StartsWith($dirFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                    $problems += "invalid: toolchain.json component '$expectedName' points outside reskit/ ($($c.dir)/$($c.probe))"
+                    continue
+                }
+                if ($manifestDir -ine $spec.Dir -or $manifestProbe -ine $spec.Probe) {
+                    $problems += "invalid: toolchain.json component '$expectedName' probe ($manifestDir\$manifestProbe) does not match expected ($($spec.Dir)\$($spec.Probe))"
+                    continue
+                }
+
+                $relProbe = "reskit\$manifestDir\$manifestProbe"
+                if ($missingPaths.Contains($relProbe) -or -not (Test-Path -LiteralPath $probeFull -PathType Leaf)) {
+                    continue
+                }
+
                 $reported = $null
-            }
-
-            $pinnedOk = $false
-            if ($null -ne $reported) {
-                if ($c.reportsOwnVersion) {
-                    $pinnedOk = ($reported -eq $c.version)
-                } else {
-                    $stamp = Join-Path $dir '.pinned-version'
-                    $pinnedOk = (Test-Path -LiteralPath $stamp -PathType Leaf) -and
-                                ((Get-Content -LiteralPath $stamp -Raw).Trim() -eq $c.version)
+                try {
+                    $global:LASTEXITCODE = 0
+                    $out = & $probeFull @($c.versionArgs) 2>&1 | Out-String
+                    if ($LASTEXITCODE -eq 0 -and $out -match $c.versionMatch) { $reported = $Matches[1] }
+                } catch {
+                    $reported = $null
                 }
-            }
 
-            if (-not $pinnedOk) {
-                $hasVersionMismatch = $true
-                $foundDesc = if ($null -eq $reported) { 'unreadable version' }
-                             elseif ($c.reportsOwnVersion) { "found $reported" }
-                             else {
-                                 $stamp = Join-Path $dir '.pinned-version'
-                                 $stampVal = if (Test-Path -LiteralPath $stamp -PathType Leaf) { (Get-Content -LiteralPath $stamp -Raw).Trim() } else { 'missing .pinned-version' }
-                                 "binary $reported, stamp $stampVal"
-                             }
-                $problems += "off-pin: $relProbe ($($c.name): $foundDesc, wanted $($c.version))"
+                $pinnedOk = $false
+                $stampDesc = $null
+                if ($null -ne $reported) {
+                    if ($c.reportsOwnVersion) {
+                        $pinnedOk = ($reported -eq $c.version)
+                    } else {
+                        $stamp = Join-Path $dirFull '.pinned-version'
+                        if (-not (Test-Path -LiteralPath $stamp -PathType Leaf)) {
+                            $stampDesc = 'missing .pinned-version'
+                        } else {
+                            try {
+                                $stampVal = [IO.File]::ReadAllText($stamp).Trim()
+                                if (-not $stampVal) {
+                                    $stampDesc = 'empty .pinned-version'
+                                } else {
+                                    $stampDesc = $stampVal
+                                    $pinnedOk = ($stampVal -eq $c.version)
+                                }
+                            } catch {
+                                $stampDesc = "unreadable .pinned-version ($($_.Exception.Message))"
+                            }
+                        }
+                    }
+                }
+
+                if (-not $pinnedOk) {
+                    $needsReplace = $true
+                    $foundDesc = if ($null -eq $reported) { 'unreadable version' }
+                                 elseif ($c.reportsOwnVersion) { "found $reported" }
+                                 else { "binary $reported, stamp $stampDesc" }
+                    $problems += "off-pin: $relProbe ($expectedName`: $foundDesc, wanted $($c.version))"
+                }
             }
         }
     }
@@ -154,31 +292,43 @@ function Assert-Toolchain {
             Write-Host "  $p" -ForegroundColor Red
         }
         Write-Host '  fix    : pwsh scripts/bootstrap.ps1' -ForegroundColor Yellow
-        if ($hasVersionMismatch) {
+        if ($needsReplace) {
             Write-Host '  replace: pwsh scripts/bootstrap.ps1 -Replace' -ForegroundColor Yellow
         }
         exit 1
     }
 }
 
-# ── Scratch logging with bounded 25-line console excerpt ─────
+# ── Streaming scratch logging with bounded 25-line excerpt ───
 function Invoke-Logged {
     param([string]$LogName, [scriptblock]$Command)
 
-    New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
-    $log = Join-Path $LogDir "$LogName.log"
-    $lines = [System.Collections.Generic.List[string]]::new()
-    $global:LASTEXITCODE = 0
-    & $Command 2>&1 | ForEach-Object {
-        $lines.Add([string]$_)
+    New-Item -ItemType Directory -Force -Path $RunLogDir | Out-Null
+    $log = Join-Path $RunLogDir "$LogName.log"
+    $tail = [System.Collections.Generic.Queue[string]]::new(26)
+    $writer = [System.IO.StreamWriter]::new($log, $false, [Text.UTF8Encoding]::new($false))
+    $writer.AutoFlush = $true
+    $code = 1
+    try {
+        $global:LASTEXITCODE = 0
+        & $Command 2>&1 | ForEach-Object {
+            $text = [string]$_
+            $writer.WriteLine($text)
+            if ($tail.Count -ge 25) {
+                [void]$tail.Dequeue()
+            }
+            $tail.Enqueue($text)
+        }
+        $code = $LASTEXITCODE
     }
-    $code = $LASTEXITCODE
-    [IO.File]::WriteAllLines($log, $lines, [Text.UTF8Encoding]::new($false))
+    finally {
+        $writer.Dispose()
+    }
+
     if ($code -ne 0) {
         Write-Host "  --- last 25 lines of $LogName.log ---" -ForegroundColor DarkYellow
-        $start = [Math]::Max(0, $lines.Count - 25)
-        for ($i = $start; $i -lt $lines.Count; $i++) {
-            Write-Host "  $($lines[$i])" -ForegroundColor DarkYellow
+        foreach ($line in $tail) {
+            Write-Host "  $line" -ForegroundColor DarkYellow
         }
         Write-Host "  --- full log: $log" -ForegroundColor DarkYellow
     }
@@ -220,23 +370,33 @@ function Get-MovedBuildTrees {
 function Reset-MovedBuildTrees {
     $moved = @(Get-MovedBuildTrees)
     if ($moved.Count -eq 0) { return }
+
+    # Validate every deletion destination stays physically inside the checkout before deleting anything.
     foreach ($m in $moved) {
-        Write-Host "build: $($m.Dir) was made for $($m.MadeFor); the tree is stale, so it is removed and rebuilt" -ForegroundColor Yellow
-        Remove-Item -LiteralPath $m.Dir -Recurse -Force
+        Assert-SafeRemovalPath -Path $m.DepsDir -AllowedPhysicalRoot $RepoPhysicalRoot
+        Assert-SafeRemovalPath -Path $m.Dir -AllowedPhysicalRoot $RepoPhysicalRoot
+    }
+
+    # Remove dependencies BEFORE the configuration tree so CMakeCache.txt stays on disk as the
+    # staleness witness if dependency deletion is interrupted or blocked by a locked file.
+    foreach ($m in $moved) {
         if (Test-Path -LiteralPath $m.DepsDir) {
-            Write-Host "build: $($m.DepsDir) is removed with it and fetched again" -ForegroundColor Yellow
+            Write-Host "build: $($m.DepsDir) removed with stale $($m.Dir)" -ForegroundColor Yellow
             Remove-Item -LiteralPath $m.DepsDir -Recurse -Force
         }
+        Write-Host "build: $($m.Dir) is stale (made for $($m.MadeFor)); removed" -ForegroundColor Yellow
+        Remove-Item -LiteralPath $m.Dir -Recurse -Force
     }
 }
 
 # ── Dispatch ─────────────────────────────────────────────────
+Assert-Toolchain
+
 if ($ResetMovedTrees) {
     Reset-MovedBuildTrees
     exit 0
 }
 
-Assert-Toolchain
 Reset-MovedBuildTrees
 
 $preset = $Config.ToLowerInvariant()
