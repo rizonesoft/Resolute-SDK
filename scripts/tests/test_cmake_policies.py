@@ -2,6 +2,7 @@
 
 import ctypes
 import ctypes.wintypes as wintypes
+import json
 import os
 import pathlib
 import re
@@ -17,8 +18,20 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 CMAKE_EXE = ROOT / "reskit" / "cmake" / "bin" / "cmake.exe"
 CLANG_EXE = ROOT / "reskit" / "llvm-mingw" / "bin" / "clang.exe"
 CLANGXX_EXE = ROOT / "reskit" / "llvm-mingw" / "bin" / "clang++.exe"
+WINDRES_EXE = ROOT / "reskit" / "llvm-mingw" / "bin" / "llvm-windres.exe"
 NINJA_EXE = ROOT / "reskit" / "ninja" / "ninja.exe"
+SCCACHE_EXE = ROOT / "reskit" / "sccache" / "sccache.exe"
 LLVM_STRINGS = ROOT / "reskit" / "llvm-mingw" / "bin" / "llvm-strings.exe"
+
+REQUIRED_TOOLS = (
+    CMAKE_EXE,
+    CLANG_EXE,
+    CLANGXX_EXE,
+    WINDRES_EXE,
+    NINJA_EXE,
+    SCCACHE_EXE,
+    LLVM_STRINGS,
+)
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PROBE_RE = re.compile(r"PROBE_START:(.*?):PROBE_END")
@@ -353,11 +366,17 @@ def _read_release_obj_strings(obj_path, work_dir, name, forbidden_roots):
     return _read_binary_strings(native_obj)
 
 
-@unittest.skipUnless(
-    CMAKE_EXE.is_file() and CLANGXX_EXE.is_file() and NINJA_EXE.is_file() and LLVM_STRINGS.is_file(),
-    "pinned Windows toolchain under reskit/ is required",
-)
 class CMakePolicyTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if sys.platform != "win32":
+            raise unittest.SkipTest("Resolute-SDK CMake policy tests require Windows")
+        missing = [str(p) for p in REQUIRED_TOOLS if not p.is_file()]
+        if missing:
+            raise AssertionError(
+                "missing pinned toolchain executable(s) under reskit/ (run `pwsh scripts/bootstrap.ps1`): "
+                + ", ".join(missing)
+            )
     def _configure(self, src_dir, build_dir, extra_args=None, env=None):
         argv = [
             str(CMAKE_EXE),
@@ -400,7 +419,6 @@ class CMakePolicyTests(unittest.TestCase):
                 self.assertTrue(chk.stdout.strip(), "tasklist returned empty stdout")
                 self.assertNotIn(str(gpid), chk.stdout, f"grandchild PID {gpid} survived timeout")
 
-    @unittest.skipUnless(sys.platform == "win32", "Windows Job Object assignment-failure test")
     def test_run_terminates_unassigned_child_on_job_assign_failure(self):
         """Regression: if AssignProcessToJobObject fails, the created suspended child actually terminates."""
         from unittest import mock
@@ -609,6 +627,114 @@ class CMakePolicyTests(unittest.TestCase):
             self.assertNotIn(cons.as_posix(), cons_strings)
             self.assertNotIn(standalone.as_posix(), cons_strings)
 
+            # 5: Nested <consumer>/sdk layout (overlapping prefix maps: <consumer>=. and <consumer>/sdk=./sdk)
+            nested_cons = base / "nested_consumer"
+            (nested_cons / "src").mkdir(parents=True)
+            nested_sdk = nested_cons / "sdk"
+            shutil.copytree(standalone, nested_sdk)
+            (nested_cons / "src" / "app.cpp").write_text(
+                '#include <cstdio>\n'
+                'extern "C" const char* sdk_probe_path();\n'
+                'extern "C" const char* app_probe_path() { return "PROBE_START:" __FILE__ ":PROBE_END"; }\n'
+                "int main() { std::puts(app_probe_path()); std::puts(sdk_probe_path()); return 0; }\n",
+                encoding="utf-8",
+            )
+            (nested_cons / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.25)\n"
+                "project(NestedConsumerReleaseProbe LANGUAGES CXX)\n"
+                'include("${CMAKE_CURRENT_SOURCE_DIR}/sdk/cmake/ResoluteSdk.cmake")\n'
+                "add_executable(nested_probe src/app.cpp sdk/shared/resolute-ui/src/probe.cpp)\n"
+                "resolute_set_warnings(nested_probe)\n"
+                "resolute_assert_warnings_complete()\n",
+                encoding="utf-8",
+            )
+            nested_build = base / "nested_build"
+            nr = self._configure(nested_cons, nested_build, ["-DCMAKE_BUILD_TYPE=Release"])
+            self.assertEqual(nr.returncode, 0, nr.stdout + nr.stderr)
+            nb = self._build(nested_build)
+            self.assertEqual(nb.returncode, 0, nb.stdout + nb.stderr)
+            nested_app_objs = list(nested_build.rglob("app.cpp.obj"))
+            nested_sdk_objs = list(nested_build.rglob("probe.cpp.obj"))
+            self.assertEqual(len(nested_app_objs), 1)
+            self.assertEqual(len(nested_sdk_objs), 1)
+            nested_forbidden = ["nested_consumer", nested_cons.as_posix()]
+            nested_app_s = _read_release_obj_strings(nested_app_objs[0], base, "nested_app_obj", nested_forbidden)
+            nested_sdk_s = _read_release_obj_strings(nested_sdk_objs[0], base, "nested_sdk_obj", nested_forbidden)
+            self.assertEqual(PROBE_RE.findall(nested_app_s), ["src/app.cpp"])
+            self.assertEqual(PROBE_RE.findall(nested_sdk_s), ["sdk/shared/resolute-ui/src/probe.cpp"])
+            nested_exe_s = _read_binary_strings(nested_build / "nested_probe.exe")
+            self.assertEqual(
+                sorted(PROBE_RE.findall(nested_exe_s)),
+                ["sdk/shared/resolute-ui/src/probe.cpp", "src/app.cpp"],
+            )
+            for text_blob in (nested_app_s, nested_sdk_s, nested_exe_s):
+                for root_text in nested_forbidden:
+                    self.assertNotIn(root_text, text_blob)
+
+    def test_configured_presets_pin_tools_sccache_deps_and_ctest(self):
+        """Read back resolved tools, sccache compile rules, isolated deps, and CTestTestfile.cmake from both preset trees."""
+        for preset, build_type, expect_lto in (("debug", "Debug", False), ("release", "Release", True)):
+            bdir = ROOT / "build" / preset
+            cache_path = bdir / "CMakeCache.txt"
+            ninja_path = bdir / "build.ninja"
+            cc_path = bdir / "compile_commands.json"
+            ctest_file = bdir / "CTestTestfile.cmake"
+            for required in (cache_path, ninja_path, cc_path, ctest_file):
+                self.assertTrue(required.is_file(), f"preset {preset} missing {required} (run cmake --preset {preset})")
+
+            cache = {}
+            for line in cache_path.read_text(encoding="utf-8").splitlines():
+                m = re.match(r"^([A-Za-z0-9_]+):[^=]+=(.*)$", line)
+                if m:
+                    cache[m.group(1)] = m.group(2).replace("\\", "/")
+            self.assertEqual(cache.get("CMAKE_BUILD_TYPE"), build_type)
+            self.assertEqual(cache.get("CMAKE_C_COMPILER"), CLANG_EXE.as_posix())
+            self.assertEqual(cache.get("CMAKE_CXX_COMPILER"), CLANGXX_EXE.as_posix())
+            self.assertEqual(cache.get("CMAKE_RC_COMPILER"), WINDRES_EXE.as_posix())
+            self.assertEqual(cache.get("CMAKE_MAKE_PROGRAM"), NINJA_EXE.as_posix())
+            self.assertEqual(cache.get("CMAKE_C_COMPILER_LAUNCHER"), SCCACHE_EXE.as_posix())
+            self.assertEqual(cache.get("CMAKE_CXX_COMPILER_LAUNCHER"), SCCACHE_EXE.as_posix())
+            self.assertEqual(cache.get("FETCHCONTENT_BASE_DIR"), (ROOT / "build" / "deps" / preset).as_posix())
+            self.assertEqual(cache.get("FETCHCONTENT_UPDATES_DISCONNECTED"), "ON")
+            self.assertEqual(cache.get("CMAKE_EXPORT_COMPILE_COMMANDS"), "ON")
+
+            rules_path = bdir / "CMakeFiles" / "rules.ninja"
+            self.assertTrue(rules_path.is_file(), f"preset {preset} missing {rules_path}")
+            rules_text = rules_path.read_text(encoding="utf-8").replace("\\", "/")
+            self.assertIn(
+                f"command = ${{LAUNCHER}}${{CODE_CHECK}}{CLANGXX_EXE.as_posix()}",
+                rules_text,
+                f"preset {preset} rules.ninja CXX_COMPILER rule does not invoke pinned clang++ with LAUNCHER",
+            )
+            ninja_text = ninja_path.read_text(encoding="utf-8").replace("\\", "/")
+            self.assertIn(
+                f"LAUNCHER = {SCCACHE_EXE.as_posix()}",
+                ninja_text,
+                f"preset {preset} build.ninja does not bind LAUNCHER to pinned sccache.exe",
+            )
+
+            cc = json.loads(cc_path.read_text(encoding="utf-8"))
+            theme = [e for e in cc if e["file"].replace("\\", "/").endswith("shared/resolute-ui/src/theme.cpp")]
+            self.assertEqual(len(theme), 1, f"preset {preset} compile_commands.json missing theme.cpp")
+            self.assertEqual("-flto=thin" in theme[0]["command"], expect_lto)
+
+        # Negative CTest check: omitting enable_testing() must omit top-level CTestTestfile.cmake
+        with tempfile.TemporaryDirectory() as tmp:
+            base = pathlib.Path(tmp)
+            src = base / "no_ctest_src"
+            src.mkdir()
+            (src / "a.cpp").write_text("int a() { return 0; }\n", encoding="utf-8")
+            (src / "CMakeLists.txt").write_text(
+                "cmake_minimum_required(VERSION 3.25)\n"
+                "project(NoCTest LANGUAGES CXX)\n"
+                "add_library(ALib STATIC a.cpp)\n",
+                encoding="utf-8",
+            )
+            bdir = base / "no_ctest_build"
+            res = self._configure(src, bdir, ["-DCMAKE_BUILD_TYPE=Debug"])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertFalse((bdir / "CTestTestfile.cmake").exists())
+
     def test_link_policy_refuses_equals_in_path(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
@@ -633,30 +759,29 @@ class CMakePolicyTests(unittest.TestCase):
         src_lunasvg = ROOT / "build" / "deps" / "debug" / "lunasvg-src"
         if not src_lunasvg.is_dir():
             src_lunasvg = ROOT / "build" / "deps" / "release" / "lunasvg-src"
-        if not src_lunasvg.is_dir():
-            self.skipTest("pre-fetched lunasvg-src under build/deps/ is required for offline env test")
+        self.assertTrue(
+            src_lunasvg.is_dir(),
+            "pre-fetched lunasvg-src under build/deps/{debug,release}/ is required (run cmake --preset debug first)",
+        )
         with tempfile.TemporaryDirectory() as tmp:
             base = pathlib.Path(tmp)
-            deps = base / "deps"
-            shutil.copytree(src_lunasvg, deps / "lunasvg-src", ignore=shutil.ignore_patterns(".git"))
+            lunasvg_copy = base / "lunasvg_local"
+            shutil.copytree(src_lunasvg, lunasvg_copy, ignore=shutil.ignore_patterns(".git"))
             build_dir = base / "env_debug_build"
             env = os.environ.copy()
             env["CMAKE_BUILD_TYPE"] = "Debug"
-            try:
-                res = self._configure(
-                    ROOT,
-                    build_dir,
-                    [
-                        f"-DFETCHCONTENT_BASE_DIR={deps.as_posix()}",
-                        "-DFETCHCONTENT_UPDATES_DISCONNECTED=ON",
-                    ],
-                    env=env,
-                )
-                self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
-                cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
-                self.assertIn("CMAKE_BUILD_TYPE:STRING=Debug", cache)
-            finally:
-                _rmtree_force(deps)
+            res = self._configure(
+                ROOT,
+                build_dir,
+                [
+                    f"-DFETCHCONTENT_SOURCE_DIR_LUNASVG={lunasvg_copy.as_posix()}",
+                    "-DFETCHCONTENT_FULLY_DISCONNECTED=ON",
+                ],
+                env=env,
+            )
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            cache = (build_dir / "CMakeCache.txt").read_text(encoding="utf-8")
+            self.assertIn("CMAKE_BUILD_TYPE:STRING=Debug", cache)
 
 
 if __name__ == "__main__":

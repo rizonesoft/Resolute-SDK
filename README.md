@@ -62,7 +62,16 @@ reskit\cmake\bin\cmake.exe --preset release
 reskit\cmake\bin\cmake.exe --build --preset release
 ```
 
-Both presets compile `ResoluteUI_static` and `Lucide_static` under the same policies a consumer inherits. Until the UI library's Catch2 test suite moves here (`D00 T01 §3`), the suite continues to run from the [Resolute](https://github.com/rizonesoft/Resolute) launcher repository against the SDK commit it pins.
+Both presets compile `ResoluteUI_static` and `Lucide_static` under the same policies a consumer inherits. Until the UI library's Catch2 test suite moves here (`D00 T01 §3`), verify changes against the [Resolute](https://github.com/rizonesoft/Resolute) launcher checkout with `sdk/` linked to this checkout:
+
+```powershell
+$env:RESOLUTE_SDK_DIR = (Get-Location).Path
+Push-Location ..\Resolute
+pwsh scripts/sdk.ps1
+pwsh scripts/build.ps1 -All -Config Debug
+sdk\reskit\cmake\bin\ctest.exe --preset debug
+Pop-Location
+```
 
 ## Status
 

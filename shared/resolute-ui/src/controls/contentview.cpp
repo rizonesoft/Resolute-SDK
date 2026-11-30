@@ -59,11 +59,15 @@ void ContentView::UpdateDpi(int dpi) {
 // ── Empty State ─────────────────────────────────────────────
 void ContentView::ShowEmpty(const wchar_t* title, const wchar_t* subtitle,
                              const char* iconName) {
-    if (!m_hwnd) return;
     m_emptyTitle    = title ? title : L"No items";
     m_emptySubtitle = subtitle ? subtitle : L"";
     m_emptyIcon     = iconName ? iconName : "inbox";
     m_emptyVisible  = true;
+
+    if (!m_hwnd) {
+        m_emptyAlpha = 1.0f;
+        return;
+    }
 
     // Remove click-through so overlay is solid
     SetWindowLongPtrW(m_hwnd, GWL_EXSTYLE,
@@ -85,7 +89,16 @@ void ContentView::HideEmpty() {
     if (!m_emptyVisible) return;
 
     auto& mgr = AnimationManager::Instance();
-    if (m_emptyAnimId) mgr.Cancel(m_emptyAnimId);
+    if (m_emptyAnimId) {
+        mgr.Cancel(m_emptyAnimId);
+        m_emptyAnimId = 0;
+    }
+
+    if (!m_hwnd) {
+        m_emptyVisible = false;
+        m_emptyAlpha   = 0.0f;
+        return;
+    }
 
     m_emptyAnimId = mgr.AnimateFor(this, m_emptyAlpha, 0.0f, 200.0f, ease::OutQuad,
         [this](float v, const Animation&) {
