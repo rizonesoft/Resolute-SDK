@@ -48,8 +48,9 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 11 | §11 | AddressSanitizer preset and instrumentation probe | §10 | [ ] |
 
 ## 1. Root CMake Project and Presets
+> **Started:** 2026-11-30T10:07:00Z
 
-The SDK is configured today only from inside a consumer. This section gives it a root project that applies its own policies to itself through the same include a consumer uses, so the SDK never builds under rules its consumers do not get. It must not change what `cmake/ResoluteSdk.cmake` gives a consumer.
+The SDK is configured today only from inside a consumer. This section gives it a root project that applies its own policies to itself through the same include a consumer uses, so the SDK never builds under rules its consumers do not get. It must not change what `cmake/ResoluteSdk.cmake` gives a consumer. **Corrected 2026-11-30:** `cmake/ResoluteLinkPolicy.cmake` lines 58-62 already include the standalone guard `if(NOT _resolute_sdk_root STREQUAL "${CMAKE_SOURCE_DIR}")`; item 2 confirms it handles canonical Windows paths (e.g. drive-letter case/symlinks) and proves the Release object's embedded paths via `llvm-strings`.
 
 **Phase:** 1
 **Needs:** windows-host
