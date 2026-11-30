@@ -81,7 +81,8 @@ inline bool StartInJob(std::wstring cmd, const STARTUPINFOW& si, PROCESS_INFORMA
 
     // PROC_THREAD_ATTRIBUTE_JOB_LIST = ProcThreadAttributeValue(13, FALSE, TRUE, FALSE) = 0x0002000D.
     constexpr DWORD_PTR kJobListAttr = 0x0002000Du;
-    if (!UpdateProcThreadAttribute(attrList, 0, kJobListAttr, jobs, sizeof(jobs), nullptr, nullptr)) return false;
+    if (!UpdateProcThreadAttribute(attrList, 0, kJobListAttr, static_cast<void*>(jobs), sizeof(jobs), nullptr, nullptr))
+        return false;
 
     STARTUPINFOEXW siex{};
     siex.StartupInfo    = si;
