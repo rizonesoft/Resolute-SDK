@@ -8,17 +8,16 @@ Format and rules: `todo/README.md`. Run sections with the `process-plan`, `proce
 
 ### Phase 0: Repository and tooling
 
-Sections: 3 | Checklist items: 11
+Sections: 2 | Checklist items: 7
 
-| Status | Reference  | Deliverable                           | Needs          | Items |
-| ------ | ---------- | ------------------------------------- | -------------- | ----- |
-| [ ]    | D00 T01 §5 | Language Servers on the Pinned clangd | windows-host   | 4     |
-| [ ]    | D00 T01 §6 | Toolchain Pin Currency Decision       | owner-decision | 4     |
-| [ ]    | D00 T01 §8 | Changelog and Breaking-Change Rule    | none           | 3     |
+| Status | Reference  | Deliverable                        | Needs          | Items |
+| ------ | ---------- | ---------------------------------- | -------------- | ----- |
+| [ ]    | D00 T01 §6 | Toolchain Pin Currency Decision    | owner-decision | 4     |
+| [ ]    | D00 T01 §8 | Changelog and Breaking-Change Rule | none           | 3     |
 
 ### Phase 1: The SDK builds, tests and gates itself
 
-Sections: 8 | Checklist items: 51
+Sections: 9 | Checklist items: 55
 
 | Status | Reference   | Deliverable                               | Needs                         | Items |
 | ------ | ----------- | ----------------------------------------- | ----------------------------- | ----- |
@@ -26,6 +25,7 @@ Sections: 8 | Checklist items: 51
 | [ ]    | D00 T01 §2  | Build Script for the SDK                  | windows-host                  | 5     |
 | [ ]    | D00 T01 §3  | UI Test Suite Moved From Resolute         | windows-host, display-session | 6     |
 | [ ]    | D00 T01 §4  | Gate Script and CI Workflow               | windows-host                  | 5     |
+| [ ]    | D00 T01 §5  | Language Servers on the Pinned clangd     | windows-host                  | 4     |
 | [ ]    | D00 T01 §7  | Brand Asset Check in the Gates            | none                          | 3     |
 | [ ]    | D00 T01 §9  | Conformance and Smoke Checks for Any Tool | windows-host, display-session | 7     |
 | [ ]    | D00 T01 §10 | Memory-Safety Hardening Policy            | windows-host                  | 11    |
@@ -125,6 +125,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 0/77 verified sections, 11 ready to run now.
+Progress: 0/77 verified sections, 10 ready to run now.
 
 Checklist: 6/445 items completed (includes Commit items).

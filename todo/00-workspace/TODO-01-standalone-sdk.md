@@ -39,7 +39,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 2 | §2 | Build script for the SDK | §1 | [ ] |
 | 3 | §3 | UI test suite moved from Resolute | §2 | [ ] |
 | 4 | §4 | Gate script and CI workflow | §3 | [ ] |
-| 5 | §5 | Language servers on the pinned clangd | -- | [ ] |
+| 5 | §5 | Language servers on the pinned clangd | §1 | [ ] |
 | 6 | §6 | Toolchain pin currency decision | -- | [ ] |
 | 7 | §7 | Brand asset check in the gates | §4 | [ ] |
 | 8 | §8 | Changelog and breaking-change rule | -- | [ ] |
@@ -134,9 +134,9 @@ A push to the SDK reaches every tool that later bumps its pin, so the SDK owes t
 
 ## 5. Language Servers on the Pinned clangd
 
-The lsp kit resolved `clangd` from Visual Studio, which is a different LLVM from the one that compiles the SDK and reports diagnostics the pinned compiler does not.
+The lsp kit resolved `clangd` from Visual Studio, which is a different LLVM from the one that compiles the SDK and reports diagnostics the pinned compiler does not. **Corrected 2026-11-30:** Previously Phase 0 with no dependencies; moved to Phase 1 depending on `§1` because item 3 and the checkpoint run `lsp-diagnostics.py shared/resolute-ui/src/theme.cpp` against `build/debug/compile_commands.json` produced by `§1`.
 
-**Phase:** 0
+**Phase:** 1
 **Needs:** windows-host
 **Surface:** no
 
@@ -189,8 +189,9 @@ The lsp kit resolved `clangd` from Visual Studio, which is a different LLVM from
 **Test checkpoint:** `python brand/build.py --check` prints "18 of 18 asset(s) current" and exits 0, and exits 1 after a one-byte change to any asset.
 
 ## 8. Changelog and Breaking-Change Rule
+> **Started:** 2026-11-30T09:49:00Z
 
-A tool takes SDK changes by bumping a commit hash, so the person bumping needs one place that says what changed between two commits and whether anything breaks.
+A tool takes SDK changes by bumping a commit hash, so the person bumping needs one place that says what changed between two commits and whether anything breaks. **Corrected 2026-11-30:** Clarified item 1 so "first two entries" means the two oldest chronological entries (`cae686b` extraction and `8af3cac` identity) at the bottom of the newest-first list, matching the checkpoint.
 
 **Phase:** 0
 **Needs:** none
@@ -200,7 +201,7 @@ A tool takes SDK changes by bumping a commit hash, so the person bumping needs o
 
 1. Write `CHANGELOG.md` from the extraction forward and the rule in `CONTRIBUTING.md`. Done when: both exist and `AGENTS.md` points at them.
 
-- [ ] Write `CHANGELOG.md` with one entry per pushed change that a consumer can observe, newest first, each naming its commit and marked `Breaking` when a consumer must change code or build files. Done when: the extraction and the identity are its first two entries.
+- [ ] Write `CHANGELOG.md` with one entry per pushed change that a consumer can observe, newest first, each naming its commit and marked `Breaking` when a consumer must change code or build files. Done when: the extraction (`cae686b`) and the identity (`8af3cac`) are its two oldest chronological entries at the bottom of the newest-first list.
 - [ ] Write `CONTRIBUTING.md` with the rule: a breaking change says so in its commit subject and its changelog entry, and names what a consumer changes. Done when: the file exists and `AGENTS.md` "This project" links it.
 - [ ] Commit: `docs: a changelog a consumer reads before bumping its pin`
 
