@@ -98,17 +98,26 @@ function Test-IsInsideRoot {
 }
 
 function Assert-SafeRemovalPath {
-    param([string]$Path, [string]$AllowedPhysicalRoot)
+    param([string]$RelativeSubPath, [string]$AllowedPhysicalRoot)
 
-    if (-not (Test-Path -LiteralPath $Path)) { return }
-    $item = Get-Item -LiteralPath $Path -Force
-    if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
-        Write-Host "build: refusing to recursively delete reparse point $Path" -ForegroundColor Red
-        exit 1
+    $segments = @($RelativeSubPath -split '[\\/]+' | Where-Object { $_ -ne '' })
+    $cur = $RepoRoot
+    foreach ($seg in $segments) {
+        $cur = Join-Path $cur $seg
+        if (-not (Test-Path -LiteralPath $cur)) {
+            return
+        }
+        $item = Get-Item -LiteralPath $cur -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            Write-Host "build: refusing to delete under reparse point $cur (destination must stay strictly at $RelativeSubPath inside the checkout)" -ForegroundColor Red
+            exit 1
+        }
     }
-    $phys = Resolve-PhysicalPath $Path
-    if (-not ($phys.StartsWith($AllowedPhysicalRoot + '\', [System.StringComparison]::OrdinalIgnoreCase))) {
-        Write-Host "build: refusing to delete $Path because its physical destination ($phys) lies outside the checkout ($AllowedPhysicalRoot)" -ForegroundColor Red
+
+    $phys = Resolve-PhysicalPath $cur
+    $expectedPhys = [IO.Path]::GetFullPath((Join-Path $AllowedPhysicalRoot $RelativeSubPath)).TrimEnd('\')
+    if ($phys -ine $expectedPhys) {
+        Write-Host "build: refusing to delete $cur because its physical destination ($phys) does not match expected checkout path ($expectedPhys)" -ForegroundColor Red
         exit 1
     }
 }
@@ -178,7 +187,17 @@ function Assert-Toolchain {
         $problems += 'missing: toolchain.json'
     } else {
         try {
-            $pins = [IO.File]::ReadAllText($pinsFile) | ConvertFrom-Json
+            $rawManifest = [IO.File]::ReadAllText($pinsFile)
+            if ([string]::IsNullOrWhiteSpace($rawManifest)) {
+                $problems += 'invalid: toolchain.json is empty'
+            } else {
+                $parsed = $rawManifest | ConvertFrom-Json
+                if ($null -eq $parsed -or $parsed -isnot [pscustomobject]) {
+                    $problems += 'invalid: toolchain.json must be a JSON object'
+                } else {
+                    $pins = $parsed
+                }
+            }
         } catch {
             $problems += "invalid: toolchain.json is not valid JSON ($($_.Exception.Message))"
         }
@@ -193,7 +212,7 @@ function Assert-Toolchain {
             $problems += "invalid: toolchain.json has no 'components' entries"
         } else {
             $requiredFields = @('name', 'version', 'dir', 'probe', 'versionArgs', 'versionMatch', 'reportsOwnVersion')
-            $byName = @{}
+            $byName = [ordered]@{}
             $resKitFull = [IO.Path]::GetFullPath($ResKitRoot).TrimEnd('\')
 
             foreach ($c in $components) {
@@ -208,7 +227,7 @@ function Assert-Toolchain {
                 if ($missingField) { continue }
 
                 $nameKey = [string]$c.name
-                if ($byName.ContainsKey($nameKey)) {
+                if ($byName.Contains($nameKey)) {
                     $problems += "invalid: toolchain.json lists component '$nameKey' more than once"
                     continue
                 }
@@ -216,29 +235,56 @@ function Assert-Toolchain {
             }
 
             foreach ($expectedName in $ExpectedComponents.Keys) {
-                $spec = $ExpectedComponents[$expectedName]
-                if (-not $byName.ContainsKey($expectedName)) {
+                if (-not $byName.Contains($expectedName)) {
                     $problems += "invalid: toolchain.json is missing required component '$expectedName'"
-                    continue
                 }
-                $c = $byName[$expectedName]
+            }
+
+            foreach ($compName in $byName.Keys) {
+                $c = $byName[$compName]
                 $manifestDir = ([string]$c.dir -replace '/', '\').Trim('\')
                 $manifestProbe = ([string]$c.probe -replace '/', '\').Trim('\')
                 $dirFull = [IO.Path]::GetFullPath((Join-Path $resKitFull $manifestDir)).TrimEnd('\')
                 $probeFull = [IO.Path]::GetFullPath((Join-Path $dirFull $manifestProbe))
                 if (-not $dirFull.StartsWith($resKitFull + '\', [System.StringComparison]::OrdinalIgnoreCase) -or
                     -not $probeFull.StartsWith($dirFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
-                    $problems += "invalid: toolchain.json component '$expectedName' points outside reskit/ ($($c.dir)/$($c.probe))"
+                    $problems += "invalid: toolchain.json component '$compName' points outside reskit/ ($($c.dir)/$($c.probe))"
                     continue
                 }
-                if ($manifestDir -ine $spec.Dir -or $manifestProbe -ine $spec.Probe) {
-                    $problems += "invalid: toolchain.json component '$expectedName' probe ($manifestDir\$manifestProbe) does not match expected ($($spec.Dir)\$($spec.Probe))"
+                if ($ExpectedComponents.Contains($compName)) {
+                    $spec = $ExpectedComponents[$compName]
+                    if ($manifestDir -ine $spec.Dir -or $manifestProbe -ine $spec.Probe) {
+                        $problems += "invalid: toolchain.json component '$compName' probe ($manifestDir\$manifestProbe) does not match expected ($($spec.Dir)\$($spec.Probe))"
+                        continue
+                    }
+                }
+
+                $compDirExists = Test-Path -LiteralPath $dirFull -PathType Container
+                $relProbe = "reskit\$manifestDir\$manifestProbe"
+                if (-not (Test-Path -LiteralPath $probeFull -PathType Leaf)) {
+                    if (-not $missingPaths.Contains($relProbe)) {
+                        [void]$missingPaths.Add($relProbe)
+                        if ($compDirExists) { $needsReplace = $true }
+                        $problems += "missing: $relProbe (component $compName wanted $($c.version))"
+                    }
                     continue
                 }
 
-                $relProbe = "reskit\$manifestDir\$manifestProbe"
-                if ($missingPaths.Contains($relProbe) -or -not (Test-Path -LiteralPath $probeFull -PathType Leaf)) {
-                    continue
+                if ($null -ne $c.PSObject.Properties['companions'] -and $c.companions) {
+                    foreach ($compRelRaw in @($c.companions)) {
+                        $compRel = ([string]$compRelRaw -replace '/', '\').Trim('\')
+                        $compFull = [IO.Path]::GetFullPath((Join-Path $dirFull $compRel))
+                        $relFull = "reskit\$manifestDir\$compRel"
+                        if (-not $compFull.StartsWith($dirFull + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+                            $problems += "invalid: toolchain.json component '$compName' companion points outside reskit/ ($compRelRaw)"
+                            continue
+                        }
+                        if (-not (Test-Path -LiteralPath $compFull -PathType Leaf) -and -not $missingPaths.Contains($relFull)) {
+                            [void]$missingPaths.Add($relFull)
+                            if ($compDirExists) { $needsReplace = $true }
+                            $problems += "missing: $relFull (component $compName companion required)"
+                        }
+                    }
                 }
 
                 $reported = $null
@@ -280,7 +326,7 @@ function Assert-Toolchain {
                     $foundDesc = if ($null -eq $reported) { 'unreadable version' }
                                  elseif ($c.reportsOwnVersion) { "found $reported" }
                                  else { "binary $reported, stamp $stampDesc" }
-                    $problems += "off-pin: $relProbe ($expectedName`: $foundDesc, wanted $($c.version))"
+                    $problems += "off-pin: $relProbe ($compName`: $foundDesc, wanted $($c.version))"
                 }
             }
         }
@@ -371,21 +417,22 @@ function Reset-MovedBuildTrees {
     $moved = @(Get-MovedBuildTrees)
     if ($moved.Count -eq 0) { return }
 
-    # Validate every deletion destination stays physically inside the checkout before deleting anything.
+    # Validate every deletion destination stays strictly at its intended checkout path (no reparse points).
     foreach ($m in $moved) {
-        Assert-SafeRemovalPath -Path $m.DepsDir -AllowedPhysicalRoot $RepoPhysicalRoot
-        Assert-SafeRemovalPath -Path $m.Dir -AllowedPhysicalRoot $RepoPhysicalRoot
+        Assert-SafeRemovalPath -RelativeSubPath "build\deps\$($m.Preset)" -AllowedPhysicalRoot $RepoPhysicalRoot
+        Assert-SafeRemovalPath -RelativeSubPath "build\$($m.Preset)" -AllowedPhysicalRoot $RepoPhysicalRoot
     }
 
     # Remove dependencies BEFORE the configuration tree so CMakeCache.txt stays on disk as the
     # staleness witness if dependency deletion is interrupted or blocked by a locked file.
+    # Emit each removal line only after Remove-Item succeeds.
     foreach ($m in $moved) {
         if (Test-Path -LiteralPath $m.DepsDir) {
-            Write-Host "build: $($m.DepsDir) removed with stale $($m.Dir)" -ForegroundColor Yellow
             Remove-Item -LiteralPath $m.DepsDir -Recurse -Force
+            Write-Host "build: $($m.DepsDir) removed with stale $($m.Dir)" -ForegroundColor Yellow
         }
-        Write-Host "build: $($m.Dir) is stale (made for $($m.MadeFor)); removed" -ForegroundColor Yellow
         Remove-Item -LiteralPath $m.Dir -Recurse -Force
+        Write-Host "build: $($m.Dir) is stale (made for $($m.MadeFor)); removed" -ForegroundColor Yellow
     }
 }
 

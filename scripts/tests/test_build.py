@@ -379,7 +379,7 @@ class BuildScriptTests(unittest.TestCase):
             for name in ("ninja", "llvm-mingw", "python", "sccache"):
                 _create_junction(reskit_dir / name, RESKIT / name)
             try:
-                # Off-pin local cmake.exe present, but cmake omitted from toolchain.json.
+                # 1. Off-pin local cmake.exe present, but cmake omitted from toolchain.json.
                 cmake_bin = reskit_dir / "cmake" / "bin"
                 cmake_bin.mkdir(parents=True)
                 _compile_stub_exe(
@@ -397,6 +397,41 @@ class BuildScriptTests(unittest.TestCase):
                 self.assertEqual(res.returncode, 1, f"incomplete manifest must fail:\n{combined}")
                 self.assertIn("missing required component 'cmake'", combined)
                 self.assertTrue(stale_cache.is_file(), "incomplete manifest refusal must happen before cleanup")
+
+                # 2. Empty (0-byte) toolchain.json must fail even when all 5 tools exist.
+                (repo / "toolchain.json").write_text("", encoding="utf-8")
+                empty_res = _run_build(["-RepoRoot", str(repo), "-LogDir", str(logs), "-ResetMovedTrees"])
+                empty_out = empty_res.stdout + "\n" + empty_res.stderr
+                self.assertEqual(empty_res.returncode, 1, f"empty toolchain.json must fail:\n{empty_out}")
+                self.assertIn("toolchain.json is empty", empty_out)
+                self.assertTrue(stale_cache.is_file(), "empty manifest refusal must happen before cleanup")
+
+                # 3. Additional 6th manifest component must also be pin-checked.
+                full_manifest = json.loads(TOOLCHAIN_JSON.read_text(encoding="utf-8"))
+                full_manifest["components"].append(
+                    {
+                        "name": "extra-tool",
+                        "version": "1.2.3",
+                        "dir": "extra-tool",
+                        "probe": "extra.exe",
+                        "versionArgs": ["--version"],
+                        "versionMatch": "extra ([0-9.]+)",
+                        "reportsOwnVersion": True,
+                    }
+                )
+                (repo / "toolchain.json").write_text(json.dumps(full_manifest, indent=2), encoding="utf-8")
+                extra_dir = reskit_dir / "extra-tool"
+                extra_dir.mkdir(parents=True)
+                _compile_stub_exe(
+                    '#include <stdio.h>\nint main(void){ puts("extra 0.0.1"); return 0; }\n',
+                    extra_dir / "extra.exe",
+                )
+                extra_res = _run_build(["-RepoRoot", str(repo), "-LogDir", str(logs), "-ResetMovedTrees"])
+                extra_out = extra_res.stdout + "\n" + extra_res.stderr
+                self.assertEqual(extra_res.returncode, 1, f"off-pin 6th component must fail:\n{extra_out}")
+                self.assertIn("extra-tool", extra_out)
+                self.assertIn("0.0.1", extra_out)
+                self.assertTrue(stale_cache.is_file(), "extra-component off-pin refusal must happen before cleanup")
             finally:
                 _cleanup_junctions(reskit_dir, ("ninja", "llvm-mingw", "python", "sccache"))
 
@@ -576,14 +611,30 @@ class BuildScriptTests(unittest.TestCase):
                 stale_cache.parent.mkdir(parents=True)
                 stale_cache.write_text("CMAKE_HOME_DIRECTORY:INTERNAL=C:/moved/checkout\n", encoding="utf-8")
 
+                # 1. External junction: build/deps -> external_deps.
                 res = _run_build(["-RepoRoot", str(repo), "-LogDir", str(logs), "-ResetMovedTrees"])
                 combined = res.stdout + "\n" + res.stderr
                 self.assertNotEqual(res.returncode, 0, f"escaping junction must be refused:\n{combined}")
-                self.assertIn("outside the checkout", combined)
+                self.assertIn("reparse point", combined)
                 self.assertTrue(precious.is_file(), "external directory behind junction must not be deleted")
                 self.assertTrue(stale_cache.is_file(), "neither directory should be deleted when validation refuses")
-            finally:
+
+                # 2. In-checkout junction: build/deps -> build (aliasing build/debug) and build/deps -> unrelated.
                 _remove_junction(repo / "build" / "deps")
+                unrelated = repo / "unrelated" / "debug"
+                unrelated.mkdir(parents=True)
+                unrelated_file = unrelated / "keep.txt"
+                unrelated_file.write_text("keep-me\n", encoding="utf-8")
+                _create_junction(repo / "build" / "deps", repo / "unrelated")
+                res2 = _run_build(["-RepoRoot", str(repo), "-LogDir", str(logs), "-ResetMovedTrees"])
+                combined2 = res2.stdout + "\n" + res2.stderr
+                self.assertNotEqual(res2.returncode, 0, f"in-checkout junction must be refused:\n{combined2}")
+                self.assertIn("reparse point", combined2)
+                self.assertTrue(unrelated_file.is_file(), "in-checkout target behind junction must not be deleted")
+                self.assertTrue(stale_cache.is_file(), "stale cache must remain untouched when junction refused")
+            finally:
+                if (repo / "build" / "deps").exists():
+                    _remove_junction(repo / "build" / "deps")
                 _cleanup_junctions(repo, ("reskit",))
 
     def test_cleanup_deletes_deps_before_cache_and_recovers_on_retry(self):
@@ -607,12 +658,15 @@ class BuildScriptTests(unittest.TestCase):
                     locked_dep = dbg_deps / "locked.bin"
                     locked_dep.write_bytes(b"locked")
 
-                    # First run fails while deleting locked build/deps/debug; CMakeCache.txt must survive as witness.
+                    # First run fails while deleting locked build/deps/debug; CMakeCache.txt must survive as witness
+                    # and console output must NOT claim build/deps/debug was removed.
                     with _exclusive_win32_lock(locked_dep):
                         first_res = _run_build(
                             ["-RepoRoot", str(repo), "-LogDir", str(logs), "-Config", "Debug"], env=env
                         )
+                    first_out = first_res.stdout + "\n" + first_res.stderr
                     self.assertNotEqual(first_res.returncode, 0, "locked dependency file must fail cleanup")
+                    self.assertNotIn("removed with stale", first_out, "must not claim deps removed when Remove-Item failed")
                     self.assertTrue(stale_cache.is_file(), "CMakeCache.txt must remain intact when deps removal fails")
                     self.assertTrue(locked_dep.is_file())
 
@@ -620,6 +674,7 @@ class BuildScriptTests(unittest.TestCase):
                     retry_res = _run_build(["-RepoRoot", str(repo), "-LogDir", str(logs), "-Config", "Debug"], env=env)
                     combined = retry_res.stdout + "\n" + retry_res.stderr
                     self.assertEqual(retry_res.returncode, 0, f"retry after unlock failed:\n{combined}")
+                    self.assertIn("removed with stale", combined)
                     self.assertFalse(locked_dep.exists(), "retry must remove leftover build/deps/debug")
                     self.assertTrue((dbg_dir / "sdk" / "resolute-ui" / "libResoluteUI_static.a").is_file())
                     self.assertTrue((dbg_dir / "sdk" / "lucide" / "libLucide_static.a").is_file())
