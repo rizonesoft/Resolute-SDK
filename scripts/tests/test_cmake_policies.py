@@ -112,6 +112,13 @@ if sys.platform == "win32":
     _kernel32.TerminateJobObject.restype = wintypes.BOOL
     _kernel32.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
     _kernel32.TerminateProcess.restype = wintypes.BOOL
+    _kernel32.GetCurrentProcess.argtypes = []
+    _kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    _kernel32.DuplicateHandle.argtypes = [
+        wintypes.HANDLE, wintypes.HANDLE, wintypes.HANDLE,
+        ctypes.POINTER(wintypes.HANDLE), wintypes.DWORD, wintypes.BOOL, wintypes.DWORD,
+    ]
+    _kernel32.DuplicateHandle.restype = wintypes.BOOL
     _kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     _kernel32.CloseHandle.restype = wintypes.BOOL
     _kernel32.CreatePipe.argtypes = [
@@ -395,23 +402,41 @@ class CMakePolicyTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "win32", "Windows Job Object assignment-failure test")
     def test_run_terminates_unassigned_child_on_job_assign_failure(self):
-        """Regression: if AssignProcessToJobObject fails, the suspended child is terminated and never leaks."""
+        """Regression: if AssignProcessToJobObject fails, the created suspended child actually terminates."""
         from unittest import mock
 
-        real_terminate = _kernel32.TerminateProcess
-        terminated_handles = []
+        real_create = _kernel32.CreateProcessW
+        retained = []
 
-        def spy_terminate(handle, code):
-            terminated_handles.append(int(handle))
-            return real_terminate(handle, code)
+        def spy_create(*args):
+            ok = real_create(*args)
+            if ok:
+                # args[-1] is ctypes.byref(pi); duplicate hProcess so we can wait on it after _run_win32 closes its handle
+                pi = args[-1]._obj
+                dup = wintypes.HANDLE()
+                cur = _kernel32.GetCurrentProcess()
+                _DUPLICATE_SAME_ACCESS = 0x00000002
+                if _kernel32.DuplicateHandle(cur, pi.hProcess, cur, ctypes.byref(dup), 0, False, _DUPLICATE_SAME_ACCESS):
+                    retained.append(dup.value)
+            return ok
 
-        with mock.patch.object(_kernel32, "AssignProcessToJobObject", return_value=0), mock.patch.object(
-            _kernel32, "TerminateProcess", side_effect=spy_terminate
-        ):
-            with self.assertRaises(OSError) as ctx:
-                _run_win32([sys.executable, "-c", "import time; time.sleep(60)"], timeout=5)
-        self.assertIn("AssignProcessToJobObject failed", str(ctx.exception))
-        self.assertTrue(terminated_handles, "suspended child was not terminated after AssignProcessToJobObject failure")
+        try:
+            with mock.patch.object(_kernel32, "CreateProcessW", side_effect=spy_create), mock.patch.object(
+                _kernel32, "AssignProcessToJobObject", return_value=0
+            ):
+                with self.assertRaises(OSError) as ctx:
+                    _run_win32([sys.executable, "-c", "import time; time.sleep(60)"], timeout=5)
+            self.assertIn("AssignProcessToJobObject failed", str(ctx.exception))
+            self.assertEqual(len(retained), 1, "expected one created child process handle")
+            wait_res = _kernel32.WaitForSingleObject(retained[0], 5000)
+            self.assertEqual(wait_res, _WAIT_OBJECT_0, "suspended child did not terminate after AssignProcessToJobObject failure")
+            exit_code = wintypes.DWORD(0)
+            self.assertTrue(_kernel32.GetExitCodeProcess(retained[0], ctypes.byref(exit_code)))
+            self.assertEqual(int(exit_code.value), 1)
+        finally:
+            for h in retained:
+                _kernel32.TerminateProcess(h, 1)
+                _kernel32.CloseHandle(h)
 
     def test_warnings_literal_prefix_in_parenthesized_path_and_under_deps(self):
         with tempfile.TemporaryDirectory() as tmp:

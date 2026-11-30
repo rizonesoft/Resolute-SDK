@@ -263,3 +263,38 @@ RECONCILIATION: gaps
 ## Writer note: upstream Clang 23 ThinLTO bitcode `source_filename` header
 
 Upstream Clang 23 with `-flto=thin` unconditionally writes the driver's raw input filename into the LLVM IR bitcode header (`; ModuleID =` and `source_filename =`) even when `-ffile-prefix-map`, `-ffile-compilation-dir=.`, and `-fcoverage-compilation-dir=.` are passed. Measured directly on a minimal probe with `clang++.exe -std=c++23 -O2 -flto=thin -ffile-prefix-map=<tmp>=. -S -emit-llvm <tmp>/probe.cpp -o -`: `@kP` (`__FILE__`) is remapped to `"probe.cpp\00"` and `!DIFile` is remapped, while `source_filename` remains `"<tmp>/probe.cpp"`. That IR header is never emitted into native COFF objects (`clang++ -x ir -c`) or linked PE executables (`AGENTS.md`: consumers ship one executable, never `.a` archives). `scripts/tests/test_cmake_policies.py` now inspects all three layers: the raw bitcode LLVM IR body (all globals, `!DIFile`, and metadata outside the two non-emitted header lines), the lowered native COFF `.o`, and the linked Release `.exe`.
+
+## Reconciliation review: astra (`gpt-6.2-astra` via `codex`)
+
+- Writer: agy
+- Run: 2026-11-30T10:49:34Z
+- Candidate: 046fecf0a93154f5e3d3ada05369461fb9191093
+- Effort: low
+- Lenses: adversarial, integration, plan-delivery, record
+- Lines: 24
+- Digest: 4226d6cdc57ded67
+
+1. **closed. Configure warning counts.** The supplied Debug and Release configure runs each report exit 0 and zero warnings, matching the writer’s entry at `docs/reviews/00-workspace/D00-T01-s1.md:118`.
+
+2. **closed. Fresh-checkout standalone coverage.** The test requires an ordinary standalone build to succeed, requires junction creation to succeed, and builds through the junction. Neither probe depends on a prior preset build. Evidence at `scripts/tests/test_cmake_policies.py:503`, `scripts/tests/test_cmake_policies.py:520`, and `scripts/tests/test_cmake_policies.py:526`. Writer’s entry at `docs/reviews/00-workspace/D00-T01-s1.md:119`.
+
+3. **closed. Extra path prefixes.** Exact equality on each sentinel-delimited value rejects an extra directory in the mapped path. Evidence at `scripts/tests/test_cmake_policies.py:508`, `scripts/tests/test_cmake_policies.py:531`, `scripts/tests/test_cmake_policies.py:572`, and `scripts/tests/test_cmake_policies.py:573`. Writer’s entry at `docs/reviews/00-workspace/D00-T01-s1.md:120`.
+
+4. **closed. Windows process-tree teardown.** The runner creates the child suspended, assigns it to the job before resuming it, terminates the job on timeout, and directly terminates an unassigned child during cleanup. This closes the earlier launch race and assignment-failure defect. Evidence at `scripts/tests/test_cmake_policies.py:200`, `scripts/tests/test_cmake_policies.py:229`, `scripts/tests/test_cmake_policies.py:240`, `scripts/tests/test_cmake_policies.py:246`, and `scripts/tests/test_cmake_policies.py:263`. Writer’s entries at `docs/reviews/00-workspace/D00-T01-s1.md:185` and `docs/reviews/00-workspace/D00-T01-s1.md:221`.
+
+5. **closed. Four exact mappings in one run.** The supplied gate passed the combined test. It checks the ordinary and junction standalone executables separately and requires both consumer values in the linked consumer executable. Evidence at `scripts/tests/test_cmake_policies.py:512`, `scripts/tests/test_cmake_policies.py:535`, and `scripts/tests/test_cmake_policies.py:578`. Writer’s entry at `docs/reviews/00-workspace/D00-T01-s1.md:122`.
+
+6. **open, P1. The configured Release object still embeds the checkout root, and the gate accepts it.** **Path:** An ordinary SDK Release build produces ThinLTO static-library members under `cmake/ResoluteLinkPolicy.cmake:40`. **Evidence:** I ran `reskit/llvm-mingw/bin/clang++.exe -x ir -S -emit-llvm build/release/sdk/resolute-ui/CMakeFiles/ResoluteUI_static.dir/src/typography.cpp.obj -o - | rg '^source_filename'`. It returned `source_filename = "D:/GitHub/Resolute-SDK/shared/resolute-ui/src/typography.cpp"`. The repaired test explicitly excludes that field at `scripts/tests/test_cmake_policies.py:336`. The writer discloses the exclusion at `docs/reviews/00-workspace/D00-T01-s1.md:260`. The note about what reaches the shipped executable does not close the whole-object obligation at `docs/reviews/00-workspace/D00-T01-s1.md:140` and `todo/00-workspace/TODO-01-standalone-sdk.md:65`.
+
+7. **closed. Failed grandchild liveness query.** The regression requires `tasklist` to exit successfully and produce nonempty output before accepting PID absence. Evidence at `scripts/tests/test_cmake_policies.py:391` through `scripts/tests/test_cmake_policies.py:394`. Writer’s entry at `docs/reviews/00-workspace/D00-T01-s1.md:223`.
+
+8. **open, P2. The assignment-failure regression proves a termination call occurred, but leaves the child’s exit unverified.** **Path:** A Windows CI host rejects job assignment and the suspended child requires direct termination. **Evidence:** Traced `scripts/tests/test_cmake_policies.py:405`, where the spy records the handle before calling the real API, through `scripts/tests/test_cmake_policies.py:414`, where a nonempty list satisfies the assertion. A call on the wrong handle that returns failure would still pass. The test exercises the intended branch, but the claim at `docs/reviews/00-workspace/D00-T01-s1.md:261` requires observing the created child terminate. A wait on a retained handle to that child would establish the outcome.
+
+The section resolved successfully. Its TODO file has no diff between the failed completion candidate and the repaired candidate. I used the supplied results for the file-producing gates and independently inspected the existing Release object.
+
+LENS adversarial: findings  
+LENS integration: findings  
+LENS plan-delivery: findings  
+LENS record: findings  
+HIGHEST: P1  
+RECONCILIATION: gaps
