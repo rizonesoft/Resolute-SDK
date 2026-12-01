@@ -52,6 +52,14 @@ Set-StrictMode -Version Latest
 if ($PSVersionTable.PSVersion -ge [version]'7.3') {
     $PSNativeCommandUseErrorActionPreference = $false
 }
+$Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+$OutputEncoding = $Utf8NoBom
+try {
+    [Console]::OutputEncoding = $Utf8NoBom
+} catch {
+    # Non-console host (e.g., redirected/headless host without a console handle)
+}
+$env:PYTHONIOENCODING = 'utf-8'
 
 function Resolve-PhysicalPath {
     param([string]$Path)

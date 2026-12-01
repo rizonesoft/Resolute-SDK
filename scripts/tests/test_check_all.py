@@ -617,36 +617,59 @@ class CheckAllTests(unittest.TestCase):
 
         reskit_py = ROOT / "reskit" / "python" / "python.exe"
         if reskit_py.is_file():
-            fake_bin = self.tmp / "failing-apps" / "Microsoft" / "WindowsApps"
-            fake_bin.mkdir(parents=True)
-            (fake_bin / "python.cmd").write_text("@exit /b 9009\r\n", encoding="utf-8")
-            (fake_bin / "python3.cmd").write_text("@exit /b 9009\r\n", encoding="utf-8")
-            (fake_bin / "py.cmd").write_text("@exit /b 9009\r\n", encoding="utf-8")
-            mapping = self._pass_overrides()
-            del mapping["brand assets"]
-            ov = self._write_overrides(mapping)
-            proc = run_pwsh(
-                [
-                    "-File", str(CHECK_ALL),
-                    "-SkipBuild",
-                    "-LogDir", str(self.tmp / "store-alias-logs"),
-                    "-GateOverridesJson", str(ov),
-                ],
-                env={"PATH": str(fake_bin) + os.pathsep + r"C:\Windows\System32" + os.pathsep + r"C:\Program Files\PowerShell\7"},
+            # Also exercise the production check-all.ps1 gate from a Unicode-apostrophe RepoRoot
+            # (O’Brien SDK) with a failing PATH alias so check-all.ps1 falls back to reskit Python
+            # and preserves UTF-8 bytes through its native-command capture without CP437 mojibake.
+            unicode_repo = self.tmp / "O\u2019Brien SDK"
+            unicode_repo.mkdir()
+            shutil.copytree(ROOT / "brand", unicode_repo / "brand")
+            (unicode_repo / "reskit").mkdir()
+            reskit_junc = unicode_repo / "reskit" / "python"
+            subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(reskit_junc), str((ROOT / "reskit" / "python").resolve())],
+                check=True,
+                capture_output=True,
+                creationflags=creationflags,
             )
-            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-            self.assertRegex(proc.stdout, r"brand assets\s+FAILED")
-            self.assertIn("resvg_py", proc.stdout)
-            self.assertIn("pillow", proc.stdout)
-            self.assertIn("reskit", proc.stdout.lower())
-            fallback_match = re.search(r"(?m)^\s*fix\s*:\s*(.+)$", proc.stdout)
-            self.assertIsNotNone(fallback_match, f"missing fix line in fallback output:\n{proc.stdout}")
-            ps_fallback = run_pwsh(["-Command", ps_ast_script], env={"FIX_CMD": fallback_match.group(1).strip()})
-            self.assertEqual(ps_fallback.returncode, 0, ps_fallback.stdout + ps_fallback.stderr)
-            self.assertEqual(
-                json.loads(ps_fallback.stdout.strip()),
-                ["python", "-m", "pip", "install", "-r", expected_req],
-            )
+            unicode_req = str((unicode_repo / "brand" / "requirements.txt").resolve())
+            try:
+                fake_bin = self.tmp / "failing-apps" / "Microsoft" / "WindowsApps"
+                fake_bin.mkdir(parents=True)
+                (fake_bin / "python.cmd").write_text("@exit /b 9009\r\n", encoding="utf-8")
+                (fake_bin / "python3.cmd").write_text("@exit /b 9009\r\n", encoding="utf-8")
+                (fake_bin / "py.cmd").write_text("@exit /b 9009\r\n", encoding="utf-8")
+                mapping = self._pass_overrides()
+                del mapping["brand assets"]
+                ov = self._write_overrides(mapping)
+                proc = run_pwsh(
+                    [
+                        "-File", str(CHECK_ALL),
+                        "-RepoRoot", str(unicode_repo),
+                        "-SkipBuild",
+                        "-LogDir", str(self.tmp / "store-alias-logs"),
+                        "-GateOverridesJson", str(ov),
+                    ],
+                    env={
+                        "PATH": str(fake_bin) + os.pathsep + r"C:\Windows\System32" + os.pathsep + r"C:\Program Files\PowerShell\7",
+                        "PYTHONUTF8": "0",
+                    },
+                )
+                self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+                self.assertRegex(proc.stdout, r"brand assets\s+FAILED")
+                self.assertIn("resvg_py", proc.stdout)
+                self.assertIn("pillow", proc.stdout)
+                self.assertIn("reskit", proc.stdout.lower())
+                fallback_match = re.search(r"(?m)^\s*fix\s*:\s*(.+)$", proc.stdout)
+                self.assertIsNotNone(fallback_match, f"missing fix line in fallback output:\n{proc.stdout}")
+                ps_fallback = run_pwsh(["-Command", ps_ast_script], env={"FIX_CMD": fallback_match.group(1).strip()})
+                self.assertEqual(ps_fallback.returncode, 0, ps_fallback.stdout + ps_fallback.stderr)
+                self.assertEqual(
+                    json.loads(ps_fallback.stdout.strip()),
+                    ["python", "-m", "pip", "install", "-r", unicode_req],
+                )
+            finally:
+                if reskit_junc.exists():
+                    os.rmdir(reskit_junc)
 
     def test_workflow_triggers_and_pinned_actions(self):
         text = WORKFLOW.read_text(encoding="utf-8")
