@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-01** (`70f3e14`): `gates`: skip single-config `Debug` build trees and prefer `Release` in `scripts/conformance-check.py` `_query_cmake_codemodel`, compare `test_artifacts` against exact CMake-produced consumer-relative artifact paths (rejecting `lib`-prefixed or relocated stale DLLs), and refresh `codemodel-v2` whenever any nested `CMakeLists.txt` is newer than the cached reply.
 - **2026-12-01** (`ab710d0`): `gates`: search `conformance.json` `build_dirs` in `_query_cmake_codemodel`, fail closed when CMake File API refresh or target replies are incomplete, exempt `test_artifacts` strictly by produced artifact filenames (`OUTPUT_NAME`), and preserve production source directories whose names start with `build` (such as `src/builders`).
 - **2026-12-01** (`34acee9`): `gates`: replace regex-only CMake scanning in `scripts/conformance-check.py` with CMake File API `codemodel-v2` target discovery on configured build trees plus a statement-order CMake evaluator fallback (`set()`, `option()`, `if()`/`else()`, `BUILD_SHARED_LIBS`, and isolated production-only unresolved-subdir scanning).
 - **2026-12-01** (`5df7755`): `gates`: expand CMake `set()` variables (with conservative fallback on unresolved `${...}` subdirectories) and keep dynamic `else()` branches in `scripts/conformance-check.py` `reconcile_inventory`, and require `SHARED` or `MODULE` library targets under configured test directories to exempt `.dll` entries in `test_artifacts`.
