@@ -224,3 +224,34 @@ LENS quality: findings
 LENS optimization: findings  
 HIGHEST: P1  
 OVERALL: needs-attention
+
+## Reconciliation review: astra (`gpt-6.2-astra` via `codex`)
+
+- Writer: agy
+- Run: 2026-12-01T09:07:55Z
+- Candidate: 56b9054089ec04bff777861e22b0d732ec5613bf
+- Effort: low
+- Lenses: adversarial, integration, plan-delivery, record
+- Lines: 20
+- Digest: 4fa9183126dfccac
+
+1. **open (P1).** Path: A maintainer signs off the checked standalone RegStudio acceptance item. Evidence: ran `rg -n 'blocked|Suite verdict' ../Resolute_Bin/RegStudio/build/smoke/smoke-report.md`. About and the suite both returned `blocked`. The writer filed the elevated proof under §14, but the original review required it in §9. `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:14`, `todo/00-workspace/TODO-01-standalone-sdk.md:274`, `docs/reviews/00-workspace/D00-T01-s9-chain1.md:74`.
+2. **closed.** RegStudio declares `About RegStudio` as the expected title. The driver compares the observed caption and fails the About row on a mismatch. The writer recorded the implementation. `../Resolute_Bin/RegStudio/conformance.json:24`, `scripts/smoke-run.py:1334`, `scripts/smoke-run.py:1343`, `docs/reviews/00-workspace/D00-T01-s9-chain1.md:62`.
+3. **closed.** The writer recorded the successful `gates` and `plan-gates` runs for the originally disputed Resolute commit `5148c8eb`, IDs `46598271431` and `46598268001`. The record also identifies both successful runs for the later pin. `docs/reviews/00-workspace/D00-T01-s9-chain1.md:63`, `todo/00-workspace/TODO-01-standalone-sdk.md:273`.
+4. **open (P1).** Path: An operator verifies the shipped executable through standalone smoke. Evidence: the report inspection in item 1 returned `blocked` for all four required observations: start, main, About and exit. The consented run remains unchecked. `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:8`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:9`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:12`, `todo/00-workspace/TODO-01-standalone-sdk.md:378`.
+5. **open (P1).** Path: A maintainer uses the smoke verdict to verify Help > About in shipped RegStudio. Evidence: traced the two-part target at `docs/reviews/d00-t01-s9.json:78`. The public-entry-point fixture covers wrong-title failure and matching-title success, as recorded at `scripts/tests/test_conformance_smoke.py:700` and `docs/reviews/00-workspace/D00-T01-s9-chain1.md:72`. The actual executable still has no passing About observation at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10`.
+6. **open (P1), reopened by the newest repair.** Path: The dispatcher stamps §9 against the failed completion candidate. Evidence: ran the stamp’s `section_contract` comparison for `86fa9dd` and `56b9054`. The original contract was nonempty and equality returned `False`. The earlier restoration recorded at `docs/reviews/00-workspace/D00-T01-s9-chain1.md:73` was undone. The revised build order and checkpoint now accept blocked unelevated smoke and move the passing run to §14. `scripts/lib/todo_graph.py:1103`, `todo/00-workspace/TODO-01-standalone-sdk.md:267`, `todo/00-workspace/TODO-01-standalone-sdk.md:277`.
+7. **open (P2).** Path: An operator with UAC consent selects §14 through the TODO runner to collect the proof §9 needs. Evidence: ran `python -B scripts/todo-graph.py resolve 'D00 T01 §14'`. It returned exit 4 with `D00 T01 §9` as the unmet dependency. The scheduled route still requires §9 to close first. `todo/00-workspace/TODO-01-standalone-sdk.md:51`, `todo/00-workspace/TODO-01-standalone-sdk.md:378`.
+
+**New findings from the repair**
+
+8. **open (P2).** Path: A Windows consumer changes only the capitalization of `dist_dir`. Evidence: ran `shipped_set_problems` against the real RegStudio output with only `dist_dir` uppercased in memory. It reported `undeclared file in the shipped set: BUILD/RELEASE/BIN/RegStudio.exe`. The loader now accepts that spelling, but the scanner still compares enumerated paths against case-sensitive strings. A declared executable therefore fails conformance. `scripts/lib/conformance_config.py:251`, `scripts/conformance-check.py:210`, `scripts/conformance-check.py:221`.
+9. **open (P2).** Path: A profile publisher refreshes the owner snapshot against a suite checkout at a different revision from the recorded source. Evidence: traced `source_commit` at `docs/conformance-owners.json:4` into the freshness check. The checker validates the snapshot schema and compares owner states with the supplied live graph, but never reads the recorded revision. Matching owner states can therefore certify a snapshot whose claimed provenance is wrong. `scripts/profile-check.py:381`, `scripts/profile-check.py:387`, `scripts/profile-check.py:395`.
+10. **open (P1).** Path: A consumer uses a Windows junction for an in-checkout build parent and declares a build directory beneath it. That parent can point into a tracked source tree in the same checkout. Evidence: traced the containment check, which permits links resolving inside the root and returns the lexical path, to the Git check, which asks `ls-files` about that lexical alias. Tracked files under the destination’s real name do not match the alias. Recursive cleanup of the child directory then traverses the intermediate junction and can delete source files, including local edits. `scripts/lib/conformance_config.py:93`, `scripts/lib/conformance_config.py:120`, `scripts/lib/conformance_config.py:127`, `scripts/conformance-check.py:940`, `scripts/conformance-check.py:978`.
+
+LENS adversarial: findings  
+LENS integration: findings  
+LENS plan-delivery: findings  
+LENS record: findings  
+HIGHEST: P1  
+RECONCILIATION: gaps

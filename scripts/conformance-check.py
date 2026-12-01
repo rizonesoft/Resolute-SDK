@@ -203,12 +203,17 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None):
 def shipped_set_problems(root: Path, tools: dict, test_artifacts=None):
     """Every file under each tool's dist_dir is declared shipped, a named test
     artifact, or a failure by name (the stray a.exe rule)."""
-    declared = set(test_artifacts or ())
+    norm_cmp = (lambda s: s.lower()) if sys.platform == "win32" else (lambda s: s)
+    declared = {norm_cmp(p) for p in (test_artifacts or ())}
     dist_dirs: list[str] = []
+    seen_dd: set[str] = set()
     for spec in tools.values():
-        declared.update(spec["shipped"])
+        for rel in spec["shipped"]:
+            declared.add(norm_cmp(rel))
         dd = spec.get("dist_dir") or Path(spec["exe"]).parent.as_posix()
-        if dd not in dist_dirs:
+        dd_key = norm_cmp(dd)
+        if dd_key not in seen_dd:
+            seen_dd.add(dd_key)
             dist_dirs.append(dd)
     problems = []
     for dd in dist_dirs:
@@ -218,7 +223,7 @@ def shipped_set_problems(root: Path, tools: dict, test_artifacts=None):
             continue
         for f in sorted(p for p in base.rglob("*") if p.is_file()):
             rel = f.relative_to(root).as_posix()
-            if rel not in declared:
+            if norm_cmp(rel) not in declared:
                 problems.append(
                     f"undeclared file in the shipped set: {rel} is produced by no registered tool; "
                     "declare it, register its tool, or remove it"

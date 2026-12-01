@@ -991,6 +991,66 @@ class SmokeCliTests(unittest.TestCase):
             self.assertTrue(exe.is_file(), f"existing exe was deleted on {bad_dir} refusal!")
             self.assertEqual(exe.read_bytes(), b"KEEP-EXISTING-EXE")
 
+    def test_in_checkout_junction_build_dir_uppercase_dist_and_source_commit_provenance(self) -> None:
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        # #8: uppercase dist_dir passes shipped_set_problems on Windows.
+        c_case = self.tmp / "shipped-case-dist"
+        _make_consumer_fixture(c_case, dist_dir_rel="BUILD/RELEASE/BIN")
+        loaded = cc.load_conformance_config(c_case)
+        self.assertEqual(_CONF_MOD.shipped_set_problems(c_case, loaded["tools"]), [])
+
+        # #9: bogus source_commit fails check_owners_freshness against a git todo_root.
+        prof_mod = _load_module("sdk_profile_check_prov_test", PROFILE_SCRIPT)
+        snap = json.loads((SDK_ROOT / "docs" / "conformance-owners.json").read_text(encoding="utf-8"))
+        snap["source_commit"] = "0000000000000000000000000000000000000000"
+        bad_prov = self.tmp / "bad-prov-owners.json"
+        bad_prov.write_text(json.dumps(snap), encoding="utf-8")
+        mismatches = prof_mod.check_owners_freshness(
+            SDK_ROOT,
+            live_resolve=lambda ref: snap["owners"].get(ref, "open"),
+            owners_path=bad_prov,
+        )
+        self.assertTrue(any("source_commit" in m for m in mismatches), f"expected provenance mismatch, got {mismatches}")
+
+        # #10: in-checkout junction pointing at a tracked tree is refused without touching tracked files or exe.
+        c_junc = self.tmp / "in-checkout-junc"
+        builder = c_junc / "noop_build.py"
+        _make_consumer_fixture(c_junc, build_command=[sys.executable, str(builder)])
+        builder.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        tracked = c_junc / "tracked_dir" / "sub" / "keep.txt"
+        tracked.parent.mkdir(parents=True, exist_ok=True)
+        tracked.write_text("KEEP-VIA-JUNCTION\n", encoding="utf-8")
+        exe = c_junc / "build" / "release" / "bin" / "WidgetTool.exe"
+        exe.write_bytes(b"KEEP-EXE-JUNC")
+        for cmd in (
+            ["git", "init"],
+            ["git", "config", "user.email", "test@example.com"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "add", "tracked_dir/sub/keep.txt"],
+        ):
+            gp = subprocess.run(cmd, cwd=c_junc, capture_output=True, text=True, creationflags=creationflags)
+            self.assertEqual(gp.returncode, 0, gp.stdout + gp.stderr)
+        alias = c_junc / "build_alias"
+        mk = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(alias), str(c_junc / "tracked_dir")],
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(mk.returncode, 0, mk.stdout + mk.stderr)
+        try:
+            cfg = json.loads((c_junc / "conformance.json").read_text(encoding="utf-8"))
+            cfg["build_dirs"] = ["build_alias/sub"]
+            (c_junc / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+            r = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_junc), "--repro-check"], cwd=self.third_cwd)
+            self.assertNotEqual(r.returncode, 0, f"in-checkout junction accepted: {r.stdout + r.stderr}")
+            self.assertIn("junction", (r.stdout + r.stderr).lower())
+            self.assertEqual(tracked.read_text(encoding="utf-8"), "KEEP-VIA-JUNCTION\n")
+            self.assertEqual(exe.read_bytes(), b"KEEP-EXE-JUNC")
+        finally:
+            if alias.exists():
+                os.rmdir(alias)
+
     def test_no_legacy_tool_references_in_sdk_scripts(self) -> None:
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         needle = "Reg" + "Studio"

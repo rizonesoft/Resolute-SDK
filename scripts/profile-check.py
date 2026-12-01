@@ -388,6 +388,40 @@ def check_owners_freshness(
     if live_resolve is None:
         live_resolve = _cc.make_owner_resolver(sdk_root, todo_root=todo_root, moved_details=live_moved)
     drift: list[str] = []
+    if (todo_root / ".git").exists():
+        import os as _os
+        import subprocess as _sp
+
+        src_commit = data.get("source_commit")
+        if not isinstance(src_commit, str) or not src_commit.strip():
+            drift.append(f"{manifest_path.name} is missing a non-empty 'source_commit' provenance field")
+        else:
+            cflags = _sp.CREATE_NO_WINDOW if _os.name == "nt" else 0
+            chk = _sp.run(
+                ["git", "-C", str(todo_root), "merge-base", "--is-ancestor", src_commit.strip(), "HEAD"],
+                capture_output=True,
+                text=True,
+                creationflags=cflags,
+            )
+            if chk.returncode != 0:
+                drift.append(
+                    f"owner snapshot source_commit {src_commit!r} is not an ancestor of {todo_root} HEAD"
+                )
+            else:
+                diff = _sp.run(
+                    ["git", "-C", str(todo_root), "diff", "--name-only", f"{src_commit.strip()}..HEAD", "--", "todo/"],
+                    capture_output=True,
+                    text=True,
+                    creationflags=cflags,
+                )
+                if diff.returncode != 0:
+                    drift.append(f"unable to verify todo/ diff since source_commit {src_commit!r} in {todo_root}")
+                elif diff.stdout.strip():
+                    changed = [ln.strip() for ln in diff.stdout.splitlines() if ln.strip()]
+                    sample = ", ".join(changed[:3])
+                    drift.append(
+                        f"owner snapshot source_commit {src_commit!r} predates todo/ changes in {todo_root} ({sample})"
+                    )
     if profile_text is None and PROFILE.is_file():
         profile_text = PROFILE.read_text(encoding="utf-8")
     if profile_text is not None:

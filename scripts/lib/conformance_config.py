@@ -84,18 +84,33 @@ def normalize_rel_path(value: object, field: str) -> str:
 
 
 def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -> None:
-    """Refuse any build_dir that contains git-tracked files when consumer_root is a git checkout."""
+    """Refuse any build_dir that traverses a symlink/junction or contains git-tracked files."""
+    norm = normalize_rel_path(rel_path, field)
+    root_real = consumer_root.resolve()
+    cur = root_real
+    for seg in norm.split("/"):
+        cur = cur / seg
+        is_junc = hasattr(cur, "is_junction") and cur.is_junction()
+        if cur.is_symlink() or is_junc or (cur.exists() and cur.resolve() != cur):
+            raise ConfigError(
+                f"{field}: {rel_path!r} traverses a symlink or junction at {cur}; refusing to delete linked directories"
+            )
     if not (consumer_root / ".git").exists():
         return
+    resolved = (root_real / Path(*norm.split("/"))).resolve()
+    try:
+        real_rel = resolved.relative_to(root_real).as_posix()
+    except ValueError:
+        raise ConfigError(f"{field}: {rel_path!r} resolves outside consumer root {root_real}") from None
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     proc = subprocess.run(
-        ["git", "-C", str(consumer_root), "ls-files", "-z", "--", rel_path],
+        ["git", "-C", str(consumer_root), "ls-files", "-z", "--", real_rel],
         capture_output=True,
         creationflags=creationflags,
     )
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise ConfigError(f"{field}: unable to verify git-tracked status for {rel_path!r} ({err or 'git ls-files failed'})")
+        raise ConfigError(f"{field}: unable to verify git-tracked status for {real_rel!r} ({err or 'git ls-files failed'})")
     tracked = [p for p in proc.stdout.decode("utf-8", errors="replace").split("\0") if p]
     if tracked:
         sample = ", ".join(tracked[:3])
