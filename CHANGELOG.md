@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-01** (`0990135`): `brand`: raise `BrandDependencyError(ImportError)` (preserving `ImportError` for library callers and deriving the resolved `requirements.txt` path from `brandkit.__file__`) in `brand/brandkit.py`, catching it at the CLI boundary in `brand/build.py`.
 - **2026-12-01** (`e2ac240`): `brand`: add optional `expected` asset-set verification and actionable missing-dependency/stdlib-Python diagnostics in `brand/brandkit.py`, and enforce `EXPECTED_ASSETS` (matching `DESIGN.md` section 15) in `brand/build.py`.
 - **2026-12-01** (`a9a0a0d`): `toolchain` and `cpp-env`: verify declared `companions` (including `bin/clangd.exe`) in `scripts/cpp-env.ps1` so partial `reskit/` installations fail by name instead of reporting healthy.
 - **2026-12-01** (`4dc8c7b`): `toolchain`: add `bin/clangd.exe` to `llvm-mingw.companions` in `toolchain.json` so `scripts/bootstrap.ps1` detects partial installations missing `clangd.exe` and repairs them with `-Replace`.
