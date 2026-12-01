@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-01** (`48dec3d`): `brand`: escape all five PowerShell single-quote delimiters (`'`, `U+2018`, `U+2019`, `U+201A`, `U+201B`) in `brand/brandkit.py` `_ps_quote` so paths with typographic apostrophes never break PowerShell parsing.
 - **2026-12-01** (`d34f804`): `brand`: emit PowerShell single-quoted literals (doubling embedded apostrophes) in `brand/brandkit.py` `BrandDependencyError` so `$` and `$(...)` in checkout paths never expand when pasted.
 - **2026-12-01** (`b11dde1`): `brand`: emit a PowerShell-quoted recovery command naming the exact interpreter and resolved `requirements.txt` path in `brand/brandkit.py` `BrandDependencyError` so paths containing spaces work in one copy-pasted command.
 - **2026-12-01** (`0990135`): `brand`: raise `BrandDependencyError(ImportError)` (preserving `ImportError` for library callers and deriving the resolved `requirements.txt` path from `brandkit.__file__`) in `brand/brandkit.py`, catching it at the CLI boundary in `brand/build.py`.
