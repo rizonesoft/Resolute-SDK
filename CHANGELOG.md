@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-01** (`e2ac240`): `brand`: add optional `expected` asset-set verification and actionable missing-dependency/stdlib-Python diagnostics in `brand/brandkit.py`, and enforce `EXPECTED_ASSETS` (matching `DESIGN.md` section 15) in `brand/build.py`.
 - **2026-12-01** (`a9a0a0d`): `toolchain` and `cpp-env`: verify declared `companions` (including `bin/clangd.exe`) in `scripts/cpp-env.ps1` so partial `reskit/` installations fail by name instead of reporting healthy.
 - **2026-12-01** (`4dc8c7b`): `toolchain`: add `bin/clangd.exe` to `llvm-mingw.companions` in `toolchain.json` so `scripts/bootstrap.ps1` detects partial installations missing `clangd.exe` and repairs them with `-Replace`.
 - **2026-11-30** (`15deba7`): `tests`: isolate live `RegistryFixture` and `FileTreeFixture` instances per-process (`p<pid>` sub-root under `HKCU\Software\ResoluteTestFixtures` and `StoreRoot`) in `tests/fixtures/fixtures.cpp` so concurrent Debug and Release CTest runs under the same Windows account never collide or delete each other's live fixtures.
