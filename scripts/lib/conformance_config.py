@@ -117,6 +117,13 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                 f"{field}: refusing destructive cleanup while {env_k} is set in the environment; "
                 "unset it before running --repro-check"
             )
+    has_obj_override = any(
+        env_k.upper() in {
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR", "GIT_NAMESPACE",
+        } and env_v
+        for env_k, env_v in os.environ.items()
+    )
     # Walk upward from the target across all enclosing Git repos and inspect staged
     # regular-file entries (mode != 160000 gitlink). Skipping 160000 gitlinks prevents
     # a superproject submodule entry from blocking untracked builds inside the submodule,
@@ -152,10 +159,86 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                 continue
             seen.add(cand_res)
             # Offer every existing alternate index candidate to every enclosing repo (including
-            # temporary indexes placed inside a superproject's .git directory) and fail closed
-            # on any matching non-gitlink entry so no staged executable edit can ever be deleted.
+            # temporary indexes placed inside a superproject's .git directory). Cross-repo
+            # disambiguation verifies blob presence and path binding below.
             out.append(str(cand_res))
         return out
+
+    def _any_blob_in_repo(g_root: Path, oids: list[str], *, on_error: bool) -> bool:
+        if not oids:
+            return False
+        unique_oids = sorted(set(oids))
+        proc_chk = subprocess.run(
+            ["git", "-C", str(g_root), "cat-file", "--batch-check=%(objecttype)"],
+            input=("\n".join(unique_oids) + "\n").encode("utf-8"),
+            env=git_env,
+            capture_output=True,
+            creationflags=creationflags,
+        )
+        if proc_chk.returncode != 0:
+            return on_error
+        lines = proc_chk.stdout.decode("utf-8", errors="replace").splitlines()
+        if len(lines) != len(unique_oids):
+            return on_error
+        return any("missing" not in line for line in lines)
+
+    def _other_owns_entries(other: Path, pairs: list[tuple[str, str]]) -> bool:
+        oids = [oid for _, oid in pairs if oid]
+        if not oids or not _any_blob_in_repo(other, oids, on_error=False):
+            return False
+        # Collect paths where each oid is known in `other`'s ordinary index or commit history.
+        # If `other` only holds the blob at a different path (e.g., archived.bin), refuse to skip.
+        unrelated_oids: set[str] = set()
+        oid_set = set(oids)
+        entry_map: dict[str, set[str]] = {}
+        for e_path, oid in pairs:
+            entry_map.setdefault(oid, set()).add(norm_cmp(e_path))
+        p_idx = subprocess.run(
+            ["git", "-C", str(other), "ls-files", "-s", "-z"],
+            env=git_env,
+            capture_output=True,
+            creationflags=creationflags,
+        )
+        if p_idx.returncode != 0:
+            return False
+        for raw_rec in p_idx.stdout.decode("utf-8", errors="replace").split("\0"):
+            if not raw_rec or "\t" not in raw_rec:
+                continue
+            meta, p_path = raw_rec.split("\t", 1)
+            parts = meta.split(" ")
+            if len(parts) >= 2 and parts[1] in oid_set and norm_cmp(p_path) not in entry_map[parts[1]]:
+                unrelated_oids.add(parts[1])
+        p_rev = subprocess.run(
+            ["git", "-C", str(other), "rev-list", "--objects", "--all"],
+            env=git_env,
+            capture_output=True,
+            creationflags=creationflags,
+        )
+        if p_rev.returncode != 0:
+            return False
+        for line in p_rev.stdout.decode("utf-8", errors="replace").splitlines():
+            if " " not in line:
+                continue
+            r_oid, r_path = line.split(" ", 1)
+            if r_oid in oid_set and norm_cmp(r_path) not in entry_map[r_oid]:
+                unrelated_oids.add(r_oid)
+        for e_path, oid in pairs:
+            if oid not in unrelated_oids:
+                continue
+            # Even if `oid` also exists at another path in `other`, an exact on-disk blob match
+            # at `other / e_path` confirms `other` holds that staged artifact at `e_path`.
+            disk_file = other / Path(*e_path.split("/"))
+            if not disk_file.is_file():
+                return False
+            p_ho = subprocess.run(
+                ["git", "-C", str(other), "hash-object", str(disk_file)],
+                env=git_env,
+                capture_output=True,
+                creationflags=creationflags,
+            )
+            if p_ho.returncode != 0 or p_ho.stdout.decode("utf-8", errors="replace").strip() != oid:
+                return False
+        return True
 
     for git_root in git_roots:
         try:
@@ -164,10 +247,10 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             continue
         target_c = norm_cmp(git_rel)
         target_prefix = target_c + "/"
-        q_envs: list[dict[str, str]] = [git_env]
+        q_envs: list[tuple[dict[str, str], bool]] = [(git_env, False)]
         for alt_path in _alt_indexes_for(git_root):
-            q_envs.append({**git_env, "GIT_INDEX_FILE": alt_path})
-        for q_env in q_envs:
+            q_envs.append(({**git_env, "GIT_INDEX_FILE": alt_path}, True))
+        for q_env, is_alt in q_envs:
             proc = subprocess.run(
                 ["git", "-C", str(git_root), "ls-files", "-s", "-z"],
                 env=q_env,
@@ -180,17 +263,30 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                     f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})"
                 )
             tracked: list[str] = []
+            tracked_pairs: list[tuple[str, str]] = []
             for raw_rec in proc.stdout.decode("utf-8", errors="replace").split("\0"):
                 if not raw_rec or "\t" not in raw_rec:
                     continue
                 meta, entry = raw_rec.split("\t", 1)
-                mode = meta.split(" ", 1)[0]
+                parts = meta.split(" ")
+                mode = parts[0]
                 if mode == "160000":
                     continue
                 e_c = norm_cmp(entry)
                 if e_c == target_c or e_c.startswith(target_prefix) or target_c.startswith(e_c + "/"):
                     tracked.append(entry)
+                    tracked_pairs.append((entry, parts[1] if len(parts) >= 2 else ""))
             if tracked:
+                other_roots = [r for r in git_roots if r != git_root]
+                matched_oids = [oid for _, oid in tracked_pairs if oid]
+                if (
+                    is_alt
+                    and other_roots
+                    and not has_obj_override
+                    and not _any_blob_in_repo(git_root, matched_oids, on_error=True)
+                    and any(_other_owns_entries(other, tracked_pairs) for other in other_roots)
+                ):
+                    continue
                 sample = ", ".join(tracked[:3])
                 more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
                 raise ConfigError(

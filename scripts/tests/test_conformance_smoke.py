@@ -1467,16 +1467,17 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("git-tracked", r_pgit_idx.stdout + r_pgit_idx.stderr)
         self.assertEqual(ext_exe.read_bytes(), b"PARENT-GITDIR-TMP-IDX-LOCAL-EDIT")
 
-        # (d) Parent has an unrelated external temp index staging a non-colliding path (parent_only/other.exe)
-        #     -> child's untracked build MUST succeed.
-        parent_own_exe = ext_parent / "parent_only" / "other.exe"
+        # (d) Parent has an unrelated external temp index staging parent's own build/release/bin/WidgetTool.exe
+        #     (same relative name as child's untracked output), and then moves the parent artifact away ->
+        #     child's untracked build MUST NOT be falsely blocked.
+        parent_own_exe = ext_parent / "build" / "release" / "bin" / "WidgetTool.exe"
         parent_own_exe.parent.mkdir(parents=True, exist_ok=True)
         parent_own_exe.write_bytes(b"PARENT-OWN-UNRELATED-BIN")
         ext_unrelated_idx = self.tmp / "external-parent-unrelated.index"
         env_ext_unrel = dict(os.environ)
         env_ext_unrel["GIT_INDEX_FILE"] = str(ext_unrelated_idx.resolve())
         gp_euadd = subprocess.run(
-            ["git", "-C", str(ext_parent), "add", "parent_only/other.exe"],
+            ["git", "-C", str(ext_parent), "add", "build/release/bin/WidgetTool.exe"],
             cwd=self.third_cwd,
             env=env_ext_unrel,
             capture_output=True,
