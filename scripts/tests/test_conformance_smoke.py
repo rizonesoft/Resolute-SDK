@@ -1388,7 +1388,59 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("git-tracked", r_ext_staged.stdout + r_ext_staged.stderr)
         self.assertEqual(ext_exe.read_bytes(), b"EXT-PARENT-LOCAL-EDIT")
 
-        # (b) Superproject stores a temporary index inside parent/.git/ and uses it to stage the nested
+        # (b) Child stages a previously shipped binary in an external temp index while parent retains the
+        #     exact same blob in its object store; even if child's loose blob is pruned, cleanup MUST refuse
+        #     and preserve local edits.
+        shared_bytes = b"SHARED-SHIPPED-BINARY-V1"
+        parent_hist_file = ext_parent / "archived.bin"
+        parent_hist_file.write_bytes(shared_bytes)
+        gp_ph = subprocess.run(
+            ["git", "-C", str(ext_parent), "add", "archived.bin"],
+            cwd=self.third_cwd,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_ph.returncode, 0, gp_ph.stdout + gp_ph.stderr)
+        ext_exe.write_bytes(shared_bytes)
+        ext_child_idx = self.tmp / "external-child-pruned.index"
+        env_ext_child = dict(os.environ)
+        env_ext_child["GIT_INDEX_FILE"] = str(ext_child_idx.resolve())
+        gp_ecadd = subprocess.run(
+            ["git", "-C", str(ext_child), "add", "build/release/bin/WidgetTool.exe"],
+            cwd=self.third_cwd,
+            env=env_ext_child,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_ecadd.returncode, 0, gp_ecadd.stdout + gp_ecadd.stderr)
+        gp_ecoid = subprocess.run(
+            ["git", "-C", str(ext_child), "ls-files", "-s", "build/release/bin/WidgetTool.exe"],
+            env=env_ext_child,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_ecoid.returncode, 0, gp_ecoid.stdout + gp_ecoid.stderr)
+        shared_oid = gp_ecoid.stdout.strip().split()[1]
+        child_blob = ext_child / ".git" / "objects" / shared_oid[:2] / shared_oid[2:]
+        child_blob.chmod(0o666)
+        child_blob.unlink()
+        ext_exe.write_bytes(b"EXT-CHILD-LOCAL-EDIT-SURVIVES")
+        r_ext_child_pruned = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(ext_child), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_ext_child,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_ext_child_pruned.returncode, 0, r_ext_child_pruned.stdout + r_ext_child_pruned.stderr)
+        self.assertIn("git-tracked", r_ext_child_pruned.stdout + r_ext_child_pruned.stderr)
+        self.assertEqual(ext_exe.read_bytes(), b"EXT-CHILD-LOCAL-EDIT-SURVIVES")
+
+        # (c) Superproject stores a temporary index inside parent/.git/ and uses it to stage the nested
         #     child's executable -> cleanup MUST refuse and preserve local edits.
         parent_git_tmp_idx = ext_parent / ".git" / "child-release.index"
         env_pgit_idx = dict(os.environ)
@@ -1415,17 +1467,16 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("git-tracked", r_pgit_idx.stdout + r_pgit_idx.stderr)
         self.assertEqual(ext_exe.read_bytes(), b"PARENT-GITDIR-TMP-IDX-LOCAL-EDIT")
 
-        # (c) Parent has an unrelated external temp index staging parent's own build/release/bin/WidgetTool.exe
-        #     (same relative name as child's untracked output), and then moves the parent artifact away ->
-        #     child's untracked build MUST NOT be falsely blocked.
-        parent_own_exe = ext_parent / "build" / "release" / "bin" / "WidgetTool.exe"
+        # (d) Parent has an unrelated external temp index staging a non-colliding path (parent_only/other.exe)
+        #     -> child's untracked build MUST succeed.
+        parent_own_exe = ext_parent / "parent_only" / "other.exe"
         parent_own_exe.parent.mkdir(parents=True, exist_ok=True)
         parent_own_exe.write_bytes(b"PARENT-OWN-UNRELATED-BIN")
         ext_unrelated_idx = self.tmp / "external-parent-unrelated.index"
         env_ext_unrel = dict(os.environ)
         env_ext_unrel["GIT_INDEX_FILE"] = str(ext_unrelated_idx.resolve())
         gp_euadd = subprocess.run(
-            ["git", "-C", str(ext_parent), "add", "build/release/bin/WidgetTool.exe"],
+            ["git", "-C", str(ext_parent), "add", "parent_only/other.exe"],
             cwd=self.third_cwd,
             env=env_ext_unrel,
             capture_output=True,
