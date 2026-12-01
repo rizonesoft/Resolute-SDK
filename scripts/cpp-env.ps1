@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     Report every resolved toolchain component, and fail by name when one is missing.
 
@@ -139,9 +139,30 @@ foreach ($c in $Pins.components) {
         $pinnedOk = $false
     }
 
+    $missingCompanions = @()
+    if ($source -eq 'reskit' -and $null -ne $c.PSObject.Properties['companions'] -and $c.companions) {
+        $dirFull = [System.IO.Path]::GetFullPath($dir).TrimEnd('\')
+        foreach ($rel in @($c.companions)) {
+            $target = [System.IO.Path]::GetFullPath((Join-Path $dirFull $rel))
+            if (-not $target.StartsWith($dirFull + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase) -or -not (Test-Path -LiteralPath $target -PathType Leaf)) {
+                $missingCompanions += [string]$rel
+            }
+        }
+    }
+
     $shown = if ($reported) { $reported } else { 'unknown' }
-    if ($pinnedOk) {
+    if ($pinnedOk -and $missingCompanions.Count -eq 0) {
         Write-Host ("  {0,-12} {1,-10} {2,-7} {3}" -f $c.name, $shown, $source, $probe) -ForegroundColor Green
+    } elseif ($missingCompanions.Count -gt 0) {
+        $missingList = $missingCompanions -join ', '
+        Write-Host ("  {0,-12} {1,-10} {2,-7} INCOMPLETE (missing: {3})" -f $c.name, $shown, $source, $missingList) -ForegroundColor Yellow
+        $problems += [pscustomobject]@{
+            Name   = $c.name
+            Reason = "incomplete install (missing: $missingList)"
+            Looked = $dir
+            Found  = "missing: $missingList"
+            Wanted = $c.version
+        }
     } else {
         Write-Host ("  {0,-12} {1,-10} {2,-7} NOT THE PIN ({3})" -f $c.name, $shown, $source, $c.version) -ForegroundColor Yellow
         $problems += [pscustomobject]@{

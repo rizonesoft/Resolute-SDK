@@ -158,6 +158,8 @@ def build_parser():
                                                      "(default: each server's own)")
     parser.add_argument("--timeout", type=float, default=float(os.environ.get("LSP_DIAGNOSTICS_TIMEOUT", "240")),
                         help="seconds a server gets for the whole run (default: 240)")
+    parser.add_argument("--root", default=None,
+                        help="project root holding .conclave/lsp.json and input paths (default: repository root)")
     parser.add_argument("--json", action="store_true", help="print the report as one JSON document")
     parser.add_argument("--verbose", action="store_true", help="show the end of each server's standard error")
     return parser
@@ -165,7 +167,7 @@ def build_parser():
 
 def main(argv=None, root=None):
     args = build_parser().parse_args(argv)
-    root = Path(root or ROOT).resolve()
+    root = Path(root or args.root or ROOT).resolve()
     forms = [form for form in ("changed", "staged", "worktree", "commit") if getattr(args, form)]
     try:
         if len(forms) + bool(args.paths) > 1:

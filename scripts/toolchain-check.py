@@ -68,7 +68,7 @@ ARGUMENT = re.compile(r"[A-Za-z0-9=_./:+-]+")
 # output to refuse, not a number to convert.
 VERSION = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){0,7}")
 TOP_KEYS = {"schema_version", "tools"}
-TOP_OPTIONAL = {"root", "search", "compdb", "hardening"}
+TOP_OPTIONAL = {"root", "search", "search_only", "compdb", "hardening"}
 COMPDB_KEYS = ("path", "build_files", "regenerate")
 HARDENING_KEYS = ("compile", "binaries", "sources", "exclude", "image", "test_binaries")
 # The image properties hardening-check.py reads: PE (Windows) first, then ELF (Linux).
@@ -166,6 +166,11 @@ def load_pin_file(path):
     for folder in search:
         if not _inside(folder) or not PurePosixPath(folder).parts:
             raise PinError(f"{where}: search: a folder inside the project, not {folder!r}")
+    search_only = data.get("search_only", False)
+    if not isinstance(search_only, bool):
+        raise PinError(f"{where}: search_only: true or false")
+    if search_only and not search:
+        raise PinError(f"{where}: search_only: requires at least one folder in search")
     compdb = _load_compdb(where, data)
     hardening = _load_hardening(where, data)
     if not isinstance(data["tools"], list):
@@ -193,8 +198,8 @@ def load_pin_file(path):
             raise PinError(f"{tool_where}: optional: true or false")
         tools.append({"name": name, "commands": commands, "install": install, "optional": optional})
     return {"tools": tools, "root": PurePosixPath(root).as_posix(),
-            "search": [PurePosixPath(folder).as_posix() for folder in search], "compdb": compdb,
-            "hardening": hardening}
+            "search": [PurePosixPath(folder).as_posix() for folder in search], "search_only": search_only,
+            "compdb": compdb, "hardening": hardening}
 
 
 def _load_hardening(where, data):
@@ -322,11 +327,11 @@ def search_folders(project, pin_file):
     return [base / folder for folder in pin_file["search"]]
 
 
-def find_command(name, folders=()):
-    """The file a command is, or None: the first of `folders` that holds it, then PATH. Never the working
-    directory, which on Windows the standard lookup tries first: a file there named like a pinned tool is not that
-    tool. It must be a file the system will execute; on Windows the PATHEXT suffixes are tried, which is how the
-    `.bat` and `.cmd` launchers of Composer and npm are found."""
+def find_command(name, folders=(), search_only=False):
+    """The file a command is, or None: the first of `folders` that holds it, then PATH (unless `search_only` is
+    True). Never the working directory, which on Windows the standard lookup tries first: a file there named like
+    a pinned tool is not that tool. It must be a file the system will execute; on Windows the PATHEXT suffixes are
+    tried, which is how the `.bat` and `.cmd` launchers of Composer and npm are found."""
     windows = os.name == "nt"
     suffixes = [ext for ext in os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(os.pathsep) if ext] \
         if windows else []
@@ -334,7 +339,8 @@ def find_command(name, folders=()):
     if windows and Path(name).suffix.upper() not in {ext.upper() for ext in suffixes}:
         names = [name + ext for ext in suffixes]
     places = [Path(folder) for folder in folders]
-    places += [Path(folder) for folder in os.environ.get("PATH", "").split(os.pathsep) if folder]
+    if not search_only:
+        places += [Path(folder) for folder in os.environ.get("PATH", "").split(os.pathsep) if folder]
     for folder in places:
         for candidate in names:
             path = folder / candidate
@@ -543,19 +549,24 @@ def search_bounded(pattern, text, limit=None):
         return None
 
 
-def check_tool(pin, time_limit=TIME_LIMIT, output_cap=OUTPUT_CAP, folders=()):
+def check_tool(pin, time_limit=TIME_LIMIT, output_cap=OUTPUT_CAP, folders=(), search_only=False):
     """One pinned tool: {"name", "status", "detail", "version", "command", "optional"}, `status` being `ok` or
-    `setup_required`. The first of its commands found (in `folders`, then on PATH) is the one checked, against
-    its own minimum."""
+    `setup_required`. The first of its commands found (in `folders`, then on PATH unless `search_only` is True)
+    is the one checked, against its own minimum."""
     result = {"name": pin["name"], "status": "setup_required", "detail": "", "version": None, "command": None,
               "optional": pin["optional"]}
     for entry in pin["commands"]:
-        path = find_command(entry["command"], folders)
+        path = find_command(entry["command"], folders, search_only=search_only)
         if path:
             break
     else:
         names = ", ".join(entry["command"] for entry in pin["commands"])
-        looked = "in the project's tool folders or on PATH" if folders else "on PATH"
+        if search_only:
+            looked = "in the project's tool folders"
+        elif folders:
+            looked = "in the project's tool folders or on PATH"
+        else:
+            looked = "on PATH"
         result["detail"] = f"not installed ({names} not {looked}). Install: {pin['install']}"
         return result
     result["command"] = path
@@ -588,9 +599,9 @@ def check_tool(pin, time_limit=TIME_LIMIT, output_cap=OUTPUT_CAP, folders=()):
     return result
 
 
-def check_tools(pins, time_limit=TIME_LIMIT, output_cap=OUTPUT_CAP, folders=()):
+def check_tools(pins, time_limit=TIME_LIMIT, output_cap=OUTPUT_CAP, folders=(), search_only=False):
     """Every pinned tool, in the file's order: one that fails never stops the next from being checked."""
-    return [check_tool(pin, time_limit, output_cap, folders) for pin in pins]
+    return [check_tool(pin, time_limit, output_cap, folders, search_only=search_only) for pin in pins]
 
 
 def main(argv=None):
@@ -605,7 +616,8 @@ def main(argv=None):
     except PinError as exc:
         print(f"toolchain-check: {exc}", file=sys.stderr)
         return 2
-    tools = check_tools(pin_file["tools"], folders=search_folders(Path(args.root).resolve(), pin_file))
+    tools = check_tools(pin_file["tools"], folders=search_folders(Path(args.root).resolve(), pin_file),
+                        search_only=pin_file.get("search_only", False))
     required_not_ok = sum(1 for tool in tools if tool["status"] != "ok" and not tool["optional"])
     if args.json:
         print(json.dumps({"pins": Path(args.pins).as_posix(), "tools": tools, "required_not_ok": required_not_ok},

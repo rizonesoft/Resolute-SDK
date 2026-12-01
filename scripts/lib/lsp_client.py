@@ -26,7 +26,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
-from urllib.parse import unquote, urlparse
+from urllib.parse import quote, unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lsp_table  # noqa: E402
@@ -686,21 +686,24 @@ def _row(server, file, item):
 
 
 def normalize_uri(uri):
-    """Canonicalize a file:// URI to the form Path.resolve().as_uri() produces, so servers that percent-encode
-    Windows drive colons or lowercase drive letters (e.g. file:///d%3A/...) match the URI opened by this client."""
+    """Canonicalize a file:// URI lexically without filesystem access so servers that percent-encode
+    Windows drive colons or lowercase drive letters (e.g. file:///d%3A/...) match Path.as_uri()."""
     if not isinstance(uri, str) or not uri.lower().startswith("file://"):
         return uri
-    parsed = urlparse(uri)
-    path_str = unquote(parsed.path)
-    if os.name == "nt":
-        if parsed.netloc and parsed.netloc.lower() != "localhost":
-            path_str = f"//{parsed.netloc}{path_str}"
-        elif len(path_str) >= 3 and path_str[0] == "/" and path_str[2] == ":":
-            path_str = path_str[1:]
     try:
-        return Path(path_str).resolve().as_uri()
-    except (OSError, ValueError):
+        parsed = urlparse(uri)
+    except ValueError:
         return uri
+    if parsed.scheme.lower() != "file":
+        return uri
+    path = unquote(parsed.path)
+    if os.name == "nt":
+        if len(path) >= 3 and path[0] == "/" and path[1].isalpha() and path[2] == ":":
+            path = f"/{path[1].upper()}:{path[3:]}"
+        quoted = quote(path, safe="/:")
+    else:
+        quoted = quote(path, safe="/")
+    return f"file://{parsed.netloc}{quoted}"
 
 
 def _relative(path, project):

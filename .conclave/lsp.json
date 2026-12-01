@@ -32,7 +32,7 @@
         ".py": "python",
         ".pyi": "python"
       },
-      "install": "pipx install basedpyright (or: uv tool install basedpyright)"
+      "install": "python -m pip install basedpyright==1.40.2"
     }
   ]
 }

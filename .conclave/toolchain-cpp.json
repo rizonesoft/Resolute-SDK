@@ -5,12 +5,20 @@
     "reskit/ninja",
     "reskit/sccache"
   ],
+  "search_only": true,
   "compdb": {
     "path": "build/debug/compile_commands.json",
     "build_files": [
       "CMakeLists.txt",
       "CMakePresets.json",
-      "cmake/ResoluteSdk.cmake"
+      "cmake/ResoluteSdk.cmake",
+      "cmake/ResolutePlatform.cmake",
+      "cmake/ResoluteLinkPolicy.cmake",
+      "cmake/ResoluteWarnings.cmake",
+      "cmake/ResoluteJobPools.cmake",
+      "shared/resolute-ui/CMakeLists.txt",
+      "shared/lucide/CMakeLists.txt",
+      "tests/CMakeLists.txt"
     ],
     "regenerate": [
       "pwsh",

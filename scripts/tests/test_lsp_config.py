@@ -46,12 +46,17 @@ def kill_process_tree(pid: int) -> None:
 def run_cmd(
     argv: list[str],
     cwd: Path = ROOT,
+    env: dict[str, str] | None = None,
     timeout: int = 60,
 ) -> subprocess.CompletedProcess[str]:
+    full_env = dict(os.environ)
+    if env:
+        full_env.update(env)
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     proc = subprocess.Popen(
         argv,
         cwd=cwd,
+        env=full_env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
@@ -85,6 +90,7 @@ class LspConfigTest(unittest.TestCase):
         basedpyright = servers["basedpyright"]
         self.assertEqual(basedpyright["command"][0], "basedpyright-langserver")
         self.assertIn("--stdio", basedpyright["command"])
+        self.assertEqual(basedpyright["install"], "python -m pip install basedpyright==1.40.2")
 
         clangd_bin = lsp_table.find_program(ROOT, clangd)
         self.assertIsNotNone(clangd_bin)
@@ -104,7 +110,18 @@ class LspConfigTest(unittest.TestCase):
         pins = json.loads((ROOT / ".conclave" / "toolchain-cpp.json").read_text(encoding="utf-8"))
         self.assertGreaterEqual(len(pins.get("search", [])), 1)
         self.assertEqual(pins["search"][0], "reskit/llvm-mingw/bin")
+        self.assertTrue(pins.get("search_only"))
         self.assertEqual(pins["compdb"]["path"], "build/debug/compile_commands.json")
+        build_files = set(pins["compdb"]["build_files"])
+        for required_cmake in (
+            "CMakeLists.txt",
+            "CMakePresets.json",
+            "cmake/ResoluteSdk.cmake",
+            "shared/resolute-ui/CMakeLists.txt",
+            "shared/lucide/CMakeLists.txt",
+            "tests/CMakeLists.txt",
+        ):
+            self.assertIn(required_cmake, build_files)
 
         clangd_tool = next(t for t in pins["tools"] if t["name"] == "clangd")
         self.assertEqual(clangd_tool["install"], "pwsh scripts/bootstrap.ps1")
@@ -124,6 +141,30 @@ class LspConfigTest(unittest.TestCase):
             )
             self.assertEqual(compdb_res.returncode, 0, f"compdb-check failed:\n{compdb_res.stdout}\n{compdb_res.stderr}")
 
+    def test_toolchain_check_refuses_system_path_clangd_when_reskit_missing(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="resolute-tc-search-only-") as tmp:
+            fake_root = Path(tmp).resolve()
+            fake_path_dir = fake_root / "fake-system-bin"
+            fake_path_dir.mkdir()
+            (fake_path_dir / "clangd.cmd").write_text("@echo clangd version 23.1.1\r\n", encoding="utf-8")
+            res = run_cmd(
+                [
+                    sys.executable,
+                    str(SCRIPTS / "toolchain-check.py"),
+                    "--pins",
+                    str(ROOT / ".conclave" / "toolchain-cpp.json"),
+                    "--root",
+                    str(fake_root),
+                    "--json",
+                ],
+                env={"PATH": str(fake_path_dir) + os.pathsep + os.environ.get("PATH", "")},
+            )
+            self.assertEqual(res.returncode, 3, f"expected exit 3 when reskit is absent:\n{res.stdout}\n{res.stderr}")
+            payload = json.loads(res.stdout)
+            clangd_info = next(t for t in payload["tools"] if t["name"] == "clangd")
+            self.assertEqual(clangd_info["status"], "setup_required")
+            self.assertIn("pwsh scripts/bootstrap.ps1", clangd_info["detail"])
+
     def test_toolchain_json_tracks_clangd_companion_and_replace_recovers_partial_install(self) -> None:
         manifest = json.loads((ROOT / "toolchain.json").read_text(encoding="utf-8"))
         llvm = next(c for c in manifest["components"] if c["name"] == "llvm-mingw")
@@ -131,17 +172,20 @@ class LspConfigTest(unittest.TestCase):
 
         with tempfile.TemporaryDirectory(prefix="resolute-lsp-partial-") as tmp:
             fake_root = Path(tmp).resolve()
+            private_tmp = fake_root / "private-tmp"
+            private_tmp.mkdir()
+            child_env = {"TEMP": str(private_tmp), "TMP": str(private_tmp)}
+
             (fake_root / "scripts").mkdir()
             shutil.copy2(SCRIPTS / "bootstrap.ps1", fake_root / "scripts" / "bootstrap.ps1")
+            shutil.copy2(SCRIPTS / "cpp-env.ps1", fake_root / "scripts" / "cpp-env.ps1")
 
-            # Build a tiny local archive carrying the probe and every companion including bin/clangd.exe.
             archive = fake_root / "llvm-mingw-fixture.zip"
             with zipfile.ZipFile(archive, "w") as zf:
                 zf.writestr("llvm-mingw/bin/clang.cmd", "@echo clang version 23.1.1\r\n")
                 for rel in llvm["companions"]:
                     zf.writestr(f"llvm-mingw/{rel}", "fixture")
-            # Serve the tiny local archive over loopback HTTP so bootstrap -Replace runs its full
-            # download, SHA-256 verification, extraction, and atomic swap path without network access.
+
             archive_bytes = archive.read_bytes()
             sha256 = hashlib.sha256(archive_bytes).hexdigest()
 
@@ -178,34 +222,56 @@ class LspConfigTest(unittest.TestCase):
                     if rel != "bin/clangd.exe":
                         (llvm_dir / rel).write_bytes(b"fixture")
 
-                partial = run_cmd(["pwsh", "-NoProfile", "-File", "scripts/bootstrap.ps1"], cwd=fake_root)
+                partial = run_cmd(["pwsh", "-NoProfile", "-File", "scripts/bootstrap.ps1"], cwd=fake_root, env=child_env)
                 self.assertNotEqual(partial.returncode, 0, "bootstrap must fail when bin/clangd.exe is missing")
                 combined = partial.stdout + partial.stderr
                 self.assertIn("bin/clangd.exe", combined)
                 self.assertIn("-Replace", combined)
 
-                # Re-running with -Replace restores the missing companion and makes the install complete.
-                replaced = run_cmd(["pwsh", "-NoProfile", "-File", "scripts/bootstrap.ps1", "-Replace"], cwd=fake_root)
+                cpp_env_partial = run_cmd(["pwsh", "-NoProfile", "-File", "scripts/cpp-env.ps1"], cwd=fake_root, env=child_env)
+                self.assertNotEqual(cpp_env_partial.returncode, 0, "cpp-env must fail when bin/clangd.exe is missing")
+                self.assertIn("bin/clangd.exe", cpp_env_partial.stdout + cpp_env_partial.stderr)
+
+                # Re-running with -Replace restores the missing companion and makes both checks pass.
+                replaced = run_cmd(["pwsh", "-NoProfile", "-File", "scripts/bootstrap.ps1", "-Replace"], cwd=fake_root, env=child_env)
                 self.assertEqual(replaced.returncode, 0, f"-Replace failed:\n{replaced.stdout}\n{replaced.stderr}")
                 self.assertTrue((llvm_dir / "bin" / "clangd.exe").is_file())
 
-                complete = run_cmd(["pwsh", "-NoProfile", "-File", "scripts/bootstrap.ps1"], cwd=fake_root)
+                complete = run_cmd(["pwsh", "-NoProfile", "-File", "scripts/bootstrap.ps1"], cwd=fake_root, env=child_env)
                 self.assertEqual(complete.returncode, 0, f"complete install should skip:\n{complete.stdout}\n{complete.stderr}")
                 self.assertIn("[SKIP]", complete.stdout)
+
+                cpp_env_ok = run_cmd(["pwsh", "-NoProfile", "-File", "scripts/cpp-env.ps1"], cwd=fake_root, env=child_env)
+                self.assertEqual(cpp_env_ok.returncode, 0, f"cpp-env should pass after -Replace:\n{cpp_env_ok.stdout}\n{cpp_env_ok.stderr}")
             finally:
                 server.shutdown()
                 server.server_close()
                 thread.join(timeout=5)
 
-    def test_normalize_uri_matches_windows_vscode_uri_format(self) -> None:
+    def test_normalize_uri_lexical_windows_and_malformed_safety(self) -> None:
         if os.name != "nt":
             self.skipTest("Windows drive-letter URI normalization test")
-        sample = Path("D:/GitHub/Resolute-SDK/scripts/todo-graph.py")
-        vscode_style = "file:///d%3A/GitHub/Resolute-SDK/scripts/todo-graph.py"
-        self.assertEqual(lsp_client.normalize_uri(vscode_style), sample.resolve().as_uri())
+        sample = (ROOT / "scripts" / "todo-graph.py").resolve()
+        sample_uri = sample.as_uri()
+        drive = sample.drive[0].lower()
+        rest = sample_uri.split(":", 2)[2]
+        vscode_style = f"file:///{drive}%3A{rest}"
+        self.assertEqual(lsp_client.normalize_uri(vscode_style), sample_uri)
 
-    def test_scratch_cpp_negative_and_recovery_with_pinned_clangd(self) -> None:
-        servers = {entry["name"]: entry for entry in lsp_table.load_servers(ROOT)}
+        # Drive-letter canonicalization must not depend on the drive volume existing.
+        self.assertEqual(
+            lsp_client.normalize_uri("file:///z%3A/example/probe.py"),
+            "file:///Z:/example/probe.py",
+        )
+        # Malformed authority must never raise and terminate the reader thread.
+        self.assertEqual(lsp_client.normalize_uri("file://[bad/probe.py"), "file://[bad/probe.py")
+        # UNC paths must normalize lexically without filesystem/network access.
+        self.assertEqual(
+            lsp_client.normalize_uri("file://nonexistent.invalid/share/probe.py"),
+            "file://nonexistent.invalid/share/probe.py",
+        )
+
+    def test_scratch_cli_negative_and_recovery_for_clangd_and_basedpyright(self) -> None:
         clangd_exe = (ROOT / "reskit" / "llvm-mingw" / "bin" / "clangd.exe").resolve()
         clangxx_exe = (ROOT / "reskit" / "llvm-mingw" / "bin" / "clang++.exe").resolve()
         self.assertTrue(clangd_exe.is_file(), f"missing {clangd_exe}")
@@ -216,77 +282,111 @@ class LspConfigTest(unittest.TestCase):
         self.assertIsNotNone(m, f"could not parse clangd version from: {ver.stdout}")
         expected_version = m.group(1)
 
-        with tempfile.TemporaryDirectory(prefix="resolute-clangd-probe-") as tmp:
+        with tempfile.TemporaryDirectory(prefix="resolute-lsp-cli-probe-") as tmp:
             proj = Path(tmp).resolve()
+            (proj / ".conclave").mkdir()
+            shutil.copy2(ROOT / ".conclave" / "lsp.json", proj / ".conclave" / "lsp.json")
             (proj / ".clangd").write_text("CompileFlags:\n  CompilationDatabase: build/debug\n", encoding="utf-8")
-            build_dir = proj / "build" / "debug"
-            build_dir.mkdir(parents=True)
-            src = proj / "probe.cpp"
-            compdb = [
-                {
-                    "directory": build_dir.as_posix(),
-                    "command": f'"{clangxx_exe.as_posix()}" -std=c++23 -c "{src.as_posix()}" -o probe.obj',
-                    "file": src.as_posix(),
-                }
-            ]
-            (build_dir / "compile_commands.json").write_text(json.dumps(compdb, indent=2), encoding="utf-8")
 
-            entry = dict(servers["clangd"])
-            entry["command"] = [str(clangd_exe), *servers["clangd"]["command"][1:]]
-            entry["settle"] = 1
+            # Link the SDK's pinned llvm-mingw into proj/reskit/llvm-mingw so the verbatim .conclave/lsp.json
+            # resolves reskit/llvm-mingw/bin/clangd.exe inside the scratch checkout.
+            (proj / "reskit").mkdir()
+            junction = proj / "reskit" / "llvm-mingw"
+            mk = run_cmd(["cmd", "/c", "mklink", "/J", str(junction), str((ROOT / "reskit" / "llvm-mingw").resolve())])
+            self.assertEqual(mk.returncode, 0, f"mklink /J failed: {mk.stdout}\n{mk.stderr}")
+            try:
+                build_dir = proj / "build" / "debug"
+                build_dir.mkdir(parents=True)
+                cpp_src = proj / "probe.cpp"
+                py_src = proj / "probe.py"
+                compdb = [
+                    {
+                        "directory": build_dir.as_posix(),
+                        "command": f'"{clangxx_exe.as_posix()}" -std=c++23 -c "{cpp_src.as_posix()}" -o probe.obj',
+                        "file": cpp_src.as_posix(),
+                    }
+                ]
+                (build_dir / "compile_commands.json").write_text(json.dumps(compdb, indent=2), encoding="utf-8")
 
-            # Negative case: deliberate syntax error on line 3.
-            src.write_text("#include <vector>\n\nint broken( { return 0; }\n", encoding="utf-8")
-            bad = lsp_client.run_server(entry, proj, [src], timeout=60)
-            self.assertEqual(bad["status"], "ok", f"clangd bad run failed: {bad}")
-            self.assertEqual(bad["files"], 1)
-            self.assertEqual(bad["unanswered"], [])
-            self.assertIn(f"clangd version {expected_version}", bad["stderr"])
-            self.assertIn("build/debug/compile_commands.json", bad["stderr"].replace("\\", "/"))
-            errors = [r for r in bad["rows"] if r["severity"] == "error" and r["file"] == "probe.cpp"]
-            self.assertTrue(
-                any(r["line"] == 3 for r in errors),
-                f"expected clangd error at probe.cpp:3, got: {bad['rows']}",
-            )
+                # Negative case: deliberate syntax errors in both C++ (line 3) and Python (line 2) via real CLI.
+                cpp_src.write_text("#include <vector>\n\nint broken( { return 0; }\n", encoding="utf-8")
+                py_src.write_text("value = 1\ndef broken(:\n    return value\n", encoding="utf-8")
 
-            # Recovery case: restore valid C++.
-            src.write_text("#include <vector>\n\nint ok() { std::vector<int> v{1, 2}; return static_cast<int>(v.size()); }\n", encoding="utf-8")
-            good = lsp_client.run_server(entry, proj, [src], timeout=60)
-            self.assertEqual(good["status"], "ok", f"clangd good run failed: {good}")
-            self.assertEqual(good["files"], 1)
-            self.assertEqual(good["unanswered"], [])
-            good_errors = [r for r in good["rows"] if r["severity"] == "error"]
-            self.assertEqual(good_errors, [], f"expected zero errors after restore, got: {good_errors}")
+                bad_cli = run_cmd(
+                    [
+                        sys.executable,
+                        str(SCRIPTS / "lsp-diagnostics.py"),
+                        "--root",
+                        str(proj),
+                        "--all",
+                        "--settle",
+                        "1",
+                        "--json",
+                        "probe.cpp",
+                        "probe.py",
+                    ],
+                    timeout=90,
+                )
+                self.assertEqual(bad_cli.returncode, 1, f"expected exit 1 on errors:\n{bad_cli.stdout}\n{bad_cli.stderr}")
+                bad = json.loads(bad_cli.stdout)
+                for srv in ("clangd", "basedpyright"):
+                    self.assertEqual(bad["servers"][srv]["status"], "ok", f"{srv} not ok: {bad['servers']}")
+                    self.assertEqual(bad["servers"][srv]["files"], 1)
+                    self.assertEqual(bad["servers"][srv]["unanswered"], [])
+                cpp_errs = [d for d in bad["diagnostics"] if d["server"] == "clangd" and d["severity"] == "error" and d["file"] == "probe.cpp"]
+                py_errs = [d for d in bad["diagnostics"] if d["server"] == "basedpyright" and d["severity"] == "error" and d["file"] == "probe.py"]
+                self.assertTrue(any(d["line"] == 3 for d in cpp_errs), f"expected clangd error at probe.cpp:3, got: {cpp_errs}")
+                self.assertTrue(any(d["line"] == 2 for d in py_errs), f"expected basedpyright error at probe.py:2, got: {py_errs}")
 
-    def test_scratch_python_negative_and_recovery_with_basedpyright(self) -> None:
-        servers = {entry["name"]: entry for entry in lsp_table.load_servers(ROOT)}
-        entry = dict(servers["basedpyright"])
-        entry["settle"] = 1
+                # Recovery case: restore both files and verify exit 0 + verbose clangd version & compdb.
+                cpp_src.write_text("#include <vector>\n\nint ok() { std::vector<int> v{1, 2}; return static_cast<int>(v.size()); }\n", encoding="utf-8")
+                py_src.write_text("value = 1\ndef ok() -> int:\n    return value\n", encoding="utf-8")
 
-        with tempfile.TemporaryDirectory(prefix="resolute-pyright-probe-") as tmp:
-            proj = Path(tmp).resolve()
-            src = proj / "probe.py"
+                good_cli = run_cmd(
+                    [
+                        sys.executable,
+                        str(SCRIPTS / "lsp-diagnostics.py"),
+                        "--root",
+                        str(proj),
+                        "--all",
+                        "--settle",
+                        "1",
+                        "--json",
+                        "probe.cpp",
+                        "probe.py",
+                    ],
+                    timeout=90,
+                )
+                self.assertEqual(good_cli.returncode, 0, f"expected exit 0 after restore:\n{good_cli.stdout}\n{good_cli.stderr}")
+                good = json.loads(good_cli.stdout)
+                for srv in ("clangd", "basedpyright"):
+                    self.assertEqual(good["servers"][srv]["status"], "ok")
+                    self.assertEqual(good["servers"][srv]["files"], 1)
+                    self.assertEqual(good["servers"][srv]["unanswered"], [])
+                self.assertEqual(good["failing"], 0)
 
-            # Negative case: deliberate syntax error on line 2.
-            src.write_text("value = 1\ndef broken(:\n    return value\n", encoding="utf-8")
-            bad = lsp_client.run_server(entry, proj, [src], timeout=60)
-            self.assertEqual(bad["status"], "ok", f"basedpyright bad run failed: {bad}")
-            self.assertEqual(bad["files"], 1)
-            self.assertEqual(bad["unanswered"], [])
-            errors = [r for r in bad["rows"] if r["severity"] == "error" and r["file"] == "probe.py"]
-            self.assertTrue(
-                any(r["line"] == 2 for r in errors),
-                f"expected basedpyright error at probe.py:2, got: {bad['rows']}",
-            )
-
-            # Recovery case: restore valid Python.
-            src.write_text("value = 1\ndef ok() -> int:\n    return value\n", encoding="utf-8")
-            good = lsp_client.run_server(entry, proj, [src], timeout=60)
-            self.assertEqual(good["status"], "ok", f"basedpyright good run failed: {good}")
-            self.assertEqual(good["files"], 1)
-            self.assertEqual(good["unanswered"], [])
-            good_errors = [r for r in good["rows"] if r["severity"] == "error"]
-            self.assertEqual(good_errors, [], f"expected zero errors after restore, got: {good_errors}")
+                verbose_cli = run_cmd(
+                    [
+                        sys.executable,
+                        str(SCRIPTS / "lsp-diagnostics.py"),
+                        "--root",
+                        str(proj),
+                        "--server",
+                        "clangd",
+                        "--settle",
+                        "1",
+                        "--verbose",
+                        "probe.cpp",
+                    ],
+                    timeout=90,
+                )
+                self.assertEqual(verbose_cli.returncode, 0, f"verbose clangd failed:\n{verbose_cli.stdout}\n{verbose_cli.stderr}")
+                combined_verbose = (verbose_cli.stdout + verbose_cli.stderr).replace("\\", "/")
+                self.assertIn(f"clangd version {expected_version}", combined_verbose)
+                self.assertIn("build/debug/compile_commands.json", combined_verbose)
+            finally:
+                if junction.exists():
+                    os.rmdir(junction)
 
 
 if __name__ == "__main__":
