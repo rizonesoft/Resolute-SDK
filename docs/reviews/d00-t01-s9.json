@@ -174,3 +174,53 @@ LENS plan: findings
 HIGHEST: P1  
 PLAN: gaps  
 OVERALL: needs-attention
+
+## Round 2: astra (`gpt-6.2-astra` via `codex`)
+
+- Writer: agy
+- Run: 2026-12-01T08:21:17Z
+- Candidate: d2e05eb9319933320667efcb15131c3b6de9fd66
+- Effort: medium
+- Lenses: adversarial, integration, source-defect, consistency, quality, optimization
+- Lines: 39
+- Digest: 66c65032a0a00b6a
+
+### adversarial: needs-attention
+
+1. **P1** `scripts/lib/conformance_config.py:312` accepts a source directory as a recursive deletion target. **Path:** A consumer maintainer sets `build_dirs` to `["src"]` in `conformance.json` and runs `--repro-check`. The first cleanup deletes the source tree, including uncommitted files, before the build starts. **Evidence:** ran a read-only `python -B` probe against RegStudio’s manifest with that substitution in memory. The loader returned `accepted ['src']`. Traced the accepted value from `scripts/conformance-check.py:938` to `shutil.rmtree` at line 962. No deletion was executed.
+2. **P2** `scripts/conformance-check.py:938` reuses paths validated before the first build. **Path:** A build command recreates an intermediate directory as a junction to a shared output location. If a declared build directory lies beneath that junction, the second cleanup can delete a directory outside the consumer root. **Evidence:** traced validation at `scripts/lib/conformance_config.py:312`, the build invocation at `scripts/conformance-check.py:984`, and the consecutive `build_and_hash()` calls at lines 994 and 995. The second cleanup reconstructs the path without rechecking containment.
+
+### integration: needs-attention
+
+3. **P1** `scripts/profile-check.py:365` checks only owners already present in the snapshot. **Path:** A profile maintainer adds a clause owner or omits a required owner while refreshing the snapshot. `--check-owners` can certify the snapshot even though a standalone consumer cannot resolve that owner. **Evidence:** ran `profile-check.py`’s `main(["--check-owners", "--todo-root", "."])` in a read-only Python harness with a snapshot entry omitted and graph responses supplied in memory. It printed `docs/conformance-owners.json matches live graph` and returned `0`. The second check at line 414 resolves profile references against the live graph again, so it cannot detect missing snapshot coverage.
+4. **P2** `scripts/lib/conformance_config.py:231` compares Windows paths as case-sensitive strings. **Path:** A consumer changes only the capitalization of `dist_dir` on a default Windows checkout. Both CLIs then reject the manifest before running their checks. **Evidence:** ran the loader against RegStudio’s manifest with only the directory spelling changed to `BUILD/RELEASE/BIN` for the coverage check. It reported that the directory `does not cover shipped path 'build/release/bin/RegStudio.exe'`.
+5. **P2** `scripts/lib/conformance_config.py:249` accepts `command_id: null` for present Preferences because it checks key membership. **Path:** A consumer enables Preferences while leaving its nullable command field empty. Conformance accepts the declaration, and smoke discovers the missing command only after launch. **Evidence:** ran the loader with `{"present": true, "command_id": null}`. It returned `{'present': True, 'command_id': None}`. `scripts/smoke-run.py:1356` substitutes zero, leading to the late failure at line 1360.
+6. **P2** `scripts/smoke-run.py:140` removes literal ampersands from displayed menu labels. **Path:** A tool uses a Win32 menu label such as `R&&D`, displayed as `R&D`. A stale manifest declaring `RD` can pass binding verification if the command ID matches. **Evidence:** ran the candidate’s `_norm_menu_label` on `R&&D` and `RD`. Both returned `rd`, which the comparison at line 182 treats as a match.
+
+### source-defect: needs-attention
+
+7. **P3** `todo/00-workspace/TODO-01-standalone-sdk.md:256` still specifies “15 gates total.” The base already has 14 gates, and the candidate adds four. Compare that sentence with the 18-gate contract in `AGENTS.md` and the four new entries starting at `scripts/check-all.ps1:280`.
+
+### consistency: needs-attention
+
+8. **P2** `scripts/profile-check.py:359` parses the owner snapshot outside the shared loader’s error handling. **Path:** A partial write truncates `docs/conformance-owners.json`, or Windows denies the read. The freshness command emits a traceback instead of the named refusal used for the same file by standalone resolution. **Evidence:** traced `read_text` and `json.loads` at line 359 to the caller at line 398, which catches only `ConfigError`. Compare the handling of `OSError` and `JSONDecodeError` in `scripts/lib/conformance_config.py:385`.
+9. **P3** `scripts/check-all.ps1:30` still describes `-ListGates` as printing a 14-gate plan. Reading the parameter help and listing the gates gives two different counts.
+10. **P3** `docs/conformance-profile.md:147` presents `command_id` as optional for both surfaces. A consumer following that table can declare Preferences present without the command that the loader now requires. Compare the table with `scripts/lib/conformance_config.py:249`.
+
+### quality: needs-attention
+
+11. **P2** `scripts/tests/test_conformance_smoke.py:895` omits the required failed-dismissal case for Preferences. **Path:** Smoke can regress to reporting success when a correctly titled Preferences dialog remains open. **Evidence:** traced the fixture modes through line 900. They cover an ignored command and a wrong title, but no mode opens a matching dialog that resists dismissal. Changing the unsuccessful-dismissal verdict at `scripts/smoke-run.py:1393` to `pass` would leave these assertions green. Section 9 explicitly requires this case through `main()`.
+12. **P3** `scripts/smoke-run.py:131` handles a string-valued menu path that the shared loader rejects at `scripts/lib/conformance_config.py:120`. A consumer using `"Help > About"` fails validation before reaching that branch. The fallback makes the accepted manifest format harder to determine.
+
+### optimization: needs-attention
+
+13. **P3** `scripts/profile-check.py:414` creates a second live resolver immediately after freshness verification. Both resolvers cache separately, and each cache miss launches a Python graph process. A read-only call-count probe of `main(["--check-owners", "--todo-root", "."])` measured **47 subprocess requests for 24 distinct snapshot owners** on the current profile. Sharing the resolver would eliminate 23 repeat requests on each successful check.
+
+LENS adversarial: findings  
+LENS integration: findings  
+LENS source-defect: findings  
+LENS consistency: findings  
+LENS quality: findings  
+LENS optimization: findings  
+HIGHEST: P1  
+OVERALL: needs-attention

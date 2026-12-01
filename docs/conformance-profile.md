@@ -144,7 +144,7 @@ Every consumer repository (the Resolute launcher or a standalone tool repository
 | `tools.<Name>.budget` | yes | Positive integer byte budget for the tool's shipped set. |
 | `tools.<Name>.tidy_target` | yes | Matching target name in `todo/.tidy-baseline` (or `null` when not yet baselined). |
 | `tools.<Name>.shipped` | yes | Non-empty list of shipped relative paths (must include `exe`). |
-| `tools.<Name>.surfaces` | yes | Object with `about` and `preferences`, each `{ "present": bool, "command_id": int? }`. |
+| `tools.<Name>.surfaces` | yes | Object with `about` and `preferences`, each `{ "present": bool, "command_id": int? }` (`command_id` is required when `preferences.present` is `true`). |
 | `cmake_lists` | no | Optional explicit list of consumer `CMakeLists.txt` files to scan. |
 | `test_artifacts` | no | Optional list of test-only executable paths excluded from shipped checks. |
 | `build_command` | no | Optional argv list run by `conformance-check.py --repro-check` to build Release. |

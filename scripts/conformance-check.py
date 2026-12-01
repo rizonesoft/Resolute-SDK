@@ -935,12 +935,24 @@ def repro_check(root: Path) -> int:
         for exe in exes:
             exe.unlink(missing_ok=True)
         if cfg.get("build_dirs"):
-            trees = [root / rel for rel in cfg["build_dirs"]]
+            tree_rels = list(cfg["build_dirs"])
+            trees = []
+            for rel in tree_rels:
+                try:
+                    trees.append(_cc.assert_inside_root(root, rel, f"repro build_dir '{rel}'"))
+                except _cc.ConfigError as exc:
+                    raise Refusal(str(exc)) from None
         else:
-            trees = [root / "build" / "release", root / "build" / "debug"]
+            trees = [
+                _cc.assert_inside_root(root, "build/release", "repro build/release"),
+                _cc.assert_inside_root(root, "build/debug", "repro build/debug"),
+            ]
             ext = root / "extensions"
             if ext.is_dir():
-                trees += [d / "build" for d in ext.iterdir() if d.is_dir()]
+                for d in ext.iterdir():
+                    if d.is_dir():
+                        rel = f"extensions/{d.name}/build"
+                        trees.append(_cc.assert_inside_root(root, rel, f"repro {rel}"))
         import stat as _stat
         import time
 

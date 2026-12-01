@@ -129,15 +129,15 @@ def surface_menu_path(name, surface: str) -> list[str] | None:
         val = spec["surfaces"].get(surface, {}).get("menu")
         if isinstance(val, list) and val and all(isinstance(x, str) and x.strip() for x in val):
             return [x.strip() for x in val]
-        if isinstance(val, str) and val.strip():
-            return [p.strip() for p in val.split(">") if p.strip()]
     return None
 
 
 def _norm_menu_label(raw: str) -> str:
-    # Strip Win32 '&' accelerator markers and shortcut tab suffix ("\tCtrl+...")
+    # Strip shortcut tab suffix ("\tCtrl+...") and convert Win32 mnemonics:
+    # '&&' -> literal '&', single '&X' -> 'X'.
     head = raw.split("\t", 1)[0]
-    return re.sub(r"\s+", " ", head.replace("&", "").strip()).lower()
+    unescaped = re.sub(r"&(.)", r"\1", head)
+    return re.sub(r"\s+", " ", unescaped.strip()).lower()
 
 
 def verify_menu_binding(hwnd, menu_path: list[str] | str, expected_cmd_id: int) -> str | None:

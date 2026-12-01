@@ -226,9 +226,11 @@ def load_conformance_config(
             shipped.append(rel)
         if exe not in shipped:
             raise ConfigError(f"{where}.shipped: must include exe {exe!r}")
-        dist_prefix = dist_dir + "/"
+        dist_cmp = dist_dir.lower() if os.name == "nt" else dist_dir
+        dist_prefix = dist_cmp + "/"
         for rel in shipped:
-            if rel != dist_dir and not rel.startswith(dist_prefix):
+            rel_cmp = rel.lower() if os.name == "nt" else rel
+            if rel_cmp != dist_cmp and not rel_cmp.startswith(dist_prefix):
                 raise ConfigError(
                     f"{where}.dist_dir: {dist_dir!r} does not cover shipped path {rel!r}"
                 )
@@ -246,8 +248,10 @@ def load_conformance_config(
             k: _validate_surface_entry(raw_surfaces[k], f"{where}.surfaces.{k}")
             for k in sorted(REQUIRED_SURFACE_KEYS)
         }
-        if surfaces["preferences"]["present"] and "command_id" not in surfaces["preferences"]:
-            raise ConfigError(f"{where}.surfaces.preferences: command_id is required when present is true")
+        if surfaces["preferences"]["present"] and not isinstance(surfaces["preferences"].get("command_id"), int):
+            raise ConfigError(
+                f"{where}.surfaces.preferences: positive integer command_id is required when present is true"
+            )
 
         spec: dict[str, object] = {
             "target": target.strip(),
@@ -306,10 +310,25 @@ def load_conformance_config(
         raw_bd = data["build_dirs"]
         if not isinstance(raw_bd, list) or not raw_bd:
             raise ConfigError(f"{cfg_path}: 'build_dirs' must be a non-empty list of relative paths")
+        protected: list[str] = [".git", "scripts", "todo", "conformance.json"]
+        for tspec in tools.values():
+            protected.append(str(tspec["source_dir"]))
+            for cm in tspec.get("cmake_lists", ()):
+                protected.append(str(cm))
+        for cm in top_cmake_lists or ():
+            protected.append(str(cm))
+        norm_cmp = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
+        protected_cmp = [norm_cmp(p) for p in protected]
         build_dirs = []
         for idx, item in enumerate(raw_bd):
             rel = normalize_rel_path(item, f"build_dirs[{idx}]")
             assert_inside_root(root, rel, f"build_dirs[{idx}]")
+            rel_c = norm_cmp(rel)
+            for p_raw, p_c in zip(protected, protected_cmp):
+                if rel_c == p_c or rel_c.startswith(p_c + "/") or p_c.startswith(rel_c + "/"):
+                    raise ConfigError(
+                        f"{cfg_path}: build_dirs[{idx}] ({rel!r}) overlaps protected path {p_raw!r}"
+                    )
             build_dirs.append(rel)
 
     return {

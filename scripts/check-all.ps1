@@ -27,7 +27,7 @@
     Optional git base revision forwarded to scripts/tidy-ratchet.py --base.
 
 .PARAMETER PrintPlanJson
-    Print the resolved 14-gate execution plan as JSON and exit 0 without
+    Print the resolved 18-gate execution plan as JSON and exit 0 without
     running any gate (used by tests to verify exact executables and args).
 
 .PARAMETER RepoRoot

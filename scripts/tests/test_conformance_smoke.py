@@ -831,6 +831,8 @@ class SmokeCliTests(unittest.TestCase):
             "        if cid == 4002:\n"
             "            if MODE == 'pref-ignore':\n"
             "                return 0\n"
+            "            if MODE == 'pref-undismissable':\n"
+            "                user32.MessageBoxW(hwnd, 'prefs', 'Preferences', 4); return 0\n"
             "            title = 'WrongPrefTitle' if MODE == 'pref-wrong-title' else 'Preferences'\n"
             "            user32.MessageBoxW(hwnd, 'prefs', title, 0); return 0\n"
             "    if msg == WM_CLOSE:\n"
@@ -878,6 +880,7 @@ class SmokeCliTests(unittest.TestCase):
         saved_timeouts = dict(smoke_mod.TIMEOUTS)
         try:
             smoke_mod.TIMEOUTS["dialog"] = 2.0
+            smoke_mod.TIMEOUTS["message"] = 1.5
 
             def run_mode(mode: str) -> tuple[int, str]:
                 smoke_mod.real_tools = lambda only=None, flavor="Release": [
@@ -892,12 +895,16 @@ class SmokeCliTests(unittest.TestCase):
             self.assertIn("| MenuApp | about | pass |", rep_ok)
             self.assertIn("| MenuApp | preferences | pass |", rep_ok)
 
+            self.assertEqual(smoke_mod._norm_menu_label("R&&D\tCtrl+R"), "r&d")
+            self.assertEqual(smoke_mod._norm_menu_label("&File\tAlt+F"), "file")
+
             for bad_mode, step, needle in (
                 ("menu-missing", "about", "missing"),
                 ("menu-disabled", "about", "is disabled"),
                 ("menu-misbound", "about", "binds to command 4999"),
                 ("pref-ignore", "preferences", "did not appear"),
                 ("pref-wrong-title", "preferences", "did not contain"),
+                ("pref-undismissable", "preferences", "did not dismiss"),
             ):
                 rc_b, rep_b = run_mode(bad_mode)
                 self.assertEqual(rc_b, 1, f"{bad_mode}: {rep_b}")
@@ -909,6 +916,50 @@ class SmokeCliTests(unittest.TestCase):
             smoke_mod._set_root(saved_root)
             smoke_mod.SMOKE_DIR = saved_smoke
             smoke_mod.PREV_DIR = saved_prev
+
+    def test_round1_config_and_owners_hardening(self) -> None:
+        # #1: build_dirs overlapping source_dirs is refused.
+        c_overlap = self.tmp / "overlap-build-dirs"
+        _make_consumer_fixture(c_overlap)
+        cfg = json.loads((c_overlap / "conformance.json").read_text(encoding="utf-8"))
+        cfg["build_dirs"] = ["src"]
+        (c_overlap / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        with self.assertRaises(cc.ConfigError) as ctx:
+            cc.load_conformance_config(c_overlap)
+        self.assertIn("protected path", str(ctx.exception))
+
+        # #4: case-insensitive dist_dir coverage on Windows.
+        c_case = self.tmp / "case-dist-dir"
+        _make_consumer_fixture(c_case, dist_dir_rel="BUILD/RELEASE/BIN")
+        loaded = cc.load_conformance_config(c_case)
+        self.assertEqual(loaded["tools"]["WidgetTool"]["dist_dir"], "BUILD/RELEASE/BIN")
+
+        # #5: preferences.present=true with command_id=null is refused.
+        c_pref_null = self.tmp / "pref-null-cid"
+        _make_consumer_fixture(c_pref_null)
+        cfg_p = json.loads((c_pref_null / "conformance.json").read_text(encoding="utf-8"))
+        cfg_p["tools"]["WidgetTool"]["surfaces"]["preferences"] = {"present": True, "command_id": None}
+        (c_pref_null / "conformance.json").write_text(json.dumps(cfg_p), encoding="utf-8")
+        with self.assertRaises(cc.ConfigError) as ctx_p:
+            cc.load_conformance_config(c_pref_null)
+        self.assertIn("command_id", str(ctx_p.exception))
+
+        # #3: --check-owners refuses a snapshot missing a profile clause owner.
+        prof_mod = _load_module("sdk_profile_check_owners_test", PROFILE_SCRIPT)
+        snap = json.loads((SDK_ROOT / "docs" / "conformance-owners.json").read_text(encoding="utf-8"))
+        first_owner = next(iter(snap["owners"]))
+        del snap["owners"][first_owner]
+        bad_snap = self.tmp / "missing-owner.json"
+        bad_snap.write_text(json.dumps(snap), encoding="utf-8")
+        mismatches = prof_mod.check_owners_freshness(
+            SDK_ROOT,
+            live_resolve=lambda ref: snap["owners"].get(ref, "open"),
+            owners_path=bad_snap,
+        )
+        self.assertTrue(
+            any("missing from" in m and first_owner in m for m in mismatches),
+            f"expected missing-owner mismatch for {first_owner}, got {mismatches}",
+        )
 
     def test_no_legacy_tool_references_in_sdk_scripts(self) -> None:
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0

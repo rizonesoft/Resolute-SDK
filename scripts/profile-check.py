@@ -348,20 +348,51 @@ def self_test():
     return 0
 
 
-def check_owners_freshness(todo_root: Path) -> list[str]:
-    """Compare docs/conformance-owners.json statuses and moved destinations against todo_root."""
+OWNERS_FILE = REPO / "docs" / "conformance-owners.json"
+
+
+def _profile_owner_refs(profile_text: str) -> set[str]:
+    owners: set[str] = set()
+    for line in profile_text.split("\n"):
+        if CLAUSE_ROW.match(line):
+            row = cells(line)
+            if len(row) == 6 and SECTION_REF.match(row[5]):
+                owners.add(row[5])
+    return owners
+
+
+def check_owners_freshness(
+    todo_root: Path,
+    profile_text: str | None = None,
+    live_resolve=None,
+    live_moved: dict[str, str] | None = None,
+    owners_path: Path | None = None,
+) -> list[str]:
+    """Compare docs/conformance-owners.json statuses, moved destinations, and profile owner coverage against todo_root."""
     import json as _json
 
     sdk_root = Path(__file__).resolve().parent.parent
-    owners_path = sdk_root / "docs" / "conformance-owners.json"
-    if not owners_path.is_file():
-        return [f"missing {owners_path}"]
-    data = _json.loads(owners_path.read_text(encoding="utf-8"))
-    snap_owners = data.get("owners", {})
+    manifest_path = owners_path if owners_path is not None else OWNERS_FILE
+    if not manifest_path.is_file():
+        raise _cc.ConfigError(f"missing authoritative owner manifest {manifest_path}")
+    try:
+        data = _json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, _json.JSONDecodeError) as exc:
+        raise _cc.ConfigError(f"cannot load {manifest_path}: {exc}") from exc
+    if not isinstance(data, dict) or data.get("schema_version") != 1 or not isinstance(data.get("owners"), dict):
+        raise _cc.ConfigError(f"invalid schema in {manifest_path}")
+    snap_owners = data["owners"]
     snap_moved = data.get("moved_to", {}) if isinstance(data.get("moved_to"), dict) else {}
-    live_moved: dict[str, str] = {}
-    live_resolve = _cc.make_owner_resolver(sdk_root, todo_root=todo_root, moved_details=live_moved)
+    if live_moved is None:
+        live_moved = {}
+    if live_resolve is None:
+        live_resolve = _cc.make_owner_resolver(sdk_root, todo_root=todo_root, moved_details=live_moved)
     drift: list[str] = []
+    if profile_text is None and PROFILE.is_file():
+        profile_text = PROFILE.read_text(encoding="utf-8")
+    if profile_text is not None:
+        for ref in sorted(_profile_owner_refs(profile_text) - set(snap_owners)):
+            drift.append(f"profile owner {ref} is missing from {manifest_path.name}")
     for ref, expected_state in sorted(snap_owners.items()):
         actual_state = live_resolve(ref)
         if actual_state != expected_state:
@@ -389,12 +420,35 @@ def main(argv):
     if args.self_test:
         return self_test()
 
+    profile_path = Path(args.profile).resolve() if args.profile else PROFILE
+    if not profile_path.exists():
+        print(f"profile-check: {profile_path} does not exist")
+        return 2
+    profile_text = profile_path.read_text(encoding="utf-8")
+
+    live_moved: dict[str, str] = {}
+    sdk_root = Path(__file__).resolve().parent.parent
+    try:
+        shared_resolve = _cc.make_owner_resolver(
+            sdk_root,
+            todo_root=Path(args.todo_root) if args.todo_root else None,
+            moved_details=live_moved,
+        )
+    except _cc.ConfigError as exc:
+        print(f"profile-check: {exc}")
+        return 1
+
     if args.check_owners:
         if not args.todo_root:
             print("profile-check: --check-owners requires --todo-root <path>")
             return 2
         try:
-            drift = check_owners_freshness(Path(args.todo_root))
+            drift = check_owners_freshness(
+                Path(args.todo_root),
+                profile_text=profile_text,
+                live_resolve=shared_resolve,
+                live_moved=live_moved,
+            )
         except _cc.ConfigError as exc:
             print(f"profile-check: {exc}")
             return 1
@@ -405,19 +459,12 @@ def main(argv):
             return 1
         print("profile-check: docs/conformance-owners.json matches live graph")
 
-    profile_path = Path(args.profile).resolve() if args.profile else PROFILE
-    if not profile_path.exists():
-        print(f"profile-check: {profile_path} does not exist")
-        return 2
+    def resolver(ref: str, cache: dict) -> bool:
+        if ref not in cache:
+            cache[ref] = shared_resolve(ref) is not None
+        return cache[ref]
 
-    try:
-        resolver = make_resolver(Path(args.todo_root) if args.todo_root else None)
-    except _cc.ConfigError as exc:
-        print(f"profile-check: {exc}")
-        return 1
-
-    problems, clauses, defects, cache = evaluate(
-        profile_path.read_text(encoding="utf-8"), resolver)
+    problems, clauses, defects, cache = evaluate(profile_text, resolver)
 
     if problems:
         print(f"profile-check: {len(problems)} problem(s) in {profile_path}")
