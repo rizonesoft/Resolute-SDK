@@ -1144,13 +1144,65 @@ class SmokeCliTests(unittest.TestCase):
         self.assertEqual(r_rel.returncode, 0, r_rel.stdout + r_rel.stderr)
         self.assertIn("repro identical across two clean builds", r_rel.stdout)
 
-        # Bare command name in build_command[0] uses PATH, never shadowed by a stray file in consumer root.
+        # Bare command name in build_command[0] resolves from PATH (not checkout cwd), even with a decoy in consumer root.
         c_shadow = self.tmp / "repro-bare-no-shadow"
-        _make_consumer_fixture(c_shadow, build_command=["definitely_nonexistent_bare_tool_xyz"])
-        (c_shadow / "definitely_nonexistent_bare_tool_xyz").write_text("decoy", encoding="utf-8")
-        r_sh = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_shadow), "--repro-check"], cwd=self.third_cwd)
-        self.assertNotEqual(r_sh.returncode, 0)
-        self.assertIn("not found", r_sh.stdout + r_sh.stderr)
+        path_bin = self.tmp / "fake-path-bin"
+        path_bin.mkdir()
+        _make_consumer_fixture(c_shadow, build_command=["resolute_path_builder.cmd"])
+        # Decoy in consumer root would fail with exit 99 if executed.
+        (c_shadow / "resolute_path_builder.cmd").write_text("@echo off\r\nexit /b 99\r\n", encoding="utf-8")
+        # Real builder on PATH produces deterministic exe.
+        (path_bin / "resolute_path_builder.cmd").write_text(
+            f'@echo off\r\n"{sys.executable}" -c "from pathlib import Path; '
+            "p = Path('build/release/bin/WidgetTool.exe'); p.parent.mkdir(parents=True, exist_ok=True); "
+            "p.write_bytes(b'PATH-BUILDER-OK')\"\r\n",
+            encoding="utf-8",
+        )
+        env_path = dict(os.environ)
+        env_path["PATH"] = str(path_bin) + os.pathsep + env_path.get("PATH", "")
+        r_sh = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(c_shadow), "--repro-check"],
+            cwd=c_shadow,
+            env=env_path,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(r_sh.returncode, 0, f"checkout decoy shadowed PATH builder: {r_sh.stdout + r_sh.stderr}")
+        self.assertIn("repro identical across two clean builds", r_sh.stdout)
+
+        # Case-variant tracked executable on Windows: index has WidgetTool.exe, disk/manifest has WIDGETTOOL.EXE.
+        c_icase = self.tmp / "repro-tracked-icase"
+        ic_builder = c_icase / "noop_build.py"
+        _make_consumer_fixture(
+            c_icase,
+            exe_rel="build/release/bin/WidgetTool.exe",
+            build_command=[sys.executable, str(ic_builder)],
+        )
+        ic_builder.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        ic_exe = c_icase / "build" / "release" / "bin" / "WidgetTool.exe"
+        ic_exe.write_bytes(b"ICASE-V1")
+        for cmd in (
+            ["git", "init"],
+            ["git", "config", "user.email", "test@example.com"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "add", "build/release/bin/WidgetTool.exe"],
+        ):
+            gp = subprocess.run(cmd, cwd=c_icase, capture_output=True, text=True, creationflags=creationflags)
+            self.assertEqual(gp.returncode, 0, gp.stdout + gp.stderr)
+        # Rename on disk to uppercase and edit locally so disk spelling differs from Git index.
+        ic_upper = c_icase / "build" / "release" / "bin" / "WIDGETTOOL.EXE"
+        ic_tmp = c_icase / "build" / "release" / "bin" / "WidgetTool.tmp"
+        ic_exe.rename(ic_tmp)
+        ic_tmp.rename(ic_upper)
+        ic_upper.write_bytes(b"ICASE-LOCAL-EDIT")
+        cfg_ic = json.loads((c_icase / "conformance.json").read_text(encoding="utf-8"))
+        cfg_ic["build_dirs"] = ["scratch_obj"]
+        (c_icase / "conformance.json").write_text(json.dumps(cfg_ic), encoding="utf-8")
+        r_ic = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_icase), "--repro-check"], cwd=self.third_cwd)
+        self.assertNotEqual(r_ic.returncode, 0, r_ic.stdout + r_ic.stderr)
+        self.assertIn("git-tracked", r_ic.stdout + r_ic.stderr)
+        self.assertEqual(ic_upper.read_bytes(), b"ICASE-LOCAL-EDIT")
 
         # Nested git repo (submodule-like) inside consumer: tracked exe inside nested repo is refused before unlink.
         c_sub = self.tmp / "repro-nested-subrepo"

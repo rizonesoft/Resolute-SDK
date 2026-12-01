@@ -934,8 +934,38 @@ def repro_check(root: Path) -> int:
                 exe_probe = resolved_prog
             else:
                 exe_probe = None
+        elif p_prog.is_absolute():
+            exe_probe = p_prog if p_prog.is_file() else None
         else:
-            exe_probe = shutil.which(prog) or (p_prog if p_prog.is_absolute() and p_prog.is_file() else None)
+            # Resolve bare command names strictly from PATH directories (never cwd/checkout)
+            # and substitute the absolute path so Windows CreateProcess cannot resolve a
+            # shadowing executable from the consumer root.
+            import os as _os
+
+            exe_probe = None
+            exts = (
+                [e.strip() for e in _os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e.strip()]
+                if sys.platform == "win32"
+                else [""]
+            )
+            has_ext = bool(p_prog.suffix)
+            for raw_dir in _os.environ.get("PATH", "").split(_os.pathsep):
+                d_str = raw_dir.strip().strip('"')
+                if not d_str or d_str in (".", "./", ".\\"):
+                    continue
+                d_path = Path(d_str)
+                if not d_path.is_dir():
+                    continue
+                candidates = [d_path / prog] if has_ext else [d_path / (prog + ext) for ext in exts]
+                if not has_ext and sys.platform == "win32":
+                    candidates.insert(0, d_path / prog)
+                for cand in candidates:
+                    if cand.is_file():
+                        exe_probe = cand.resolve()
+                        build_cmd[0] = str(exe_probe)
+                        break
+                if exe_probe is not None:
+                    break
         if not exe_probe:
             raise Refusal(
                 f"repro check build_command executable not found: {build_cmd[0]!r}; existing builds left untouched"

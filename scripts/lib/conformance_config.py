@@ -91,7 +91,9 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
     for seg in norm.split("/"):
         cur = cur / seg
         is_junc = hasattr(cur, "is_junction") and cur.is_junction()
-        if cur.is_symlink() or is_junc or (cur.exists() and cur.resolve() != cur):
+        if cur.is_symlink() or is_junc or (
+            cur.exists() and os.path.normcase(str(cur.resolve())) != os.path.normcase(str(cur))
+        ):
             raise ConfigError(
                 f"{field}: {rel_path!r} traverses a symlink or junction at {cur}; refusing to delete linked directories"
             )
@@ -114,13 +116,17 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
     if not git_roots:
         return
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    norm_cmp = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
     for git_root in git_roots:
         try:
             git_rel = resolved.relative_to(git_root).as_posix()
         except ValueError:
             continue
+        # Query the full Git index without a pathspec and compare using the platform's
+        # path identity (case-insensitive on Windows) so on-disk casing differences vs
+        # index entries can never bypass tracked-asset protection.
         proc = subprocess.run(
-            ["git", "-C", str(git_root), "ls-files", "-z", "--", git_rel],
+            ["git", "-C", str(git_root), "ls-files", "-z"],
             capture_output=True,
             creationflags=creationflags,
         )
@@ -129,7 +135,15 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             raise ConfigError(
                 f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})"
             )
-        tracked = [p for p in proc.stdout.decode("utf-8", errors="replace").split("\0") if p]
+        target_c = norm_cmp(git_rel)
+        target_prefix = target_c + "/"
+        tracked: list[str] = []
+        for entry in proc.stdout.decode("utf-8", errors="replace").split("\0"):
+            if not entry:
+                continue
+            e_c = norm_cmp(entry)
+            if e_c == target_c or e_c.startswith(target_prefix) or target_c.startswith(e_c + "/"):
+                tracked.append(entry)
         if tracked:
             sample = ", ".join(tracked[:3])
             more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
