@@ -205,7 +205,7 @@ The lsp kit resolved `clangd` from Visual Studio, which is a different LLVM from
 
 ## 7. Brand Asset Check in the Gates
 
-`brand/build.py --check` fails when a tracked asset differs from what the script builds. Until a gate runs it, an asset edited by hand drifts from the identity `DESIGN.md` section 15 states.
+`brand/build.py --check` fails when a tracked asset differs from what the script builds. Until a gate runs it, an asset edited by hand drifts from the identity `DESIGN.md` section 15 states. **Corrected 2026-12-01:** `scripts/check-all.ps1` runs `brand assets` using `$TestPython` (system `PATH` Python with `brand/requirements.txt` installed, not stdlib-only `reskit/python/python.exe`) right after `design lint`, raising the suite from 13 to 14 gates (updating `scripts/check-all.ps1`, `AGENTS.md`, and `scripts/tests/test_check_all.py`); the one-byte mutation and restore proof runs in an isolated temporary copy of `brand/` inside `scripts/tests/test_check_all.py` so tracked assets are never modified in place, and CI verification confirms the `brand assets` gate passes on GitHub Actions `windows-2025`.
 
 **Phase:** 1
 **Needs:** none
