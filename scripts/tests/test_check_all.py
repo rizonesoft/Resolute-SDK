@@ -566,18 +566,25 @@ class CheckAllTests(unittest.TestCase):
         fix_match = re.search(r"(?m)^\s*fix\s*:\s*(.+)$", r_sub.stderr)
         self.assertIsNotNone(fix_match, f"missing fix line in stderr:\n{r_sub.stderr}")
         fix_cmd = fix_match.group(1).strip()
-        # Execute the printed command in PowerShell with $sdk defined and the interpreter swapped for a
-        # harmless argument recorder, proving PowerShell parses the exact literal path with zero expansion.
-        interp_lit = "'" + str(Path(sys.executable).resolve()).replace("'", "''") + "'"
-        self.assertIn(f"& {interp_lit} -m pip install -r ", fix_cmd)
-        recorder = self.tmp / "record_args.ps1"
-        recorder.write_text("$args | ConvertTo-Json -Compress\n", encoding="utf-8")
-        recorder_lit = "'" + str(recorder).replace("'", "''") + "'"
-        parsed_cmd = fix_cmd.replace(f"& {interp_lit}", f"& {recorder_lit}", 1)
-        ps_eval = run_pwsh(["-Command", f"[Console]::OutputEncoding = [Text.Encoding]::UTF8; $sdk = 'EXPANDED'; {parsed_cmd}"])
+        # Parse the printed command with PowerShell's own parser (passing the command via env, never
+        # re-quoting in Python) and verify zero parse errors plus exact verbatim command & argument values.
+        ps_ast_script = (
+            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+            "$sdk = 'EXPANDED'; "
+            "$tok = $null; $err = $null; "
+            "$ast = [System.Management.Automation.Language.Parser]::ParseInput($env:FIX_CMD, [ref]$tok, [ref]$err); "
+            "if ($err.Count -gt 0) { throw ('Parse errors: ' + ($err -join '; ')) }; "
+            "$cmdAst = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true); "
+            "$vals = @($cmdAst.CommandElements | ForEach-Object { if ($_ -is [System.Management.Automation.Language.CommandParameterAst]) { $_.Extent.Text } else { $_.SafeGetValue() } }); "
+            "$vals | ConvertTo-Json -Compress"
+        )
+        ps_eval = run_pwsh(["-Command", ps_ast_script], env={"FIX_CMD": fix_cmd})
         self.assertEqual(ps_eval.returncode, 0, ps_eval.stdout + ps_eval.stderr)
-        recorded_args = json.loads(ps_eval.stdout.strip())
-        self.assertEqual(recorded_args, ["-m", "pip", "install", "-r", tricky_req])
+        parsed_vals = json.loads(ps_eval.stdout.strip())
+        self.assertEqual(
+            parsed_vals,
+            [str(Path(sys.executable).resolve()), "-m", "pip", "install", "-r", tricky_req],
+        )
 
         # 3. A working interpreter inside Microsoft\WindowsApps IS selected by check-all.ps1 (probed, not
         # skipped by path), while a failing Store alias falls back to reskit/python/python.exe.
@@ -623,7 +630,14 @@ class CheckAllTests(unittest.TestCase):
             self.assertIn("resvg_py", proc.stdout)
             self.assertIn("pillow", proc.stdout)
             self.assertIn("reskit", proc.stdout.lower())
-            self.assertIn("'" + expected_req.replace("'", "''") + "'", proc.stdout)
+            fallback_match = re.search(r"(?m)^\s*fix\s*:\s*(.+)$", proc.stdout)
+            self.assertIsNotNone(fallback_match, f"missing fix line in fallback output:\n{proc.stdout}")
+            ps_fallback = run_pwsh(["-Command", ps_ast_script], env={"FIX_CMD": fallback_match.group(1).strip()})
+            self.assertEqual(ps_fallback.returncode, 0, ps_fallback.stdout + ps_fallback.stderr)
+            self.assertEqual(
+                json.loads(ps_fallback.stdout.strip()),
+                ["python", "-m", "pip", "install", "-r", expected_req],
+            )
 
     def test_workflow_triggers_and_pinned_actions(self):
         text = WORKFLOW.read_text(encoding="utf-8")
