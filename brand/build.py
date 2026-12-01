@@ -16,8 +16,14 @@ from pathlib import Path
 
 BRAND = Path(__file__).resolve().parent
 sys.path.insert(0, str(BRAND))
-import brandkit  # noqa: E402
-from brandkit import GRAPHITE, GRAPHITE_RAISED, MUTED_ON_DARK, PAPER, render, svg, text_width  # noqa: E402
+try:
+    import brandkit  # noqa: E402
+    from brandkit import GRAPHITE, GRAPHITE_RAISED, MUTED_ON_DARK, PAPER, render, svg, text_width  # noqa: E402
+except ImportError as exc:
+    if __name__ == "__main__":
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
+    raise
 
 # The SDK's own colours. DESIGN.md section 15 carries the same values.
 PLATE_LOW, PLATE_MID = "#3B414D", "#717B8C"

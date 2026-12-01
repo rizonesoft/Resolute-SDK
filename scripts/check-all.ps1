@@ -108,26 +108,41 @@ if (Test-InsideRoot -PhysicalPath $PhysicalLogDir -PhysicalRoot $PhysicalRepoRoo
     exit 1
 }
 
+function Resolve-WorkingPathPython {
+    foreach ($name in @('python', 'python3', 'py')) {
+        $cmds = @(Get-Command $name -All -ErrorAction SilentlyContinue)
+        foreach ($cmd in $cmds) {
+            $src = $cmd.Source
+            if (-not $src) { continue }
+            if ($src -like '*\Microsoft\WindowsApps\*') { continue }
+            try {
+                & $src -c 'import sys; sys.exit(0)' 2>$null | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    return $src
+                }
+            } catch {
+                continue
+            }
+        }
+    }
+    return $null
+}
+
 $Ctest = Join-Path $RepoRoot 'reskit\cmake\bin\ctest.exe'
 $PinnedPython = Join-Path $RepoRoot 'reskit\python\python.exe'
+$PathPython = Resolve-WorkingPathPython
 if (Test-Path -LiteralPath $PinnedPython) {
     $StdlibPython = $PinnedPython
 } else {
-    $found = @('python', 'python3', 'py') | ForEach-Object {
-        Get-Command $_ -ErrorAction SilentlyContinue
-    } | Select-Object -First 1 -ExpandProperty Source
-    if (-not $found) {
+    if (-not $PathPython) {
         throw 'check-all: no Python found (looked in reskit\python\python.exe, then python, python3, py on PATH); run pwsh scripts/bootstrap.ps1'
     }
-    $StdlibPython = $found
+    $StdlibPython = $PathPython
     if (-not $PrintPlanJson) {
         Write-Host "check-all: reskit\python\python.exe not present, using $StdlibPython from PATH" -ForegroundColor Yellow
     }
 }
 
-$PathPython = @('python', 'python3', 'py') | ForEach-Object {
-    Get-Command $_ -ErrorAction SilentlyContinue
-} | Select-Object -First 1 -ExpandProperty Source
 $TestPython = if ($PathPython) { $PathPython } else { $StdlibPython }
 
 $NodeCmd = Get-Command 'node' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source

@@ -27,6 +27,27 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+class BrandDependencyError(ImportError):
+    """Raised when resvg_py or Pillow is unavailable; preserves ImportError for library callers."""
+
+    def __init__(self, missing: list[str], interpreter: Path, requirements_path: Path) -> None:
+        self.missing = list(missing)
+        self.interpreter = interpreter
+        self.requirements_path = requirements_path
+        parts = [p.lower() for p in interpreter.parts]
+        is_reskit = "reskit" in parts and "python" in parts
+        lines = [
+            f"brand: missing Python package(s): {', '.join(missing)}",
+            f"  interpreter: {interpreter}",
+        ]
+        if is_reskit:
+            lines.append(
+                "  cause      : reskit/python/python.exe is stdlib-only (no pip). Install a package-capable Python on PATH, then run:"
+            )
+        lines.append(f"  fix        : python -m pip install -r {requirements_path}")
+        super().__init__("\n".join(lines))
+
+
 _missing_pkgs: list[str] = []
 try:
     import resvg_py
@@ -38,17 +59,11 @@ except ImportError:
     _missing_pkgs.append("pillow")
 
 if _missing_pkgs:
-    _interp = Path(sys.executable).resolve()
-    _parts = [p.lower() for p in _interp.parts]
-    _is_reskit = "reskit" in _parts and "python" in _parts
-    print(f"brand: missing Python package(s): {', '.join(_missing_pkgs)}", file=sys.stderr)
-    print(f"  interpreter: {_interp}", file=sys.stderr)
-    if _is_reskit:
-        print("  cause      : reskit/python/python.exe is stdlib-only (no pip). Install a package-capable Python on PATH, then run:", file=sys.stderr)
-        print("  fix        : python -m pip install -r brand/requirements.txt", file=sys.stderr)
-    else:
-        print("  fix        : python -m pip install -r brand/requirements.txt", file=sys.stderr)
-    sys.exit(1)
+    raise BrandDependencyError(
+        _missing_pkgs,
+        Path(sys.executable).resolve(),
+        (Path(__file__).resolve().parent / "requirements.txt").resolve(),
+    )
 
 FONTS = Path(__file__).resolve().parent / "fonts"
 FONT_FILES = [str(p) for p in sorted(FONTS.glob("*.ttf"))]
