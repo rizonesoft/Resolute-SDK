@@ -1000,14 +1000,16 @@ def repro_check(root: Path) -> int:
             "-All", "-Config", "Release",
         ]
 
-    def build_and_hash():
+    def validate_paths():
         # A clean build, not a relink: validate all build trees AND every
         # executable to be unlinked BEFORE deleting anything so a refusal
         # leaves both tracked consumer assets and existing executables untouched.
+        ambiguous_exes: list[Path] = []
         for rel_exe in exe_rels:
             try:
-                _cc.assert_inside_root(root, rel_exe, f"repro exe '{rel_exe}'")
-                _cc.assert_untracked_build_dir(root, rel_exe, f"repro exe '{rel_exe}'")
+                p_exe = _cc.assert_inside_root(root, rel_exe, f"repro exe '{rel_exe}'")
+                if _cc.assert_untracked_build_dir(root, rel_exe, f"repro exe '{rel_exe}'"):
+                    ambiguous_exes.append(p_exe)
             except _cc.ConfigError as exc:
                 raise Refusal(f"{exc}; existing builds left untouched") from None
         if cfg.get("build_dirs"):
@@ -1016,7 +1018,10 @@ def repro_check(root: Path) -> int:
             for rel in tree_rels:
                 try:
                     trees.append(_cc.assert_inside_root(root, rel, f"repro build_dir '{rel}'"))
-                    _cc.assert_untracked_build_dir(root, rel, f"repro build_dir '{rel}'")
+                    if _cc.assert_untracked_build_dir(root, rel, f"repro build_dir '{rel}'"):
+                        for p_exe in exes:
+                            if p_exe not in ambiguous_exes:
+                                ambiguous_exes.append(p_exe)
                 except _cc.ConfigError as exc:
                     raise Refusal(f"{exc}; existing builds left untouched") from None
         else:
@@ -1030,9 +1035,16 @@ def repro_check(root: Path) -> int:
             for rel in default_rels:
                 try:
                     trees.append(_cc.assert_inside_root(root, rel, f"repro {rel}"))
-                    _cc.assert_untracked_build_dir(root, rel, f"repro {rel}")
+                    if _cc.assert_untracked_build_dir(root, rel, f"repro {rel}"):
+                        for p_exe in exes:
+                            if p_exe not in ambiguous_exes:
+                                ambiguous_exes.append(p_exe)
                 except _cc.ConfigError as exc:
                     raise Refusal(f"{exc}; existing builds left untouched") from None
+        return trees, ambiguous_exes
+
+    def build_and_hash():
+        trees, _ = validate_paths()
         for exe in exes:
             exe.unlink(missing_ok=True)
         import stat as _stat
@@ -1085,8 +1097,38 @@ def repro_check(root: Path) -> int:
             exe.relative_to(root).as_posix(): hashlib.sha256(exe.read_bytes()).hexdigest() for exe in exes
         }
 
-    first = build_and_hash()
-    second = build_and_hash()
+    # Pre-validate once before any deletion; if an external GIT_INDEX_FILE across nested repos
+    # matched ambiguously, back up any pre-existing executable(s) before clean builds and restore
+    # their exact bytes in finally so local edits are never lost.
+    _, ambiguous_exes = validate_paths()
+    backed_up: list[tuple[Path, Path]] = []
+    backup_ctx = tempfile.TemporaryDirectory(prefix="resolute-repro-preserve-") if ambiguous_exes else None
+    try:
+        if backup_ctx is not None:
+            b_dir = Path(backup_ctx.name)
+            for idx_b, orig_exe in enumerate(ambiguous_exes):
+                if orig_exe.is_file():
+                    dst = b_dir / f"exe_{idx_b}.bak"
+                    try:
+                        shutil.copy2(orig_exe, dst)
+                    except OSError as exc:
+                        raise Refusal(
+                            f"repro check could not back up pre-existing {orig_exe}: {exc}; existing builds left untouched"
+                        ) from None
+                    backed_up.append((orig_exe, dst))
+        first = build_and_hash()
+        second = build_and_hash()
+    finally:
+        if backed_up:
+            import stat as _stat_r
+
+            for orig_exe, bak_path in backed_up:
+                orig_exe.parent.mkdir(parents=True, exist_ok=True)
+                if orig_exe.exists():
+                    orig_exe.chmod(_stat_r.S_IWRITE)
+                shutil.copy2(bak_path, orig_exe)
+        if backup_ctx is not None:
+            backup_ctx.cleanup()
     for name in sorted(first):
         print(f"conformance: repro {name} build1 {first[name]} build2 {second[name]}")
     if first != second:

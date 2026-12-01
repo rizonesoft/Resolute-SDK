@@ -83,8 +83,12 @@ def normalize_rel_path(value: object, field: str) -> str:
     return PurePosixPath(*parts).as_posix()
 
 
-def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -> None:
-    """Refuse any build_dir that traverses a symlink/junction or contains git-tracked files."""
+def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -> bool:
+    """Refuse any build_dir that traverses a symlink/junction or contains git-tracked files.
+
+    Returns True when an external GIT_INDEX_FILE matched ambiguously across nested repos so
+    repro_check preserves any pre-existing executable via backup and restore, or False otherwise.
+    """
     norm = normalize_rel_path(rel_path, field)
     root_real = consumer_root.resolve()
     cur = root_real
@@ -131,7 +135,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
     probe_start = resolved if resolved.is_dir() else resolved.parent
     git_roots = [p for p in (probe_start, *probe_start.parents) if (p / ".git").exists()]
     if not git_roots:
-        return
+        return False
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     norm_cmp = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
     git_env = {
@@ -159,8 +163,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                 continue
             seen.add(cand_res)
             # Offer every existing alternate index candidate to every enclosing repo (including
-            # temporary indexes placed inside a superproject's .git directory). Cross-repo
-            # disambiguation verifies blob presence and path binding below.
+            # temporary indexes placed inside a superproject's .git directory).
             out.append(str(cand_res))
         return out
 
@@ -182,64 +185,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             return on_error
         return any("missing" not in line for line in lines)
 
-    def _other_owns_entries(other: Path, pairs: list[tuple[str, str]]) -> bool:
-        oids = [oid for _, oid in pairs if oid]
-        if not oids or not _any_blob_in_repo(other, oids, on_error=False):
-            return False
-        # Collect paths where each oid is known in `other`'s ordinary index or commit history.
-        # If `other` only holds the blob at a different path (e.g., archived.bin), refuse to skip.
-        unrelated_oids: set[str] = set()
-        oid_set = set(oids)
-        entry_map: dict[str, set[str]] = {}
-        for e_path, oid in pairs:
-            entry_map.setdefault(oid, set()).add(norm_cmp(e_path))
-        p_idx = subprocess.run(
-            ["git", "-C", str(other), "ls-files", "-s", "-z"],
-            env=git_env,
-            capture_output=True,
-            creationflags=creationflags,
-        )
-        if p_idx.returncode != 0:
-            return False
-        for raw_rec in p_idx.stdout.decode("utf-8", errors="replace").split("\0"):
-            if not raw_rec or "\t" not in raw_rec:
-                continue
-            meta, p_path = raw_rec.split("\t", 1)
-            parts = meta.split(" ")
-            if len(parts) >= 2 and parts[1] in oid_set and norm_cmp(p_path) not in entry_map[parts[1]]:
-                unrelated_oids.add(parts[1])
-        p_rev = subprocess.run(
-            ["git", "-C", str(other), "rev-list", "--objects", "--all"],
-            env=git_env,
-            capture_output=True,
-            creationflags=creationflags,
-        )
-        if p_rev.returncode != 0:
-            return False
-        for line in p_rev.stdout.decode("utf-8", errors="replace").splitlines():
-            if " " not in line:
-                continue
-            r_oid, r_path = line.split(" ", 1)
-            if r_oid in oid_set and norm_cmp(r_path) not in entry_map[r_oid]:
-                unrelated_oids.add(r_oid)
-        for e_path, oid in pairs:
-            if oid not in unrelated_oids:
-                continue
-            # Even if `oid` also exists at another path in `other`, an exact on-disk blob match
-            # at `other / e_path` confirms `other` holds that staged artifact at `e_path`.
-            disk_file = other / Path(*e_path.split("/"))
-            if not disk_file.is_file():
-                return False
-            p_ho = subprocess.run(
-                ["git", "-C", str(other), "hash-object", str(disk_file)],
-                env=git_env,
-                capture_output=True,
-                creationflags=creationflags,
-            )
-            if p_ho.returncode != 0 or p_ho.stdout.decode("utf-8", errors="replace").strip() != oid:
-                return False
-        return True
-
+    ambiguous_alt = False
     for git_root in git_roots:
         try:
             git_rel = resolved.relative_to(git_root).as_posix()
@@ -263,7 +209,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                     f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})"
                 )
             tracked: list[str] = []
-            tracked_pairs: list[tuple[str, str]] = []
+            matched_oids: list[str] = []
             for raw_rec in proc.stdout.decode("utf-8", errors="replace").split("\0"):
                 if not raw_rec or "\t" not in raw_rec:
                     continue
@@ -275,23 +221,25 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                 e_c = norm_cmp(entry)
                 if e_c == target_c or e_c.startswith(target_prefix) or target_c.startswith(e_c + "/"):
                     tracked.append(entry)
-                    tracked_pairs.append((entry, parts[1] if len(parts) >= 2 else ""))
+                    if len(parts) >= 2 and parts[1]:
+                        matched_oids.append(parts[1])
             if tracked:
                 other_roots = [r for r in git_roots if r != git_root]
-                matched_oids = [oid for _, oid in tracked_pairs if oid]
                 if (
                     is_alt
                     and other_roots
                     and not has_obj_override
                     and not _any_blob_in_repo(git_root, matched_oids, on_error=True)
-                    and any(_other_owns_entries(other, tracked_pairs) for other in other_roots)
+                    and any(_any_blob_in_repo(other, matched_oids, on_error=False) for other in other_roots)
                 ):
+                    ambiguous_alt = True
                     continue
                 sample = ", ".join(tracked[:3])
                 more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
                 raise ConfigError(
                     f"{field}: {rel_path!r} contains git-tracked file(s) ({sample}{more}); refusing to delete tracked assets"
                 )
+    return ambiguous_alt
 
 
 def assert_inside_root(consumer_root: Path, rel_path: str, field: str) -> Path:
