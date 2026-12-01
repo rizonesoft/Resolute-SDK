@@ -137,38 +137,61 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
     }
     raw_alt = next((v for k, v in os.environ.items() if k.upper() == "GIT_INDEX_FILE" and v), None)
 
-    def _alt_index_for(g_root: Path, is_innermost: bool) -> str | None:
+    def _alt_indexes_for(g_root: Path) -> list[str]:
         if not raw_alt:
-            return None
+            return []
         p_alt = Path(raw_alt)
-        candidates = [p_alt] if p_alt.is_absolute() else [root_real / p_alt, g_root / p_alt, Path.cwd() / p_alt]
-        for cand in candidates:
+        raw_cands = [p_alt] if p_alt.is_absolute() else [root_real / p_alt, g_root / p_alt, Path.cwd() / p_alt]
+        seen: set[Path] = set()
+        out: list[str] = []
+        for cand in raw_cands:
             if not cand.is_file():
                 continue
             cand_res = cand.resolve()
-            # If the alternate index lives inside a specific enclosing repo, bind it only to
-            # the innermost repo that contains the index file (never an unrelated child repo).
-            owner = next((r for r in git_roots if cand_res == r or r in cand_res.parents), None)
-            if owner is not None:
-                if owner == g_root:
-                    return str(cand_res)
+            if cand_res in seen:
                 continue
-            if is_innermost:
-                return str(cand_res)
-        return None
+            seen.add(cand_res)
+            # An index file stored directly inside a specific repo's .git directory belongs to that repo.
+            # Any index file elsewhere (relative, submodule gitdir, or external temp path) is attributed
+            # per repo via object-store ownership (_index_belongs_to_repo) below.
+            gitdir_owner = next(
+                (r for r in git_roots if (r / ".git").is_dir() and cand_res.parent == (r / ".git").resolve()),
+                None,
+            )
+            if gitdir_owner is not None and gitdir_owner != g_root:
+                continue
+            out.append(str(cand_res))
+        return out
 
-    for idx_i, git_root in enumerate(git_roots):
+    def _index_belongs_to_repo(g_root: Path, oids: list[str]) -> bool:
+        if not oids:
+            return False
+        unique_oids = sorted(set(oids))
+        proc_chk = subprocess.run(
+            ["git", "-C", str(g_root), "cat-file", "--batch-check=%(objecttype)"],
+            input=("\n".join(unique_oids) + "\n").encode("utf-8"),
+            env=git_env,
+            capture_output=True,
+            creationflags=creationflags,
+        )
+        if proc_chk.returncode != 0:
+            return True
+        lines = proc_chk.stdout.decode("utf-8", errors="replace").splitlines()
+        if len(lines) != len(unique_oids):
+            return True
+        return all("missing" not in line for line in lines)
+
+    for git_root in git_roots:
         try:
             git_rel = resolved.relative_to(git_root).as_posix()
         except ValueError:
             continue
         target_c = norm_cmp(git_rel)
         target_prefix = target_c + "/"
-        q_envs = [git_env]
-        alt_for_root = _alt_index_for(git_root, is_innermost=(idx_i == 0))
-        if alt_for_root is not None:
-            q_envs.append({**git_env, "GIT_INDEX_FILE": alt_for_root})
-        for q_env in q_envs:
+        q_envs: list[tuple[dict[str, str], bool]] = [(git_env, False)]
+        for alt_path in _alt_indexes_for(git_root):
+            q_envs.append(({**git_env, "GIT_INDEX_FILE": alt_path}, True))
+        for q_env, is_alt in q_envs:
             proc = subprocess.run(
                 ["git", "-C", str(git_root), "ls-files", "-s", "-z"],
                 env=q_env,
@@ -181,17 +204,23 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                     f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})"
                 )
             tracked: list[str] = []
+            all_oids: list[str] = []
             for raw_rec in proc.stdout.decode("utf-8", errors="replace").split("\0"):
                 if not raw_rec or "\t" not in raw_rec:
                     continue
                 meta, entry = raw_rec.split("\t", 1)
-                mode = meta.split(" ", 1)[0]
+                parts = meta.split(" ")
+                mode = parts[0]
                 if mode == "160000":
                     continue
+                if len(parts) >= 2 and parts[1]:
+                    all_oids.append(parts[1])
                 e_c = norm_cmp(entry)
                 if e_c == target_c or e_c.startswith(target_prefix) or target_c.startswith(e_c + "/"):
                     tracked.append(entry)
             if tracked:
+                if is_alt and not _index_belongs_to_repo(git_root, all_oids):
+                    continue
                 sample = ", ".join(tracked[:3])
                 more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
                 raise ConfigError(

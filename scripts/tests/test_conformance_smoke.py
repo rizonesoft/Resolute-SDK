@@ -1326,6 +1326,86 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("git-tracked", r_sub_ri.stdout + r_sub_ri.stderr)
         self.assertEqual(sub_exe.read_bytes(), b"SUB-REL-LOCAL-EDIT")
 
+        # External absolute GIT_INDEX_FILE with nested child checkout inside parent repo:
+        # (a) Parent stages tool/build/release/bin/WidgetTool.exe in an external temp index, then child gets its own .git ->
+        #     cleanup MUST refuse and preserve local edits.
+        ext_parent = self.tmp / "ext-abs-idx-parent"
+        ext_child = ext_parent / "tool"
+        ext_builder = ext_child / "ok_build.py"
+        _make_consumer_fixture(ext_child, build_command=[sys.executable, str(ext_builder)])
+        ext_builder.write_text(
+            "from pathlib import Path\n"
+            "p = Path('build/release/bin/WidgetTool.exe')\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "p.write_bytes(b'EXT-CHILD-UNTRACKED-OK')\n",
+            encoding="utf-8",
+        )
+        ext_exe = ext_child / "build" / "release" / "bin" / "WidgetTool.exe"
+        ext_exe.write_bytes(b"EXT-PARENT-STAGED-V1")
+        gp_ep = subprocess.run(["git", "init"], cwd=ext_parent, capture_output=True, text=True, creationflags=creationflags)
+        self.assertEqual(gp_ep.returncode, 0, gp_ep.stdout + gp_ep.stderr)
+        ext_parent_idx = self.tmp / "external-parent-staged.index"
+        env_ext_staged = dict(os.environ)
+        env_ext_staged["GIT_INDEX_FILE"] = str(ext_parent_idx.resolve())
+        gp_eadd = subprocess.run(
+            ["git", "-C", str(ext_parent), "add", "tool/build/release/bin/WidgetTool.exe"],
+            cwd=self.third_cwd,
+            env=env_ext_staged,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_eadd.returncode, 0, gp_eadd.stdout + gp_eadd.stderr)
+        gp_ec = subprocess.run(["git", "init"], cwd=ext_child, capture_output=True, text=True, creationflags=creationflags)
+        self.assertEqual(gp_ec.returncode, 0, gp_ec.stdout + gp_ec.stderr)
+        ext_exe.write_bytes(b"EXT-PARENT-LOCAL-EDIT")
+        cfg_ext = json.loads((ext_child / "conformance.json").read_text(encoding="utf-8"))
+        cfg_ext["build_dirs"] = ["scratch_obj"]
+        (ext_child / "conformance.json").write_text(json.dumps(cfg_ext), encoding="utf-8")
+        r_ext_staged = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(ext_child), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_ext_staged,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_ext_staged.returncode, 0, r_ext_staged.stdout + r_ext_staged.stderr)
+        self.assertIn("git-tracked", r_ext_staged.stdout + r_ext_staged.stderr)
+        self.assertEqual(ext_exe.read_bytes(), b"EXT-PARENT-LOCAL-EDIT")
+
+        # (b) Parent has an unrelated external temp index staging parent's own build/release/bin/WidgetTool.exe
+        #     (same relative name as child's untracked output) -> child's untracked build MUST NOT be falsely blocked.
+        parent_own_exe = ext_parent / "build" / "release" / "bin" / "WidgetTool.exe"
+        parent_own_exe.parent.mkdir(parents=True, exist_ok=True)
+        parent_own_exe.write_bytes(b"PARENT-OWN-UNRELATED-BIN")
+        ext_unrelated_idx = self.tmp / "external-parent-unrelated.index"
+        env_ext_unrel = dict(os.environ)
+        env_ext_unrel["GIT_INDEX_FILE"] = str(ext_unrelated_idx.resolve())
+        gp_euadd = subprocess.run(
+            ["git", "-C", str(ext_parent), "add", "build/release/bin/WidgetTool.exe"],
+            cwd=self.third_cwd,
+            env=env_ext_unrel,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_euadd.returncode, 0, gp_euadd.stdout + gp_euadd.stderr)
+        r_ext_unrel = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(ext_child), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_ext_unrel,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(
+            r_ext_unrel.returncode,
+            0,
+            f"unrelated external parent index falsely blocked child build: {r_ext_unrel.stdout + r_ext_unrel.stderr}",
+        )
+        self.assertIn("repro identical across two clean builds", r_ext_unrel.stdout)
+
         # Untracked output inside a consumer checked out as a registered gitlink submodule passes --repro-check.
         sup_git = self.tmp / "superproject-gitlink"
         sub_cons = sup_git / "sub_consumer"
