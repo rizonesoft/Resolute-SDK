@@ -550,56 +550,71 @@ class CheckAllTests(unittest.TestCase):
         self.assertEqual(lines, ["CAUGHT_IMPORT_ERROR", expected_req])
 
         # 2. Running brand/build.py --check from a path containing spaces, literal $, ASCII apostrophe,
-        # and all four Unicode PowerShell single-quote delimiters (U+2018..U+201B) prints a single-quoted
-        # PowerShell command that preserves every argument verbatim without expansion or lexer breakage.
+        # and all four Unicode PowerShell single-quote delimiters (U+2018..U+201B) via a junction-backed
+        # interpreter path (whose lexical abspath differs from its resolved target) prints a single-quoted
+        # PowerShell command preserving BOTH the lexical interpreter path and the exact requirements path.
         tricky_fixture = self.tmp / "sdk $sdk's \u2018\u2019\u201a\u201b space" / "brand"
         shutil.copytree(ROOT / "brand", tricky_fixture)
         tricky_req = str((tricky_fixture / "requirements.txt").resolve())
-        r_sub = subprocess.run(
-            [sys.executable, "-B", "-S", str(tricky_fixture / "build.py"), "--check"],
-            cwd=ROOT / "scripts",
-            env=utf8_env,
+        py_junc = self.tmp / "py-venv-link"
+        cur_exe = Path(os.path.abspath(sys.executable))
+        subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(py_junc), str(cur_exe.parent)],
+            check=True,
             capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
             creationflags=creationflags,
         )
-        self.assertEqual(r_sub.returncode, 1, r_sub.stdout + r_sub.stderr)
-        fix_match = re.search(r"(?m)^\s*fix\s*:\s*(.+)$", r_sub.stderr)
-        self.assertIsNotNone(fix_match, f"missing fix line in stderr:\n{r_sub.stderr}")
-        fix_cmd = fix_match.group(1).strip()
-        # Parse the printed command with PowerShell's own parser (passing the command via env, never
-        # re-quoting in Python) and verify zero parse errors plus exact verbatim command & argument values.
-        ps_ast_script = (
-            "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
-            "$sdk = 'EXPANDED'; "
-            "$tok = $null; $err = $null; "
-            "$ast = [System.Management.Automation.Language.Parser]::ParseInput($env:FIX_CMD, [ref]$tok, [ref]$err); "
-            "if ($err.Count -gt 0) { throw ('Parse errors: ' + ($err -join '; ')) }; "
-            "$stmts = @($ast.EndBlock.Statements); "
-            "if ($stmts.Count -ne 1) { throw ('Expected 1 top-level statement, got ' + $stmts.Count) }; "
-            "$pipe = $stmts[0] -as [System.Management.Automation.Language.PipelineAst]; "
-            "if (-not $pipe -or $pipe.PipelineElements.Count -ne 1) { throw 'Expected single top-level pipeline command' }; "
-            "$cmdAst = $pipe.PipelineElements[0] -as [System.Management.Automation.Language.CommandAst]; "
-            "if (-not $cmdAst) { throw 'Expected top-level CommandAst' }; "
-            "$vals = @($cmdAst.CommandElements | ForEach-Object { if ($_ -is [System.Management.Automation.Language.CommandParameterAst]) { $_.Extent.Text } else { $_.SafeGetValue() } }); "
-            "$vals | ConvertTo-Json -Compress"
-        )
-        ps_eval = run_pwsh(["-Command", ps_ast_script], env={"FIX_CMD": fix_cmd})
-        self.assertEqual(ps_eval.returncode, 0, ps_eval.stdout + ps_eval.stderr)
-        parsed_vals = json.loads(ps_eval.stdout.strip())
-        self.assertEqual(
-            parsed_vals,
-            [os.path.abspath(sys.executable), "-m", "pip", "install", "-r", tricky_req],
-        )
+        junc_exe = py_junc / cur_exe.name
+        try:
+            self.assertNotEqual(os.path.abspath(str(junc_exe)).lower(), str(junc_exe.resolve()).lower())
+            r_sub = subprocess.run(
+                [str(junc_exe), "-B", "-S", str(tricky_fixture / "build.py"), "--check"],
+                cwd=ROOT / "scripts",
+                env=utf8_env,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                creationflags=creationflags,
+            )
+            self.assertEqual(r_sub.returncode, 1, r_sub.stdout + r_sub.stderr)
+            fix_match = re.search(r"(?m)^\s*fix\s*:\s*(.+)$", r_sub.stderr)
+            self.assertIsNotNone(fix_match, f"missing fix line in stderr:\n{r_sub.stderr}")
+            fix_cmd = fix_match.group(1).strip()
+            # Parse the printed command with PowerShell's own parser (passing the command via env, never
+            # re-quoting in Python) and verify zero parse errors plus exact verbatim command & argument values.
+            ps_ast_script = (
+                "[Console]::OutputEncoding = [Text.Encoding]::UTF8; "
+                "$sdk = 'EXPANDED'; "
+                "$tok = $null; $err = $null; "
+                "$ast = [System.Management.Automation.Language.Parser]::ParseInput($env:FIX_CMD, [ref]$tok, [ref]$err); "
+                "if ($err.Count -gt 0) { throw ('Parse errors: ' + ($err -join '; ')) }; "
+                "$stmts = @($ast.EndBlock.Statements); "
+                "if ($stmts.Count -ne 1) { throw ('Expected 1 top-level statement, got ' + $stmts.Count) }; "
+                "$pipe = $stmts[0] -as [System.Management.Automation.Language.PipelineAst]; "
+                "if (-not $pipe -or $pipe.PipelineElements.Count -ne 1) { throw 'Expected single top-level pipeline command' }; "
+                "$cmdAst = $pipe.PipelineElements[0] -as [System.Management.Automation.Language.CommandAst]; "
+                "if (-not $cmdAst) { throw 'Expected top-level CommandAst' }; "
+                "$vals = @($cmdAst.CommandElements | ForEach-Object { if ($_ -is [System.Management.Automation.Language.CommandParameterAst]) { $_.Extent.Text } else { $_.SafeGetValue() } }); "
+                "$vals | ConvertTo-Json -Compress"
+            )
+            ps_eval = run_pwsh(["-Command", ps_ast_script], env={"FIX_CMD": fix_cmd})
+            self.assertEqual(ps_eval.returncode, 0, ps_eval.stdout + ps_eval.stderr)
+            parsed_vals = json.loads(ps_eval.stdout.strip())
+            self.assertEqual(
+                parsed_vals,
+                [os.path.abspath(str(junc_exe)), "-m", "pip", "install", "-r", tricky_req],
+            )
+        finally:
+            if py_junc.exists():
+                os.rmdir(py_junc)
 
         # 3. A working interpreter inside Microsoft\WindowsApps IS selected by check-all.ps1 (probed, not
         # skipped by path), while a failing Store alias falls back to reskit/python/python.exe.
         winapps_ok = self.tmp / "Microsoft" / "WindowsApps"
         winapps_ok.mkdir(parents=True)
-        (winapps_ok / "python.cmd").write_text(f'@"{Path(sys.executable).resolve()}" %*\r\n', encoding="utf-8")
+        (winapps_ok / "python.cmd").write_text(f'@"{os.path.abspath(sys.executable)}" %*\r\n', encoding="utf-8")
         mapping_ok = self._pass_overrides()
         del mapping_ok["brand assets"]
         ov_ok = self._write_overrides(mapping_ok)
