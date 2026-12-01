@@ -170,9 +170,9 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             out.append(str(cand_res))
         return out
 
-    def _matched_blobs_in_repo(g_root: Path, oids: list[str]) -> bool:
-        if not oids or has_obj_override:
-            return True
+    def _any_blob_in_repo(g_root: Path, oids: list[str]) -> bool:
+        if not oids:
+            return False
         unique_oids = sorted(set(oids))
         proc_chk = subprocess.run(
             ["git", "-C", str(g_root), "cat-file", "--batch-check=%(objecttype)"],
@@ -226,7 +226,17 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                     if len(parts) >= 2 and parts[1]:
                         matched_oids.append(parts[1])
             if tracked:
-                if is_alt and not _matched_blobs_in_repo(git_root, matched_oids):
+                # Only skip a matching alternate-index entry when positive object-store proof shows
+                # the matched blob belongs to a different enclosing repository (not this one).
+                # Single-repo checkouts, GC-pruned blobs, and object-store overrides always fail closed.
+                other_roots = [r for r in git_roots if r != git_root]
+                if (
+                    is_alt
+                    and other_roots
+                    and not has_obj_override
+                    and not _any_blob_in_repo(git_root, matched_oids)
+                    and any(_any_blob_in_repo(other, matched_oids) for other in other_roots)
+                ):
                     continue
                 sample = ", ".join(tracked[:3])
                 more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""

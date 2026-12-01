@@ -1537,6 +1537,31 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("git-tracked", r_pr.stdout + r_pr.stderr)
         self.assertEqual(pr_exe.read_bytes(), b"PRUNED-LOCAL-EDIT")
 
+        # Even if the staged executable's own loose blob was pruned by GC, cleanup MUST fail closed and preserve edits.
+        gp_exehash = subprocess.run(
+            ["git", "-C", str(c_pruned), "ls-files", "-s", "build/release/bin/WidgetTool.exe"],
+            env=env_pr,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_exehash.returncode, 0, gp_exehash.stdout + gp_exehash.stderr)
+        exe_oid = gp_exehash.stdout.strip().split()[1]
+        exe_obj = c_pruned / ".git" / "objects" / exe_oid[:2] / exe_oid[2:]
+        exe_obj.chmod(0o666)
+        exe_obj.unlink()
+        r_pr_own = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(c_pruned), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_pr,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_pr_own.returncode, 0, r_pr_own.stdout + r_pr_own.stderr)
+        self.assertIn("git-tracked", r_pr_own.stdout + r_pr_own.stderr)
+        self.assertEqual(pr_exe.read_bytes(), b"PRUNED-LOCAL-EDIT")
+
         # Untracked output inside a consumer checked out as a registered gitlink submodule passes --repro-check.
         sup_git = self.tmp / "superproject-gitlink"
         sub_cons = sup_git / "sub_consumer"
