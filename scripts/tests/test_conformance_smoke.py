@@ -2623,6 +2623,34 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("configured Release CMake build tree", r89.stdout + r89.stderr)
         self.assertIn("BuilderHelper", r89.stdout + r89.stderr)
 
+        # #8 (Reconcile 9): an unnamed single-config tree (empty CMAKE_BUILD_TYPE= and unnamed "" codemodel config)
+        # MUST NOT satisfy the Release codemodel-v2 requirement or exempt dist/renamed_hook.dll!
+        unnamed_bdir = c / "out" / "unnamed"
+        unnamed_reply = unnamed_bdir / ".cmake" / "api" / "v1" / "reply"
+        unnamed_reply.mkdir(parents=True, exist_ok=True)
+        (unnamed_bdir / "CMakeCache.txt").write_text(
+            f"CMAKE_HOME_DIRECTORY:INTERNAL={c.resolve().as_posix()}\nCMAKE_BUILD_TYPE:STRING=\n",
+            encoding="utf-8",
+        )
+        (unnamed_reply / "target-WidgetTool-0.json").write_text(json.dumps(base_tool), encoding="utf-8")
+        (unnamed_reply / "target-widget_hook-1.json").write_text(
+            json.dumps({"name": "widget_hook", "type": "SHARED_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "../../dist/renamed_hook.dll"}]}),
+            encoding="utf-8",
+        )
+        (unnamed_reply / "codemodel-v2-1.json").write_text(
+            json.dumps({"configurations": [{"name": "", "targets": [
+                {"name": "WidgetTool", "jsonFile": "target-WidgetTool-0.json"},
+                {"name": "widget_hook", "jsonFile": "target-widget_hook-1.json"},
+            ]}]}),
+            encoding="utf-8",
+        )
+        cfg["build_dirs"] = ["out/unnamed"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r8_unnamed = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r8_unnamed.returncode, 0, r8_unnamed.stdout + r8_unnamed.stderr)
+        self.assertIn("renamed_hook.dll", r8_unnamed.stdout + r8_unnamed.stderr)
+        self.assertIn("configured Release CMake build tree", r8_unnamed.stdout + r8_unnamed.stderr)
+
     def test_elevated_smoke_readback_public_cli_absent(self) -> None:
         # Chain 3 plan review #5: public CLI -Readback exits 2 and names the absent consumer-scoped task.
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0

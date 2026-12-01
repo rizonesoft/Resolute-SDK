@@ -319,7 +319,7 @@ def _query_cmake_codemodel(
         else:
             bt_m = re.search(r"^CMAKE_BUILD_TYPE:[^=]*=(.*)$", cache_text, re.MULTILINE)
             btype = bt_m.group(1).strip().lower() if bt_m else ""
-            if btype and btype != "release":
+            if btype != "release":
                 continue
         release_cands.append(bdir)
     if len(release_cands) > 1:
@@ -453,10 +453,7 @@ def _query_cmake_codemodel(
             None,
         )
         if chosen_cfg is None:
-            if len(configs) == 1 and str(configs[0].get("name") or "").strip() == "":
-                chosen_cfg = configs[0]
-            else:
-                continue
+            continue
         prod_exes: dict[str, str] = {}
         test_exes: set[str] = set()
         test_dlls: set[str] = set()
