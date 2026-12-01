@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-01** (`b5f53aa`): `brand`: preserve symlink-backed virtual environment `sys.executable` via `os.path.abspath` (instead of `.resolve()`) in `brand/brandkit.py` `BrandDependencyError` so pip installs into the active venv rather than the base interpreter.
 - **2026-12-01** (`b1cdda6`): `brand`: reconfigure `sys.stderr` to UTF-8 before printing missing-dependency diagnostics in `brand/build.py` so non-ASCII checkout paths never corrupt or fail on CP1252 redirected stderr.
 - **2026-12-01** (`48dec3d`): `brand`: escape all five PowerShell single-quote delimiters (`'`, `U+2018`, `U+2019`, `U+201A`, `U+201B`) in `brand/brandkit.py` `_ps_quote` so paths with typographic apostrophes never break PowerShell parsing.
 - **2026-12-01** (`d34f804`): `brand`: emit PowerShell single-quoted literals (doubling embedded apostrophes) in `brand/brandkit.py` `BrandDependencyError` so `$` and `$(...)` in checkout paths never expand when pasted.
