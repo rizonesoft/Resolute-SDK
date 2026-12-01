@@ -537,7 +537,9 @@ class BuildScriptTests(unittest.TestCase):
             (repo / "scripts").mkdir()
             shutil.copy2(BOOTSTRAP_SCRIPT, repo / "scripts" / "bootstrap.ps1")
 
-            # Build a tiny fake llvm-mingw zip containing clang.exe, clang++.exe, and llvm-windres.exe.
+            # Build a tiny fake llvm-mingw zip containing clang.exe and every companion declared in toolchain.json.
+            manifest_src = json.loads(TOOLCHAIN_JSON.read_text(encoding="utf-8"))
+            llvm_companions = next(c for c in manifest_src["components"] if c["name"] == "llvm-mingw").get("companions", [])
             stub_exe = td / "clang_stub.exe"
             _compile_stub_exe(
                 '#include <stdio.h>\nint main(void){ puts("clang version 23.1.1"); return 0; }\n',
@@ -547,8 +549,8 @@ class BuildScriptTests(unittest.TestCase):
             zip_path = srv_dir / "llvm-mingw-stub.zip"
             with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
                 zf.writestr("llvm-mingw-stub/bin/clang.exe", stub_bytes)
-                zf.writestr("llvm-mingw-stub/bin/clang++.exe", stub_bytes)
-                zf.writestr("llvm-mingw-stub/bin/llvm-windres.exe", stub_bytes)
+                for rel in llvm_companions:
+                    zf.writestr(f"llvm-mingw-stub/{rel}", stub_bytes)
             zip_sha = hashlib.sha256(zip_path.read_bytes()).hexdigest()
 
             handler = functools.partial(_QuietHandler, directory=str(srv_dir))
@@ -569,12 +571,17 @@ class BuildScriptTests(unittest.TestCase):
                         comp["sha256"] = zip_sha
                 (repo / "toolchain.json").write_text(json.dumps(manifest, indent=2), encoding="utf-8")
 
-                # Partial llvm-mingw: clang.exe + .pinned-version exist, but clang++.exe is missing.
-                llvm_bin = reskit_dir / "llvm-mingw" / "bin"
+                # Partial llvm-mingw: clang.exe + .pinned-version + other companions exist, but clang++.exe is missing.
+                llvm_dir = reskit_dir / "llvm-mingw"
+                llvm_bin = llvm_dir / "bin"
                 llvm_bin.mkdir(parents=True)
                 (llvm_bin / "clang.exe").write_bytes(stub_bytes)
-                (llvm_bin / "llvm-windres.exe").write_bytes(stub_bytes)
-                (reskit_dir / "llvm-mingw" / ".pinned-version").write_text("20260908", encoding="utf-8")
+                for rel in llvm_companions:
+                    if rel != "bin/clang++.exe":
+                        target = llvm_dir / rel
+                        target.parent.mkdir(parents=True, exist_ok=True)
+                        target.write_bytes(stub_bytes)
+                (llvm_dir / ".pinned-version").write_text("20260908", encoding="utf-8")
 
                 # 1. build.ps1 must fail naming clang++.exe and advising bootstrap.ps1 -Replace.
                 fail_res = _run_build(["-RepoRoot", str(repo), "-LogDir", str(logs), "-ResetMovedTrees"])
