@@ -2347,10 +2347,19 @@ class SmokeCliTests(unittest.TestCase):
         r_ok_pre10 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertEqual(r_ok_pre10.returncode, 0, r_ok_pre10.stdout + r_ok_pre10.stderr)
 
+        # #7/#15: with a valid cached Release reply still on disk, a failed CMake refresh MUST refuse via CLI!
+        old_tests_cm = (c / "tests" / "CMakeLists.txt").read_text(encoding="utf-8")
+        (c / "tests" / "CMakeLists.txt").write_text('message(FATAL_ERROR "broken configure")\n', encoding="utf-8")
+        _sync_hashes()
+        r7_fail_refresh = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r7_fail_refresh.returncode, 0, r7_fail_refresh.stdout + r7_fail_refresh.stderr)
+        self.assertIn("CMake File API refresh failed", r7_fail_refresh.stdout + r7_fail_refresh.stderr)
+        (c / "tests" / "CMakeLists.txt").write_text(old_tests_cm, encoding="utf-8")
+        _sync_hashes()
+
         # #10 (Reconcile 10): partially cleaned build tree (CMakeFiles/ removed) + archive-restored older
         # tests/CMakeLists.txt switching widget_hook to STATIC MUST STILL refresh codemodel-v2 and refuse widget_hook.dll!
         shutil.rmtree(bdir / "CMakeFiles")
-        old_tests_cm = (c / "tests" / "CMakeLists.txt").read_text(encoding="utf-8")
         (c / "tests" / "CMakeLists.txt").write_text("add_library(widget_hook STATIC hook.cpp)\n", encoding="utf-8")
         past_t = (bdir / "CMakeCache.txt").stat().st_mtime - 120.0
         os.utime(c / "tests" / "CMakeLists.txt", (past_t, past_t))
