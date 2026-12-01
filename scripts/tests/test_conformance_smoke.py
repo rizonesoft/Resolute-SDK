@@ -1105,6 +1105,45 @@ class SmokeCliTests(unittest.TestCase):
         self.assertEqual(nested_asset.read_text(encoding="utf-8"), "KEEP-NESTED\n")
         self.assertEqual(nested_exe.read_bytes(), b"KEEP-NESTED-EXE")
 
+        # Gap 1 (completion): git-tracked executable is refused before unlinking, preserving local edits.
+        c_trk_exe = self.tmp / "repro-tracked-exe"
+        b_trk = c_trk_exe / "noop_build.py"
+        _make_consumer_fixture(c_trk_exe, build_command=[sys.executable, str(b_trk)])
+        b_trk.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        trk_exe = c_trk_exe / "build" / "release" / "bin" / "WidgetTool.exe"
+        trk_exe.write_bytes(b"TRACKED-EXE-V1")
+        for cmd in (
+            ["git", "init"],
+            ["git", "config", "user.email", "test@example.com"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "add", "build/release/bin/WidgetTool.exe"],
+        ):
+            gp = subprocess.run(cmd, cwd=c_trk_exe, capture_output=True, text=True, creationflags=creationflags)
+            self.assertEqual(gp.returncode, 0, gp.stdout + gp.stderr)
+        trk_exe.write_bytes(b"TRACKED-EXE-LOCAL-EDIT")
+        cfg_te = json.loads((c_trk_exe / "conformance.json").read_text(encoding="utf-8"))
+        cfg_te["build_dirs"] = ["scratch_obj"]
+        (c_trk_exe / "conformance.json").write_text(json.dumps(cfg_te), encoding="utf-8")
+        r_te = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_trk_exe), "--repro-check"], cwd=self.third_cwd)
+        self.assertNotEqual(r_te.returncode, 0, r_te.stdout + r_te.stderr)
+        self.assertIn("git-tracked", r_te.stdout + r_te.stderr)
+        self.assertEqual(trk_exe.read_bytes(), b"TRACKED-EXE-LOCAL-EDIT")
+
+        # Gap 2 (completion): consumer-relative build_command[0] works from a third working directory via --root.
+        c_rel_cmd = self.tmp / "repro-rel-builder"
+        rel_builder = c_rel_cmd / "tools" / "build_it.cmd"
+        _make_consumer_fixture(c_rel_cmd, build_command=["tools/build_it.cmd"])
+        rel_builder.parent.mkdir(parents=True, exist_ok=True)
+        rel_builder.write_text(
+            f'@echo off\r\n"{sys.executable}" -c "from pathlib import Path; '
+            "p = Path('build/release/bin/WidgetTool.exe'); p.parent.mkdir(parents=True, exist_ok=True); "
+            "p.write_bytes(b'REL-BUILDER-OK')\"\r\n",
+            encoding="utf-8",
+        )
+        r_rel = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_rel_cmd), "--repro-check"], cwd=self.third_cwd)
+        self.assertEqual(r_rel.returncode, 0, r_rel.stdout + r_rel.stderr)
+        self.assertIn("repro identical across two clean builds", r_rel.stdout)
+
         # #10: in-checkout junction pointing at a tracked tree is refused without touching tracked files or exe.
         c_junc = self.tmp / "in-checkout-junc"
         builder = c_junc / "noop_build.py"

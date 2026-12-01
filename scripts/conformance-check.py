@@ -917,10 +917,21 @@ def repro_check(root: Path) -> int:
     import hashlib
 
     cfg = load_consumer_config(root)
-    exes = [root / spec["exe"] for spec in cfg["tools"].values()]
+    exe_rels = [spec["exe"] for spec in cfg["tools"].values()]
+    exes = [root / rel for rel in exe_rels]
     if cfg["build_command"]:
         build_cmd = list(cfg["build_command"])
-        exe_probe = shutil.which(build_cmd[0]) or (Path(build_cmd[0]) if Path(build_cmd[0]).is_file() else None)
+        prog = build_cmd[0]
+        p_prog = Path(prog)
+        if not p_prog.is_absolute() and (root / p_prog).is_file():
+            try:
+                resolved_prog = _cc.assert_inside_root(root, prog, "build_command[0]")
+            except _cc.ConfigError as exc:
+                raise Refusal(f"{exc}; existing builds left untouched") from None
+            build_cmd[0] = str(resolved_prog)
+            exe_probe = resolved_prog
+        else:
+            exe_probe = shutil.which(prog) or (p_prog if p_prog.is_file() else None)
         if not exe_probe:
             raise Refusal(
                 f"repro check build_command executable not found: {build_cmd[0]!r}; existing builds left untouched"
@@ -938,9 +949,15 @@ def repro_check(root: Path) -> int:
         ]
 
     def build_and_hash():
-        # A clean build, not a relink: validate all build trees BEFORE
-        # unlinking any executable or removing any directory so a refusal
-        # leaves both consumer assets and existing executables untouched.
+        # A clean build, not a relink: validate all build trees AND every
+        # executable to be unlinked BEFORE deleting anything so a refusal
+        # leaves both tracked consumer assets and existing executables untouched.
+        for rel_exe in exe_rels:
+            try:
+                _cc.assert_inside_root(root, rel_exe, f"repro exe '{rel_exe}'")
+                _cc.assert_untracked_build_dir(root, rel_exe, f"repro exe '{rel_exe}'")
+            except _cc.ConfigError as exc:
+                raise Refusal(f"{exc}; existing builds left untouched") from None
         if cfg.get("build_dirs"):
             tree_rels = list(cfg["build_dirs"])
             trees = []
