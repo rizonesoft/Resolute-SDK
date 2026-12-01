@@ -17,7 +17,7 @@ file its entry requires is absent), `failed` (it could not be run to the end: th
 (some file was not answered or could not be read). A check that did not finish is never a pass.
 
 Exit codes:
-  0  every server that ran finished, with no diagnostic at or above its threshold
+  0  every requested server with matching files ran and finished, with no diagnostic at or above its threshold
   1  a diagnostic at or above a server's threshold, or a server that is failed or partial
   2  bad usage, an unknown server, a git command that failed, or a table that does not load
   3  a requested server with matching files is missing or skipped, or no requested server could check anything
