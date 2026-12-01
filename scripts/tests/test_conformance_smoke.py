@@ -45,17 +45,32 @@ def _load_module(name: str, path: Path):
 _CONF_MOD = _load_module("sdk_conformance_check_for_tests", CONFORMANCE_SCRIPT)
 
 
+def _kill_tree(pid: int) -> None:
+    subprocess.run(
+        ["taskkill", "/F", "/T", "/PID", str(pid)],
+        capture_output=True,
+        creationflags=subprocess.CREATE_NO_WINDOW,
+    )
+
+
 def _run_py(script: Path, args: list[str], cwd: Path, env: dict[str, str] | None = None):
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    return subprocess.run(
+    proc = subprocess.Popen(
         [sys.executable, str(script), *args],
         cwd=cwd,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         env=env,
-        timeout=60,
         creationflags=creationflags,
     )
+    try:
+        stdout, stderr = proc.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc.pid)
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
 
 def _make_consumer_fixture(
@@ -197,9 +212,11 @@ class ConformanceConfigTests(unittest.TestCase):
             ("duplicate tool name", {"schema_version": 1, "tools": {"Foo": base_tool, "foo": base_tool}}),
             ("unsafe tool name", {"schema_version": 1, "tools": {"../Evil": base_tool}}),
             ("reserved Windows device name", {"schema_version": 1, "tools": {"CON": base_tool}}),
+            ("kind", {"schema_version": 1, "tools": {"T": {**base_tool, "kind": ["universal"]}}}),
+            ("kind", {"schema_version": 1, "tools": {"T": {**base_tool, "kind": {"v": "universal"}}}}),
         ]
-        for needle, payload in cases:
-            d = self.tmp / f"case-{abs(hash(needle))}"
+        for idx, (needle, payload) in enumerate(cases):
+            d = self.tmp / f"case-{idx}"
             d.mkdir()
             (d / "conformance.json").write_text(json.dumps(payload), encoding="utf-8")
             with self.assertRaises(cc.ConfigError, msg=f"expected refusal for {needle}") as cm:
@@ -402,6 +419,50 @@ class ConformanceCliTests(unittest.TestCase):
         self.assertNotEqual(r_bad.returncode, 0)
         self.assertIn("not reproducible", r_bad.stdout + r_bad.stderr)
 
+    def test_repro_check_missing_builder_preserves_existing_builds(self) -> None:
+        consumer = self.tmp / "repro-no-builder"
+        _make_consumer_fixture(consumer)
+        rel_exe = consumer / "build" / "release" / "bin" / "WidgetTool.exe"
+        dbg_exe = consumer / "build" / "debug" / "bin" / "WidgetTool.exe"
+        self.assertTrue(rel_exe.is_file() and dbg_exe.is_file())
+        r = _run_py(CONFORMANCE_SCRIPT, ["--root", str(consumer), "--repro-check"], cwd=self.third_cwd)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("existing builds left untouched", r.stdout + r.stderr)
+        self.assertTrue(rel_exe.is_file(), "repro-check deleted Release exe before checking builder")
+        self.assertTrue(dbg_exe.is_file(), "repro-check deleted Debug exe before checking builder")
+
+    def test_standalone_src_shared_basename_fails_c23_and_null_tidy_target_refuses_cleanly(self) -> None:
+        consumer = self.tmp / "src-shared-name"
+        tidy_log, tidy_result = _make_consumer_fixture(consumer)
+        (consumer / "src" / "settings.cpp").write_text("int s() { return 0; }\n", encoding="utf-8")
+        # Refresh input hash in tidy_result so C24 passes and C23 is isolated.
+        rec = json.loads(tidy_result.read_text(encoding="utf-8"))
+        h = _CONF_MOD.load_ratchet(consumer).input_manifest(consumer)
+        rec["inputs_sha256"] = h
+        rec["build_inputs_sha256"] = h
+        tidy_result.write_text(json.dumps(rec), encoding="utf-8")
+        r = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(consumer), "--tidy-log", str(tidy_log), "--tidy-result", str(tidy_result)],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("carries a shared-layer name", r.stdout)
+
+        consumer_null = self.tmp / "null-tidy-target"
+        tidy_log_n, tidy_result_n = _make_consumer_fixture(consumer_null)
+        cfg = json.loads((consumer_null / "conformance.json").read_text(encoding="utf-8"))
+        cfg["tools"]["WidgetTool"]["tidy_target"] = None
+        (consumer_null / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r_null = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(consumer_null), "--tidy-log", str(tidy_log_n), "--tidy-result", str(tidy_result_n)],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r_null.returncode, 0)
+        self.assertIn("tidy_target: null", r_null.stdout + r_null.stderr)
+        self.assertNotIn("TypeError", r_null.stdout + r_null.stderr)
+
 
 class SmokeCliTests(unittest.TestCase):
     def setUp(self) -> None:
@@ -476,16 +537,89 @@ class SmokeCliTests(unittest.TestCase):
             smoke_mod.SMOKE_DIR = saved_smoke
             smoke_mod.PREV_DIR = saved_prev
 
-    def test_no_regstudio_references_in_sdk_scripts(self) -> None:
+    def test_smoke_output_junction_refused_and_sentinel_survives(self) -> None:
+        outside = self.tmp / "outside-smoke"
+        outside.mkdir()
+        sentinel = outside / "smoke-report.md"
+        sentinel.write_text("KEEP-ME", encoding="utf-8")
+
+        consumer = self.tmp / "smoke-junction"
+        _make_consumer_fixture(consumer)
+        (consumer / "build").mkdir(exist_ok=True)
+        link = consumer / "build" / "smoke"
+        mk = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(link), str(outside)],
+            capture_output=True,
+            text=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+        self.assertEqual(mk.returncode, 0, mk.stdout + mk.stderr)
+        try:
+            r = _run_py(SMOKE_SCRIPT, ["--root", str(consumer)], cwd=self.third_cwd)
+            self.assertEqual(r.returncode, 2)
+            self.assertIn("escapes consumer root", r.stdout + r.stderr)
+            self.assertEqual(sentinel.read_text(encoding="utf-8"), "KEEP-ME")
+        finally:
+            if link.exists():
+                os.rmdir(link)
+
+    def test_debug_vs_release_flavor_launches_matching_binary_and_elevated_root_is_absolute(self) -> None:
+        smoke_mod = _load_module("sdk_smoke_run_for_flavor_test", SMOKE_SCRIPT)
+        consumer = self.tmp / "flavor-app"
+        _make_consumer_fixture(
+            consumer,
+            tool_name="FlavorApp",
+            exe_rel="build/release/bin/FlavorApp.exe",
+            debug_exe_rel="build/debug/bin/FlavorApp.exe",
+        )
+        launched: list[Path] = []
+
+        def fake_drive(run_obj, *args, **kwargs):
+            launched.append(run_obj.exe)
+            for step, _exp in smoke_mod.step_table(run_obj.name):
+                run_obj.record(step, "pass", "stub")
+            return False
+
+        saved = {k: getattr(smoke_mod, k) for k in ("ROOT", "SMOKE_DIR", "PREV_DIR", "drive_tool", "admission", "last_input_tick")}
+        try:
+            smoke_mod.drive_tool = fake_drive
+            smoke_mod.admission = lambda v, n, e: (True, "visible (test)", False)
+            smoke_mod.last_input_tick = lambda: 100
+            rc_dbg = smoke_mod.main(["--root", str(consumer), "--flavor", "Debug", "--visible"])
+            rc_rel = smoke_mod.main(["--root", str(consumer), "--flavor", "Release", "--visible"])
+            self.assertEqual(rc_dbg, 0)
+            self.assertEqual(rc_rel, 0)
+            self.assertEqual(len(launched), 2)
+            self.assertTrue(str(launched[0]).endswith(os.path.join("build", "debug", "bin", "FlavorApp.exe")), launched)
+            self.assertTrue(str(launched[1]).endswith(os.path.join("build", "release", "bin", "FlavorApp.exe")), launched)
+
+            # Relative --root is normalized to an absolute path for UAC relaunch.
+            child_argv = smoke_mod.elevated_child_args(
+                ["--elevate", "--root", "FlavorApp", "--visible"],
+                resolved_root=consumer.resolve(),
+            )
+            self.assertIn(str(consumer.resolve()), child_argv)
+            self.assertNotIn("FlavorApp", child_argv)
+            self.assertIn("--elevated-child", child_argv)
+        finally:
+            smoke_mod._set_root(saved["ROOT"])
+            smoke_mod.SMOKE_DIR = saved["SMOKE_DIR"]
+            smoke_mod.PREV_DIR = saved["PREV_DIR"]
+            smoke_mod.drive_tool = saved["drive_tool"]
+            smoke_mod.admission = saved["admission"]
+            smoke_mod.last_input_tick = saved["last_input_tick"]
+
+    def test_no_legacy_tool_references_in_sdk_scripts(self) -> None:
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        needle = "Reg" + "Studio"
         r = subprocess.run(
-            ["git", "grep", "-n", "RegStudio", "scripts"],
+            ["git", "grep", "-n", needle, "scripts"],
             cwd=SDK_ROOT,
             capture_output=True,
             text=True,
             creationflags=creationflags,
         )
-        self.assertEqual(r.stdout.strip(), "", f"unexpected RegStudio hits in scripts/:\n{r.stdout}")
+        self.assertEqual(r.stdout.strip(), "", f"unexpected legacy tool hits in scripts/:\n{r.stdout}")
 
 
 if __name__ == "__main__":

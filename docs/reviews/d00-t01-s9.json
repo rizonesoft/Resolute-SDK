@@ -1,0 +1,51 @@
+## Round 1: astra (`gpt-6.2-astra` via `codex`)
+
+- Writer: agy
+- Run: 2026-12-01T07:10:37Z
+- Candidate: 42dd401f9d1436777050757f9d00f60604b00097
+- Effort: medium
+- Lenses: adversarial, integration, source-defect, consistency, quality, optimization
+- Lines: 41
+- Digest: c985ee5f4b6e02d8
+
+## Adversarial: needs-attention
+
+1. **P1 | `scripts/smoke-run.py:1444` | Elevated smoke writes through unchecked output paths.** Path: An operator runs smoke from a checkout whose `build` or `build/smoke` directory is a Windows junction. Evidence: traced. The runner derives `SMOKE_DIR` directly from the checkout at `scripts/smoke-run.py:86` and writes reports and captures through it at lines 1163, 1444 and 1565. Manifest validation checks the declared inputs, but never checks these output destinations. Even a refused run can overwrite a `smoke-report.md` outside the consumer with the task’s elevated permissions.
+2. **P1 | `tools/elevated-smoke.ps1:259` | The elevated task can consume different manifest bytes from the ones it verified.** Path: A checkout update replaces `conformance.json` while a registered task starts. Evidence: traced. Line 259 hashes the checkout file, lines 260 and 261 snapshot the Python drivers, and line 262 passes the live checkout to Python. `scripts/smoke-run.py:94` then reopens the manifest. A change in that interval can alter which surfaces the task tests under an existing registration. The separate executable hash check does not bind the surface declarations.
+3. **P2 | `scripts/lib/conformance_config.py:199` | A malformed `kind` escapes the named-refusal path.** Path: A maintainer supplies an array or object for `kind` in `conformance.json`. Evidence: traced. Membership testing against `ALLOWED_KINDS` raises `TypeError` for either JSON type. The smoke CLI catches only `ConfigError` at `scripts/smoke-run.py:1491`, so `--list-tools` produces a traceback without naming the invalid field.
+
+## Integration: needs-attention
+
+1. **P1 | `scripts/conformance-check.py:481` | RegStudio cannot satisfy C24 with the SDK ratchet’s result.** Path: A standalone RegStudio checkout uses the SDK ratchet, then passes its `--result-json` output to conformance. Evidence: traced. RegStudio has no local `scripts/tidy-ratchet.py`, so `scripts/conformance-check.py:639` selects the SDK implementation. Its producer at `scripts/tidy-ratchet.py:650` emits counts and hashes but no `artifacts`, `build_config`, `build_targets` or `build_inputs_sha256`. The checker rejects the missing artifact digest at line 481. The integration fixture conceals the incompatibility by manufacturing those fields at `scripts/tests/test_conformance_smoke.py:139`.
+2. **P1 | `scripts/conformance-check.py:911` | RegStudio’s supported `--repro-check` removes both builds before discovering it cannot rebuild them.** Path: A maintainer runs the public repro command after building RegStudio. Evidence: traced. RegStudio’s manifest provides no `build_command`, and its checkout has no `scripts/build.ps1`. Lines 902 to 905 select that missing script. Lines 911 to 945 unlink the executable and remove `build/release` and `build/debug` before line 957 attempts the command. The result is a failed check and loss of both existing builds.
+3. **P2 | `scripts/smoke-run.py:312` | UAC relaunch resolves a relative `--root` twice.** Path: From a third directory, an operator runs attended smoke with `--root RegStudio --elevate`. Evidence: traced. Line 1485 resolves `RegStudio` in the parent. Lines 286 and 310 forward the original relative argument, while line 312 sets the child’s working directory to the already-resolved consumer. The child looks for `RegStudio/RegStudio/conformance.json` after consent.
+4. **P2 | `tools/elevated-smoke.ps1:674` | One consumer’s smoke run prevents another consumer from confirming cleanup.** Path: Two registered consumers run concurrently and one times out or is removed. Evidence: traced. `Stop-OwnedTask` passes the obsolete checkout driver path at line 726, while line 674 treats *any* Python command line containing `smoke-run.py` as belonging to the task being stopped. A healthy driver in the other consumer’s protected staging directory keeps cleanup unconfirmed until timeout.
+
+## Source-defect: needs-attention
+
+1. **P1 | `scripts/conformance-check.py:395` | The launcher’s old `src` exemption disables a shipped clause for standalone tools.** Path: RegStudio declares `source_dir: "src"`, as a standalone consumer normally can. Evidence: traced. C23 requires checking for shared-layer files in the tool tree at `docs/conformance-profile.md:56`. With that source directory, line 395 skips every candidate before checking `SHARED_BASENAMES`. A private `src/settings.cpp` therefore receives `PASS` at line 417 if there is no separate cross-include violation.
+2. **P1 | `todo/00-workspace/TODO-01-standalone-sdk.md:271` | The checked RegStudio acceptance item conflicts with the available smoke report.** Path: A maintainer relies on the checked item as proof that Help > About opened and dismissed on the standalone build. Evidence: ran `rg -n 'about|Suite verdict' D:/GitHub/Resolute_Bin/RegStudio/build/smoke/smoke-report.md`. Line 10 records `about | blocked` because launch required elevation. Line 14 records `Suite verdict: **blocked**`. That run observed neither opening nor dismissal.
+3. **P1 | `scripts/smoke-run.py:1179` | A different dialog can satisfy the About or Preferences requirement.** Path: A consumer command opens an error message box instead of its declared surface. Evidence: traced. `wait_window` at line 540 accepts any visible `#32770` window belonging to the process. The caller records About as passed at line 1198 when that window dismisses. Preferences uses the same logic at lines 1213 and 1231. The loader even accepts `title_contains` at `scripts/lib/conformance_config.py:128`, but the driver never compares it with the title it reads.
+
+## Consistency: needs-attention
+
+1. **P2 | `scripts/conformance-check.py:731` | The checker cannot consume the documented `tidy_target: null` setting.** Path: A consumer follows `docs/conformance-profile.md:145` for a tool without a baseline. Evidence: traced. The loader explicitly accepts `null` at `scripts/lib/conformance_config.py:207`. With another baselined tool present, line 731 sorts `None` with a string and raises `TypeError`. With only the unbaselined tool, C24 still requires a count for `None` at line 506.
+2. **P2 | `scripts/tests/test_conformance_smoke.py:50` | The CLI test timeout only kills the direct child.** Path: The repro fixture’s checker starts a build subprocess and the 60-second test timeout expires. Evidence: traced. `_run_py` uses `subprocess.run(timeout=60)` at lines 50 to 57, and the checker starts its own build at `scripts/conformance-check.py:957`. There is no process-tree teardown around this test, contrary to the repository’s explicit harness rule.
+
+## Quality: needs-attention
+
+1. **P2 | `scripts/tests/test_conformance_smoke.py:482` | The zero-reference test fails on its own committed source.** Path: The SDK test suite runs on a checkout of the candidate. Evidence: ran `git grep -n RegStudio 42dd401f -- scripts`. It returned lines 482 and 488 of this test. Line 488 asserts that the same search returns empty stdout, so the required checkpoint deterministically fails.
+2. **P2 | `scripts/tests/test_conformance_smoke.py:432` | The Debug regression stops before process launch.** Path: A future change drops the flavor argument when handing off from the CLI to `real_tools`. Evidence: traced. This test supplies `--list-tools`, which exits at `scripts/smoke-run.py:1505`, before the launch path at line 1573. It would still pass if an actual Debug run launched Release. Section 9 explicitly requires proving which binary starts when both exist.
+
+## Optimization: needs-attention
+
+1. **P3 | `scripts/smoke-run.py:1165` | Every successful main-window capture is PNG-encoded twice.** Lines 1163 and 1165 pass the same width, height and BGRA buffer to `png_encode` to write identical current and previous images. The observable cost is two full encodes per captured tool. Reusing the first byte string removes one encode without changing either file. No wall-clock target is specified.
+
+LENS adversarial: findings  
+LENS integration: findings  
+LENS source-defect: findings  
+LENS consistency: findings  
+LENS quality: findings  
+LENS optimization: findings  
+HIGHEST: P1  
+OVERALL: needs-attention

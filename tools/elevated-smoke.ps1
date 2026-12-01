@@ -256,10 +256,10 @@ function Get-ExpectedAction([string]$Base, [string]$SdkBase = $SdkRoot) {
         "Set-Content -Path '$envFile' -Value `$v; " +
         "if (`$v -ne 'clean') { exit 2 }; " +
         "`$pinned = @{}; foreach (`$line in Get-Content '$hashFile') { if (`$line -match '^([0-9A-Fa-f]{64})  (.+)$') { `$pinned[`$Matches[2]] = `$Matches[1].ToUpper() } }; " +
-        "`$cfgHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path '$base' 'conformance.json')).Hash; if (`$pinned['consumer:conformance.json'] -ne `$cfgHash) { Set-Content -Path '$envFile' -Value 'refused: consumer:conformance.json changed since registration'; exit 2 }; " +
         "`$snap = '$snapshotDir'; New-Item -ItemType Directory -Force -Path `$snap, (Join-Path `$snap 'lib') | Out-Null; " +
+        "`$cfgSrc = Join-Path '$base' 'conformance.json'; `$cfgDest = Join-Path `$snap 'conformance.json'; `$cfgHash = (Get-FileHash -Algorithm SHA256 -LiteralPath `$cfgSrc).Hash; if (`$pinned['consumer:conformance.json'] -ne `$cfgHash) { Set-Content -Path '$envFile' -Value 'refused: consumer:conformance.json changed since registration'; exit 2 }; Copy-Item -LiteralPath `$cfgSrc -Destination `$cfgDest -Force; `$cfgHash2 = (Get-FileHash -Algorithm SHA256 -LiteralPath `$cfgDest).Hash; if (`$pinned['consumer:conformance.json'] -ne `$cfgHash2) { Set-Content -Path '$envFile' -Value 'refused: snapshot hash mismatch: consumer:conformance.json'; exit 2 }; " +
         "foreach (`$rel in @('scripts\smoke-run.py','scripts\conformance-check.py','scripts\lib\conformance_config.py')) { `$key = 'sdk:' + `$rel; `$src = Join-Path '$sdkBaseQ' `$rel; `$h = (Get-FileHash -Algorithm SHA256 -LiteralPath `$src).Hash; if (`$pinned[`$key] -ne `$h) { Set-Content -Path '$envFile' -Value ('refused: driver changed since registration: ' + `$key); exit 2 }; `$dest = if (`$rel.StartsWith('scripts\lib\')) { Join-Path (Join-Path `$snap 'lib') (Split-Path `$rel -Leaf) } else { Join-Path `$snap (Split-Path `$rel -Leaf) }; Copy-Item -LiteralPath `$src -Destination `$dest -Force; `$h2 = (Get-FileHash -Algorithm SHA256 -LiteralPath `$dest).Hash; if (`$pinned[`$key] -ne `$h2) { Set-Content -Path '$envFile' -Value ('refused: snapshot hash mismatch: ' + `$key); exit 2 } }; " +
-        "`$env:RESOLUTE_SMOKE_ROOT = '$base'; `$env:RESOLUTE_SMOKE_MANIFEST = '$manifestName'; `$env:RESOLUTE_SMOKE_STAGE_DIR = '$stageBinDir'; `$env:RESOLUTE_IDLE_COLLECT = '1'; & '$python' -I (Join-Path `$snap 'smoke-run.py'); exit `$LASTEXITCODE"
+        "`$env:RESOLUTE_SMOKE_ROOT = '$base'; `$env:RESOLUTE_SMOKE_CONFIG = `$cfgDest; `$env:RESOLUTE_SMOKE_MANIFEST = '$manifestName'; `$env:RESOLUTE_SMOKE_STAGE_DIR = '$stageBinDir'; `$env:RESOLUTE_IDLE_COLLECT = '1'; & '$python' -I (Join-Path `$snap 'smoke-run.py'); exit `$LASTEXITCODE"
     return @{
         Execute = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
         Argument = "-NoProfile -NonInteractive -Command ""& { $inner }"""
@@ -671,7 +671,7 @@ function Test-DriverProcessesGone($Procs, [bool]$InventoryOk, [string]$DriverPat
             continue
         }
         if (-not $proc.CommandLine) { return $false }
-        if ($proc.CommandLine.Contains($DriverPath) -or $proc.CommandLine.Contains('smoke-run.py')) { return $false }
+        if ($proc.CommandLine.IndexOf($DriverPath, [StringComparison]::OrdinalIgnoreCase) -ge 0) { return $false }
     }
     return $true
 }
@@ -723,7 +723,7 @@ function Stop-OwnedTask {
     # Stopping the task ends its process tree: the wrapper, the driver, and
     # through the driver's kill-on-close job the tools it launched. That is
     # checked, not assumed: the driver and every staged tool must be gone.
-    $driver = Join-Path $Root 'scripts\smoke-run.py'
+    $driver = Join-Path $SnapshotDir 'smoke-run.py'
     $wanted = @('python.exe') + $toolNames
     $deadline = [DateTime]::UtcNow.AddSeconds($StopTimeoutSec)
     do {
@@ -833,10 +833,12 @@ function Invoke-SelfTest {
         Set-Content -Path $pinnedFileB -Value $linesB
         Check 'second consumer pin remains valid when first consumer changes' ((Test-PinnedHashes $hashConsumerB $pinnedFileB $hashSdk).Count -eq 0)
 
-        # Process-inventory verdicts: absence must be proven, never assumed.
-        $fakeDriver = 'R:\\x\\scripts\\smoke-run.py'
+        # Process-inventory verdicts: absence must be proven, never assumed, and another consumer's smoke driver does not block this consumer.
+        $fakeDriver = 'C:\ProgramData\Resolute\ElevatedSmoke\consa-11111111\run\scripts\smoke-run.py'
+        $otherConsumerDriver = 'C:\ProgramData\Resolute\ElevatedSmoke\consb-22222222\run\scripts\smoke-run.py'
         Check 'unreadable inventory proves nothing' (-not (Test-DriverProcessesGone @() $false $fakeDriver))
         Check 'unrelated readable process is gone' (Test-DriverProcessesGone @([pscustomobject]@{ CommandLine = 'python other.py' }) $true $fakeDriver)
+        Check 'another consumer smoke driver does not block cleanup confirmation' (Test-DriverProcessesGone @([pscustomobject]@{ CommandLine = "python $otherConsumerDriver" }) $true $fakeDriver)
         Check 'driver process present is not gone' (-not (Test-DriverProcessesGone @([pscustomobject]@{ CommandLine = "python $fakeDriver" }) $true $fakeDriver))
         Check 'unreadable process is not gone' (-not (Test-DriverProcessesGone @([pscustomobject]@{ CommandLine = $null }) $true $fakeDriver))
 

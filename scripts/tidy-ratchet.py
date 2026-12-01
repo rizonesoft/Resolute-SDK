@@ -513,9 +513,15 @@ def execute_clang_tidy(
             lib_findings: set[str] = set()
             units = units_by_lib[lib]
 
+            config_args: list[str] = []
+            if not (repo / ".clang-tidy").is_file():
+                sdk_tidy_cfg = Path(__file__).resolve().parent.parent / ".clang-tidy"
+                if sdk_tidy_cfg.is_file():
+                    config_args = [f"--config-file={sdk_tidy_cfg}"]
+
             def invoke(tu: str) -> subprocess.CompletedProcess[str]:
                 return subprocess.run(
-                    [str(tidy_exe), "-p", str(db_file.parent), "--quiet", tu],
+                    [str(tidy_exe), "-p", str(db_file.parent), *config_args, "--quiet", tu],
                     cwd=repo,
                     capture_output=True,
                     text=True,
@@ -555,6 +561,61 @@ def running_in_ci() -> bool:
     return os.environ.get("CI", "").strip().lower() in ("1", "true", "yes")
 
 
+CONSUMER_INPUT_SUFFIXES = frozenset({
+    ".h", ".hpp", ".hh", ".c", ".cc", ".cpp", ".cxx", ".inl", ".rc", ".rc2",
+    ".manifest", ".cmake", ".in", ".json",
+})
+
+
+def input_manifest(repo: Path) -> str:
+    """SHA-256 over consumer build inputs, shared with conformance-check.py C24."""
+    entries: list[Path] = []
+    for base_name in (
+        "src", "shared", "sdk/shared", "sdk/cmake", "sdk/tests",
+        "extensions", "cmake", "tests", "resources",
+    ):
+        base = repo / base_name
+        if not base.is_dir():
+            continue
+        for f in sorted(p for p in base.rglob("*") if p.is_file()):
+            if "build" in f.parts:
+                continue
+            if f.suffix.lower() in CONSUMER_INPUT_SUFFIXES or f.name in (
+                ".clang-tidy", "CMakeLists.txt", "CMakePresets.json",
+            ):
+                entries.append(f)
+    for extra in (
+        repo / "CMakeLists.txt",
+        repo / ".clang-tidy",
+        repo / "CMakePresets.json",
+        repo / "sdk" / ".clang-tidy",
+    ):
+        if extra.is_file():
+            entries.append(extra)
+    h = hashlib.sha256()
+    for f in sorted(set(entries)):
+        h.update(f.relative_to(repo).as_posix().encode("utf-8"))
+        h.update(b"\0")
+        h.update(hashlib.sha256(f.read_bytes()).hexdigest().encode("ascii"))
+        h.update(b"\n")
+    return h.hexdigest()
+
+
+def _load_consumer_manifest(repo: Path) -> dict | None:
+    cfg_path = repo / "conformance.json"
+    if not cfg_path.is_file():
+        return None
+    lib_dir = Path(__file__).resolve().parent / "lib"
+    if lib_dir.is_dir() and str(lib_dir) not in sys.path:
+        sys.path.insert(0, str(lib_dir))
+    import conformance_config as _cc
+
+    try:
+        return _cc.load_conformance_config(repo)
+    except _cc.ConfigError as exc:
+        raise GateError(str(exc)) from None
+
+
 def execute_ratchet(
     repo: Path,
     tidy_exe: Path,
@@ -567,12 +628,25 @@ def execute_ratchet(
     print_counts: bool = False,
     reconcile_disk: bool = True,
 ) -> int:
-    units_by_lib = select_library_units(db_file, repo, SDK_LIBRARIES, reconcile_disk=reconcile_disk)
+    consumer_cfg = _load_consumer_manifest(repo)
+    if consumer_cfg is not None:
+        tools = consumer_cfg["tools"]
+        active_libs = tuple(sorted({
+            t["tidy_target"] for t in tools.values() if t.get("tidy_target") is not None
+        }))
+        if not active_libs:
+            raise GateError("conformance.json declares no non-null tidy_target for clang-tidy ratchet")
+        reconcile_disk = False
+    else:
+        tools = None
+        active_libs = SDK_LIBRARIES
+
+    units_by_lib = select_library_units(db_file, repo, active_libs, reconcile_disk=reconcile_disk)
 
     if print_counts:
         outcome = execute_clang_tidy(repo, tidy_exe, db_file, units_by_lib, log_file)
         print(f"count: {len(outcome.all_findings)}")
-        for lib in SDK_LIBRARIES:
+        for lib in active_libs:
             print(f"target {lib}: {len(outcome.by_library[lib])}")
         print(f"# analysed {outcome.tu_count} TU(s)")
         return 0
@@ -582,30 +656,31 @@ def execute_ratchet(
         raise GateError("todo/.tidy-baseline is missing")
     baseline_before_bytes = baseline_file.read_bytes()
     current_text = baseline_before_bytes.decode("utf-8")
-    spec = read_baseline(current_text, SDK_LIBRARIES)
+    spec = read_baseline(current_text, active_libs)
 
     ref_name, prior_text, is_first = fetch_reference_baseline(repo, base_arg, allow_initial=allow_initial)
     if is_first:
         print(f"tidy-ratchet: initial baseline introduction (no prior todo/.tidy-baseline in {ref_name} history)")
     else:
-        for waiver in verify_no_unauthorized_raise(current_text, prior_text, SDK_LIBRARIES):
+        for waiver in verify_no_unauthorized_raise(current_text, prior_text, active_libs):
             print(f"tidy-ratchet: authorized raise vs {ref_name}: {waiver}")
 
-    digest_before = compute_tree_digest(repo, db_file, baseline_file)
+    digest_before = input_manifest(repo) if consumer_cfg is not None else compute_tree_digest(repo, db_file, baseline_file)
     outcome = execute_clang_tidy(repo, tidy_exe, db_file, units_by_lib, log_file)
-    if compute_tree_digest(repo, db_file, baseline_file) != digest_before:
+    digest_after = input_manifest(repo) if consumer_cfg is not None else compute_tree_digest(repo, db_file, baseline_file)
+    if digest_after != digest_before or baseline_file.read_bytes() != baseline_before_bytes:
         raise GateError("inputs or todo/.tidy-baseline changed during analysis; rerun gate")
 
     if outcome.log_warning and log_file is not None:
         print(f"tidy-ratchet: warning: could not write {log_file} ({outcome.log_warning})")
 
-    measured_libs = {lib: len(outcome.by_library[lib]) for lib in SDK_LIBRARIES}
+    measured_libs = {lib: len(outcome.by_library[lib]) for lib in active_libs}
     measured_total = len(outcome.all_findings)
 
     failures: list[str] = []
     if measured_total > spec.total:
         failures.append(f"total {measured_total} exceeds baseline {spec.total}")
-    for lib in SDK_LIBRARIES:
+    for lib in active_libs:
         if measured_libs[lib] > spec.libraries[lib]:
             items = sorted(outcome.by_library[lib])
             preview = "\n".join(items[:20])
@@ -619,7 +694,7 @@ def execute_ratchet(
         raise GateError("\n".join(failures) + f"\nsummary: {brief}")
 
     lowered = measured_total < spec.total or any(
-        measured_libs[lib] < spec.libraries[lib] for lib in SDK_LIBRARIES
+        measured_libs[lib] < spec.libraries[lib] for lib in active_libs
     )
     if lowered:
         updated_text = lower_baseline_text(current_text, measured_total, measured_libs, prior_text)
@@ -641,13 +716,13 @@ def execute_ratchet(
         atomic_replace_text(baseline_file, updated_text)
         print(
             f"tidy-ratchet: REWRITTEN DOWN total {spec.total} -> {measured_total}, "
-            + ", ".join(f"{lib} {spec.libraries[lib]} -> {measured_libs[lib]}" for lib in SDK_LIBRARIES)
+            + ", ".join(f"{lib} {spec.libraries[lib]} -> {measured_libs[lib]}" for lib in active_libs)
             + "; commit todo/.tidy-baseline"
         )
         spec = BaselineSpec(total=measured_total, libraries=dict(measured_libs))
 
     if result_file is not None:
-        summary_doc = {
+        summary_doc: dict[str, object] = {
             "count": measured_total,
             "targets": measured_libs,
             "baseline_count": spec.total,
@@ -657,11 +732,31 @@ def execute_ratchet(
             "baseline_sha256": hashlib.sha256(baseline_file.read_bytes()).hexdigest(),
             "log_sha256": outcome.log_sha256,
         }
+        if consumer_cfg is not None and tools is not None:
+            artifacts: dict[str, str] = {}
+            for tspec in tools.values():
+                exe_rel = tspec["exe"]
+                exe_p = repo / exe_rel
+                if exe_p.is_file():
+                    artifacts[exe_rel] = hashlib.sha256(exe_p.read_bytes()).hexdigest()
+            try:
+                db_rel = db_file.resolve().relative_to(repo.resolve()).as_posix()
+            except ValueError:
+                db_rel = db_file.as_posix()
+            summary_doc.update({
+                "artifacts": artifacts,
+                "build_inputs_sha256": digest_before,
+                "build_config": "Release",
+                "build_targets": sorted({tspec["target"] for tspec in tools.values()}),
+                "compile_dbs": {
+                    db_rel: hashlib.sha256(db_file.read_bytes()).hexdigest(),
+                },
+            })
         atomic_replace_text(result_file, json.dumps(summary_doc, indent=2) + "\n")
 
     print(
         f"tidy-ratchet: {measured_total} finding(s), baseline {spec.total}, "
-        + ", ".join(f"{lib} {measured_libs[lib]}/{spec.libraries[lib]}" for lib in SDK_LIBRARIES)
+        + ", ".join(f"{lib} {measured_libs[lib]}/{spec.libraries[lib]}" for lib in active_libs)
         + f", over {outcome.tu_count} TU(s)"
     )
     return 0

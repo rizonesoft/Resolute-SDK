@@ -133,12 +133,19 @@ def _validate_surface_entry(raw: object, where: str) -> dict[str, object]:
     return out
 
 
-def load_conformance_config(consumer_root: Path, filename: str = "conformance.json") -> dict[str, object]:
-    """Load and strictly validate `<consumer_root>/conformance.json` before any side effect."""
+def load_conformance_config(
+    consumer_root: Path,
+    filename: str = "conformance.json",
+    config_path: Path | None = None,
+) -> dict[str, object]:
+    """Load and strictly validate `<consumer_root>/conformance.json` (or explicit `config_path`) before any side effect."""
     root = Path(consumer_root).resolve()
     if not root.is_dir():
         raise ConfigError(f"consumer root does not exist or is not a directory: {root}")
-    cfg_path = assert_inside_root(root, filename, "conformance manifest")
+    if config_path is not None:
+        cfg_path = Path(config_path).resolve()
+    else:
+        cfg_path = assert_inside_root(root, filename, "conformance manifest")
     if not cfg_path.is_file():
         raise ConfigError(f"missing {filename} at {cfg_path}")
     try:
@@ -196,7 +203,7 @@ def load_conformance_config(consumer_root: Path, filename: str = "conformance.js
         assert_inside_root(root, dist_dir, f"{where}.dist_dir")
 
         kind = raw_spec["kind"]
-        if kind not in ALLOWED_KINDS:
+        if not isinstance(kind, str) or kind not in ALLOWED_KINDS:
             raise ConfigError(f"{where}.kind: must be one of {sorted(ALLOWED_KINDS)}, got {kind!r}")
 
         budget = raw_spec["budget"]

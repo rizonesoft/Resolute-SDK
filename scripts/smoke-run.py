@@ -89,11 +89,35 @@ def _set_root(new_root: Path) -> None:
 
 
 def load_tools():
-    """The shipped-tool inventory, loaded and validated from ROOT/conformance.json."""
-    if ROOT not in _TOOLS_CACHE:
-        cfg = _cc.load_conformance_config(ROOT)
-        _TOOLS_CACHE[ROOT] = cfg["tools"]
-    return _TOOLS_CACHE[ROOT]
+    """The shipped-tool inventory, loaded and validated from ROOT/conformance.json
+    (or the hash-verified RESOLUTE_SMOKE_CONFIG snapshot when set by elevated-smoke)."""
+    cfg_override = os.environ.get("RESOLUTE_SMOKE_CONFIG")
+    cache_key = (ROOT, cfg_override or "")
+    if cache_key not in _TOOLS_CACHE:
+        cfg = _cc.load_conformance_config(
+            ROOT,
+            config_path=Path(cfg_override) if cfg_override else None,
+        )
+        _TOOLS_CACHE[cache_key] = cfg["tools"]
+    return _TOOLS_CACHE[cache_key]
+
+
+def assert_smoke_output_inside_root() -> None:
+    """Verify build, build/smoke, and build/smoke/prev stay inside ROOT (blocking junctions)."""
+    for rel in ("build", "build/smoke", "build/smoke/prev"):
+        _cc.assert_inside_root(ROOT, rel, f"smoke output directory '{rel}'")
+
+
+def surface_title_contains(name, surface: str) -> str | None:
+    try:
+        spec = load_tools().get(name)
+    except _cc.ConfigError:
+        spec = None
+    if isinstance(spec, dict) and isinstance(spec.get("surfaces"), dict):
+        val = spec["surfaces"].get(surface, {}).get("title_contains")
+        if isinstance(val, str) and val.strip():
+            return val.strip()
+    return None
 
 
 def expected_for(name):
@@ -276,14 +300,34 @@ def is_elevated():
         kernel32.CloseHandle(token)
 
 
-def elevated_child_args(argv):
+def elevated_child_args(argv, resolved_root: Path | None = None):
     """The same driver invocation, marked as the elevated child.
 
-    Drops --elevate (the child is already elevated, or refuses) and adds
-    --elevated-child so a child that arrives unelevated refuses by name
-    instead of prompting again. Every other argument is kept identical.
+    Drops --elevate (the child is already elevated, or refuses), normalizes any
+    relative --root to the already-resolved absolute path so ShellExecuteExW
+    with lpDirectory=ROOT never resolves it twice, and adds --elevated-child so
+    a child that arrives unelevated refuses by name instead of prompting again.
     """
-    child = [a for a in argv if a != "--elevate"]
+    child = []
+    i = 0
+    items = list(argv)
+    while i < len(items):
+        a = items[i]
+        if a == "--elevate":
+            i += 1
+            continue
+        if a == "--root" and i + 1 < len(items):
+            val = items[i + 1]
+            child.append("--root")
+            child.append(str(resolved_root) if resolved_root is not None else val)
+            i += 2
+            continue
+        if a.startswith("--root="):
+            child.append(f"--root={resolved_root}" if resolved_root is not None else a)
+            i += 1
+            continue
+        child.append(a)
+        i += 1
     if "--elevated-child" not in child:
         child.append("--elevated-child")
     return child
@@ -367,7 +411,7 @@ def relaunch_elevated(argv, timeout=ELEVATE_WAIT_TIMEOUT):
     the child and raises ElevationFailed, so an elevated run is never
     abandoned silently. The process handle is freed on every path.
     """
-    handle = _shell_execute_runas(elevated_child_args(list(argv)))
+    handle = _shell_execute_runas(elevated_child_args(list(argv), resolved_root=ROOT))
     if not handle:
         raise ElevationFailed("ShellExecuteExW returned no process handle", launched=None)
     try:
@@ -529,6 +573,12 @@ def pid_windows(pid: int):
 
     user32.EnumWindows(cb, 0)
     return found
+
+
+def window_title(hwnd) -> str:
+    buf = ctypes.create_unicode_buffer(256)
+    user32.GetWindowTextW(hwnd, buf, 256)
+    return buf.value
 
 
 def wait_window(pid: int, timeout: float, want_dialog: bool = False, abort=None):
@@ -1160,9 +1210,10 @@ def drive_tool(run: ToolRun, out_dir: Path, prev_dir: Path, collecting: bool,
             if prev_raw.exists():
                 previous = prev_raw.read_bytes()
             change = compare_captures(previous, bgra)
-            (out_dir / f"{run.name}-main.png").write_bytes(png_encode(width, height, bgra))
+            png_bytes = png_encode(width, height, bgra)
+            (out_dir / f"{run.name}-main.png").write_bytes(png_bytes)
             prev_raw.write_bytes(bgra)
-            prev_png.write_bytes(png_encode(width, height, bgra))
+            prev_png.write_bytes(png_bytes)
             if is_blank(bgra):
                 run.record("main", "fail",
                            f"blank capture {width}x{height} (variance {pixel_variance(bgra):.2f})")
@@ -1175,6 +1226,7 @@ def drive_tool(run: ToolRun, out_dir: Path, prev_dir: Path, collecting: bool,
             run.record("about", "absent", "no About surface shipped for this tool")
         else:
             about_idm = surface_command_id(run.name, "about", ABOUT_IDM)
+            about_title_want = surface_title_contains(run.name, "about")
             post(run.hwnd, WM_COMMAND, about_idm)
             dialog = wait_window(run.proc.pid, TIMEOUTS["dialog"], want_dialog=True, abort=resumed)
             if dialog == ABORTED:
@@ -1187,6 +1239,8 @@ def drive_tool(run: ToolRun, out_dir: Path, prev_dir: Path, collecting: bool,
                            "About dialog did not appear (command ignored or no dialog); "
                            + failure_capture(run, "about", out_dir, abort=resumed))
             else:
+                got_title = window_title(dialog)
+                title_ok = (about_title_want is None) or (about_title_want.lower() in got_title.lower())
                 outcome = dismiss_dialog(dialog, run.proc.pid, TIMEOUTS["message"], resumed=resumed)
                 if outcome == "stood-down":
                     post(run.hwnd, WM_CLOSE)
@@ -1195,9 +1249,13 @@ def drive_tool(run: ToolRun, out_dir: Path, prev_dir: Path, collecting: bool,
                     run.record("exit", "stood-down", "operator input resumed; tool dismissed")
                     return True
                 gone = outcome == "gone"
-                run.record("about", "pass" if gone else "fail",
-                           "About dialog observed and dismissed" if gone
-                           else "About dialog did not dismiss; " + failure_capture(run, "about", out_dir, abort=resumed))
+                if not title_ok:
+                    run.record("about", "fail",
+                               f"About dialog title {got_title!r} did not contain {about_title_want!r}")
+                else:
+                    run.record("about", "pass" if gone else "fail",
+                               "About dialog observed and dismissed" if gone
+                               else "About dialog did not dismiss; " + failure_capture(run, "about", out_dir, abort=resumed))
 
         # preferences: absent until declared in conformance.json surfaces.preferences.
         if not table["preferences"]:
@@ -1205,6 +1263,7 @@ def drive_tool(run: ToolRun, out_dir: Path, prev_dir: Path, collecting: bool,
                        "preferences surface not shipped (framework shell D01 T03 S2)")
         else:
             pref_idm = surface_command_id(run.name, "preferences", 0)
+            pref_title_want = surface_title_contains(run.name, "preferences")
             if pref_idm <= 0:
                 run.record("preferences", "fail",
                            "preferences surface declared present without a command_id")
@@ -1221,6 +1280,8 @@ def drive_tool(run: ToolRun, out_dir: Path, prev_dir: Path, collecting: bool,
                                "Preferences dialog did not appear (command ignored or no dialog); "
                                + failure_capture(run, "preferences", out_dir, abort=resumed))
                 else:
+                    got_title = window_title(dialog)
+                    title_ok = (pref_title_want is None) or (pref_title_want.lower() in got_title.lower())
                     outcome = dismiss_dialog(dialog, run.proc.pid, TIMEOUTS["message"], resumed=resumed)
                     if outcome == "stood-down":
                         post(run.hwnd, WM_CLOSE)
@@ -1228,10 +1289,14 @@ def drive_tool(run: ToolRun, out_dir: Path, prev_dir: Path, collecting: bool,
                         run.record("exit", "stood-down", "operator input resumed; tool dismissed")
                         return True
                     gone = outcome == "gone"
-                    run.record("preferences", "pass" if gone else "fail",
-                               "Preferences dialog observed and dismissed" if gone
-                               else "Preferences dialog did not dismiss; "
-                               + failure_capture(run, "preferences", out_dir, abort=resumed))
+                    if not title_ok:
+                        run.record("preferences", "fail",
+                                   f"Preferences dialog title {got_title!r} did not contain {pref_title_want!r}")
+                    else:
+                        run.record("preferences", "pass" if gone else "fail",
+                                   "Preferences dialog observed and dismissed" if gone
+                                   else "Preferences dialog did not dismiss; "
+                                   + failure_capture(run, "preferences", out_dir, abort=resumed))
 
         # exit: WM_CLOSE, then observe the process terminated.  (evidence
         # for an unexpected exception is captured in the except below)
@@ -1488,6 +1553,8 @@ def main(argv=None) -> int:
 
     try:
         tools = load_tools()
+        if not args.list_tools:
+            assert_smoke_output_inside_root()
     except _cc.ConfigError as exc:
         print(f"smoke: FAILED: {exc}; nothing launched")
         return 2

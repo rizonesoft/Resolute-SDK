@@ -389,15 +389,16 @@ def eval_layout(root: Path, tool, spec, ctx):
         for f in sorted(p for p in src.rglob("*") if p.is_file()):
             if "build" in f.parts or f.suffix.lower() not in SOURCE_SUFFIXES:
                 continue
-            # A tool's own same-named file inside the LAUNCHER's src/
-            # is not a tool carrying framework code: src/ hosts the
-            # framework itself. The rule bites on extension tools.
-            if spec["source_dir"] == "src":
+            rel_posix = f.relative_to(root).as_posix()
+            # Shared layers themselves (src/framework/, src/repair/) are allowed
+            # to hold framework-named files; tool sources directly under src/ or
+            # extensions/<Tool>/ are not.
+            if rel_posix.startswith(("src/framework/", "src/repair/")):
                 continue
             stem = f.stem.lower()
             if stem in SHARED_BASENAMES:
                 problems.append(
-                    f"{f.relative_to(root).as_posix()} carries a shared-layer name "
+                    f"{rel_posix} carries a shared-layer name "
                     f"('{f.stem}') in a tool tree"
                 )
     for layer in ("src/framework", "src/repair"):
@@ -503,6 +504,10 @@ def eval_build_clean(root: Path, tool, spec, ctx):
             "(build record mismatch); rebuild and rerun the gate"
         )
     target = spec["tidy_target"]
+    if target is None:
+        raise Refusal(
+            f"C24: tool '{tool}' declares tidy_target: null; add a baseline target to satisfy C24"
+        )
     if target not in record.get("targets", {}):
         raise Refusal(f"C24: result record carries no count for target '{target}'")
     measured = record["targets"][target]
@@ -728,11 +733,16 @@ def run(
         exc_map[key] = exc
 
     ratchet = load_ratchet(root)
-    baseline_targets = sorted({s["tidy_target"] for s in tools.values()})
-    baseline = ratchet.parse_baseline(
-        (root / "todo" / ".tidy-baseline").read_text(encoding="utf-8"),
-        baseline_targets,
-    )
+    baseline_targets = sorted({
+        s["tidy_target"] for s in tools.values() if s.get("tidy_target") is not None
+    })
+    if baseline_targets:
+        baseline = ratchet.parse_baseline(
+            (root / "todo" / ".tidy-baseline").read_text(encoding="utf-8"),
+            baseline_targets,
+        )
+    else:
+        baseline = {"count": 0, "targets": {}}
     ctx = {
         "tidy_log": tidy_log,
         "tidy_result": tidy_result,
@@ -899,10 +909,24 @@ def repro_check(root: Path) -> int:
 
     cfg = load_consumer_config(root)
     exes = [root / spec["exe"] for spec in cfg["tools"].values()]
-    build_cmd = cfg["build_command"] or [
-        "pwsh", "-NoProfile", "-File", str(root / "scripts" / "build.ps1"),
-        "-All", "-Config", "Release",
-    ]
+    if cfg["build_command"]:
+        build_cmd = list(cfg["build_command"])
+        exe_probe = shutil.which(build_cmd[0]) or (Path(build_cmd[0]) if Path(build_cmd[0]).is_file() else None)
+        if not exe_probe:
+            raise Refusal(
+                f"repro check build_command executable not found: {build_cmd[0]!r}; existing builds left untouched"
+            )
+    else:
+        default_script = root / "scripts" / "build.ps1"
+        if not default_script.is_file():
+            raise Refusal(
+                f"repro check requires build_command in conformance.json or {default_script}; "
+                "existing builds left untouched"
+            )
+        build_cmd = [
+            "pwsh", "-NoProfile", "-File", str(default_script),
+            "-All", "-Config", "Release",
+        ]
 
     def build_and_hash():
         # A clean build, not a relink: build trees and deployed
