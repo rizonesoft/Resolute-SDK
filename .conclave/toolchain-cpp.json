@@ -1,5 +1,24 @@
 {
   "schema_version": 1,
+  "search": [
+    "reskit/llvm-mingw/bin",
+    "reskit/ninja",
+    "reskit/sccache"
+  ],
+  "compdb": {
+    "path": "build/debug/compile_commands.json",
+    "build_files": [
+      "CMakeLists.txt",
+      "CMakePresets.json",
+      "cmake/ResoluteSdk.cmake"
+    ],
+    "regenerate": [
+      "pwsh",
+      "scripts/build.ps1",
+      "-Config",
+      "Debug"
+    ]
+  },
   "tools": [
     {
       "name": "ninja",
@@ -74,7 +93,7 @@
           "min_version": "14"
         }
       ],
-      "install": "apt install clangd (Windows: winget install LLVM.LLVM)"
+      "install": "pwsh scripts/bootstrap.ps1"
     },
     {
       "name": "compiler",

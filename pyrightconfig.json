@@ -1,0 +1,15 @@
+{
+  "include": [
+    "scripts",
+    "brand"
+  ],
+  "exclude": [
+    "build",
+    "reskit",
+    "**/__pycache__"
+  ],
+  "extraPaths": [
+    "scripts/lib"
+  ],
+  "typeCheckingMode": "basic"
+}

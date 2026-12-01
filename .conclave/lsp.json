@@ -4,7 +4,9 @@
     {
       "name": "clangd",
       "command": [
-        "clangd"
+        "reskit/llvm-mingw/bin/clangd.exe",
+        "--compile-commands-dir=build/debug",
+        "--query-driver=**/reskit/llvm-mingw/bin/*"
       ],
       "extensions": {
         ".c": "c",
@@ -16,8 +18,21 @@
         ".hpp": "cpp",
         ".hxx": "cpp"
       },
-      "install": "apt install clangd (Windows: winget install LLVM.LLVM)",
-      "note": "reads compile_commands.json from the project root; without one it guesses the flags"
+      "install": "pwsh scripts/bootstrap.ps1",
+      "requires": "build/debug/compile_commands.json",
+      "note": "reads build/debug/compile_commands.json produced by pwsh scripts/build.ps1 -Config Debug"
+    },
+    {
+      "name": "basedpyright",
+      "command": [
+        "basedpyright-langserver",
+        "--stdio"
+      ],
+      "extensions": {
+        ".py": "python",
+        ".pyi": "python"
+      },
+      "install": "pipx install basedpyright (or: uv tool install basedpyright)"
     }
   ]
 }

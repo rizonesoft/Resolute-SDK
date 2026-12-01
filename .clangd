@@ -4,7 +4,7 @@ CompileFlags:
   # a `build` folder of it. Keep it the folder of `compdb.path` in .conclave/toolchain-cpp.json (under that
   # file's `root`), so clangd reads the database the freshness check watches: `python forge.py doctor <project>
   # toolchain-cpp` says when it would not.
-  CompilationDatabase: .
+  CompilationDatabase: build/debug
 Index:
   Background: Build
 Diagnostics:

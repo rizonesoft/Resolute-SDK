@@ -26,6 +26,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from urllib.parse import unquote, urlparse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import lsp_table  # noqa: E402
@@ -403,6 +404,7 @@ class Client:
             if not isinstance(uri, str) or not isinstance(found, list):
                 self.failure = self.failure or "sent a publishDiagnostics message that is not valid"
                 return
+            uri = normalize_uri(uri)
             if self.keep is not None and uri not in self.keep:
                 return   # a document the caller does not have open: nothing of it is held
             version = params.get("version")
@@ -519,8 +521,9 @@ class Client:
     def close_document(self, uri):
         """Close a document in the server and drop what was kept of it."""
         self.notify("textDocument/didClose", {"textDocument": {"uri": uri}})
-        self.diagnostics.pop(uri, None)
-        self.published.pop(uri, None)
+        key = normalize_uri(uri)
+        self.diagnostics.pop(key, None)
+        self.published.pop(key, None)
 
     def close(self):
         """End the server and whatever it started, on every way out: asked politely first when it is still
@@ -680,6 +683,24 @@ def _row(server, file, item):
     return {"server": server, "file": file, "line": line + 1, "column": column + 1,
             "severity": SEVERITY[severity], "code": "" if code is None else str(code),
             "message": str(item.get("message") or "").replace("\n", " ").strip()}
+
+
+def normalize_uri(uri):
+    """Canonicalize a file:// URI to the form Path.resolve().as_uri() produces, so servers that percent-encode
+    Windows drive colons or lowercase drive letters (e.g. file:///d%3A/...) match the URI opened by this client."""
+    if not isinstance(uri, str) or not uri.lower().startswith("file://"):
+        return uri
+    parsed = urlparse(uri)
+    path_str = unquote(parsed.path)
+    if os.name == "nt":
+        if parsed.netloc and parsed.netloc.lower() != "localhost":
+            path_str = f"//{parsed.netloc}{path_str}"
+        elif len(path_str) >= 3 and path_str[0] == "/" and path_str[2] == ":":
+            path_str = path_str[1:]
+    try:
+        return Path(path_str).resolve().as_uri()
+    except (OSError, ValueError):
+        return uri
 
 
 def _relative(path, project):

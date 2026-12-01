@@ -41,9 +41,11 @@ jobs:
         shell: pwsh
         run: pwsh scripts/bootstrap.ps1
 
-      - name: Install brand test Python requirements
+      - name: Install Python test and LSP requirements
         shell: pwsh
-        run: python -m pip install --disable-pip-version-check -r brand/requirements.txt
+        run: |
+          python -m pip install --disable-pip-version-check -r brand/requirements.txt
+          python -m pip install --disable-pip-version-check basedpyright==1.40.2
 
       - name: Name this week's compile cache
         id: week

@@ -22,7 +22,8 @@
       "probe": "bin/clang.exe",
       "companions": [
         "bin/clang++.exe",
-        "bin/llvm-windres.exe"
+        "bin/llvm-windres.exe",
+        "bin/clangd.exe"
       ],
       "versionArgs": [
         "--version"
