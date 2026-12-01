@@ -15,7 +15,7 @@ import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 SCHEMA_VERSION = 1
-ALLOWED_TOP_KEYS = frozenset({"schema_version", "tools", "test_artifacts", "cmake_lists", "build_command", "build_dirs"})
+ALLOWED_TOP_KEYS = frozenset({"schema_version", "tools", "test_artifacts", "cmake_lists", "build_command", "build_dirs", "release_build_dir"})
 REQUIRED_TOOL_KEYS = frozenset(
     {"target", "source_dir", "exe", "debug_exe", "dist_dir", "kind", "budget", "tidy_target", "shipped", "surfaces"}
 )
@@ -542,6 +542,12 @@ def load_conformance_config(
                     )
             build_dirs.append(rel)
 
+    release_build_dir: str | None = None
+    if "release_build_dir" in data:
+        rel_rbd = normalize_rel_path(data["release_build_dir"], f"{cfg_path}: release_build_dir")
+        assert_inside_root(root, rel_rbd, f"{cfg_path}: release_build_dir")
+        release_build_dir = rel_rbd
+
     return {
         "schema_version": SCHEMA_VERSION,
         "root": root,
@@ -551,6 +557,7 @@ def load_conformance_config(
         "cmake_lists": top_cmake_lists,
         "build_command": build_command,
         "build_dirs": build_dirs,
+        "release_build_dir": release_build_dir,
     }
 
 

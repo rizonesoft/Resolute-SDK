@@ -247,7 +247,10 @@ def _eval_cmake_cond(args: list[str], cmake_vars: dict[str, str]) -> str:
 
 
 def _query_cmake_codemodel(
-    root: Path, tools: dict, build_dirs: list[str] | None = None
+    root: Path,
+    tools: dict,
+    build_dirs: list[str] | None = None,
+    release_build_dir: str | None = None,
 ) -> tuple[dict[str, str], set[str], set[str], bool] | None:
     """Read authoritative Release configured targets from CMake File API codemodel-v2 when a real
     configured CMake build tree exists under root; returns (prod_exes, test_exes, test_dlls, exact_paths)
@@ -255,26 +258,36 @@ def _query_cmake_codemodel(
     root_res = root.resolve()
     cand_dirs: list[Path] = []
     seen_bd: set[Path] = set()
-    search_rels: list[str] = list(build_dirs or ()) + ["build/release", "build"]
-    for rel in search_rels:
-        p = (root_res / rel).resolve()
+    if release_build_dir:
+        rbd_p = (root_res / release_build_dir).resolve()
         try:
-            p.relative_to(root_res)
+            rbd_p.relative_to(root_res)
         except ValueError:
-            continue
-        if p.is_dir() and (p / "CMakeCache.txt").is_file() and p not in seen_bd:
-            seen_bd.add(p)
-            cand_dirs.append(p)
-    for spec in (tools or {}).values():
-        exe_p = (root_res / spec["exe"]).resolve()
-        for anc in exe_p.parents:
+            raise Refusal(f"release_build_dir '{release_build_dir}' escapes consumer root") from None
+        if rbd_p.is_dir() and (rbd_p / "CMakeCache.txt").is_file():
+            seen_bd.add(rbd_p)
+            cand_dirs.append(rbd_p)
+    if not cand_dirs:
+        search_rels: list[str] = list(build_dirs or ()) + ["build/release", "build"]
+        for rel in search_rels:
+            p = (root_res / rel).resolve()
             try:
-                anc.relative_to(root_res)
+                p.relative_to(root_res)
             except ValueError:
-                break
-            if (anc / "CMakeCache.txt").is_file() and anc not in seen_bd:
-                seen_bd.add(anc)
-                cand_dirs.append(anc)
+                continue
+            if p.is_dir() and (p / "CMakeCache.txt").is_file() and p not in seen_bd:
+                seen_bd.add(p)
+                cand_dirs.append(p)
+        for spec in (tools or {}).values():
+            exe_p = (root_res / spec["exe"]).resolve()
+            for anc in exe_p.parents:
+                try:
+                    anc.relative_to(root_res)
+                except ValueError:
+                    break
+                if (anc / "CMakeCache.txt").is_file() and anc not in seen_bd:
+                    seen_bd.add(anc)
+                    cand_dirs.append(anc)
     if not cand_dirs:
         return None
     norm_cmp = (lambda s: s.lower()) if sys.platform == "win32" else (lambda s: s)
@@ -287,10 +300,9 @@ def _query_cmake_codemodel(
     # Filter candidate build dirs to those belonging to root_res and carrying a Release configuration:
     # - Single-config non-Release trees (Debug, RelWithDebInfo, MinSizeRel) are skipped.
     # - Multi-config trees (CMAKE_CONFIGURATION_TYPES=...) without Release are skipped.
-    # - When multiple Release trees coexist (e.g. during a build-directory migration with both
-    #   listed in build_dirs), select the active Release tree by: (1) containing an exe directly,
-    #   (2) newest CMakeCache.txt mtime; if still tied, fail closed.
-    release_cands: list[tuple[int, float, Path]] = []
+    # - If multiple Release trees remain (without release_build_dir), prefer a tree that owns a
+    #   declared exe directly; otherwise fail closed and ask for release_build_dir (no mtime guesswork).
+    release_cands: list[tuple[int, Path]] = []
     exe_res_list = [(root_res / spec["exe"]).resolve() for spec in (tools or {}).values()]
     for bdir in cand_dirs:
         cache_p = bdir / "CMakeCache.txt"
@@ -310,22 +322,20 @@ def _query_cmake_codemodel(
                 continue
         bdir_cmp = norm_cmp(str(bdir))
         owns_exe = 1 if any(norm_cmp(str(ep)).startswith(bdir_cmp + _os.sep) for ep in exe_res_list) else 0
-        release_cands.append((owns_exe, cache_p.stat().st_mtime, bdir))
+        release_cands.append((owns_exe, bdir))
     if len(release_cands) > 1:
-        release_cands.sort(key=lambda item: (item[0], item[1]), reverse=True)
-        top_key = (release_cands[0][0], release_cands[0][1])
-        tied = [item[2] for item in release_cands if (item[0], item[1]) == top_key]
-        if len(tied) > 1:
-            names = ", ".join(d.relative_to(root_res).as_posix() for d in tied)
+        owners = [item for item in release_cands if item[0] == 1]
+        if len(owners) == 1:
+            release_cands = owners
+        else:
+            names = ", ".join(item[1].relative_to(root_res).as_posix() for item in release_cands)
             raise Refusal(
-                f"multiple configured Release CMake build trees found with identical freshness ({names}); "
-                "remove stale build trees so conformance-check inspects one authoritative Release configuration"
+                f"multiple configured Release CMake build trees found ({names}); "
+                "set release_build_dir in conformance.json or remove stale Release build trees"
             )
-        release_cands = [release_cands[0]]
 
     # Compute latest mtime of any CMakeLists.txt or *.cmake module under root_res (including sdk/
-    # modules, excluding only .git, reskit, and build directories) so any CMake input edit
-    # triggers a fresh File API query.
+    # modules, excluding only .git, reskit, and build directories).
     _skip_mtime = {".git", "reskit"}
     newest_cmake_src_mtime = 0.0
     cand_dir_cmps = {norm_cmp(str(d)) for d in cand_dirs}
@@ -345,11 +355,14 @@ def _query_cmake_codemodel(
                 if mt > newest_cmake_src_mtime:
                     newest_cmake_src_mtime = mt
 
-    for _owns, _mt, bdir in release_cands:
+    for _owns, bdir in release_cands:
         reply_dir = bdir / ".cmake" / "api" / "v1" / "reply"
         cm_files = sorted(reply_dir.glob("codemodel-v2-*.json")) if reply_dir.is_dir() else []
-        need_query = not cm_files
-        if cm_files:
+        # On any real CMake build tree (CMakeFiles/ present), always refresh codemodel-v2 via cmake
+        # so archive-restored SDK/module files with older timestamps can never leave a stale reply.
+        is_real_cmake_tree = (bdir / "CMakeFiles").is_dir()
+        need_query = is_real_cmake_tree or not cm_files
+        if cm_files and not need_query:
             newest_m = cm_files[-1].stat().st_mtime
             if (bdir / "CMakeCache.txt").stat().st_mtime > newest_m:
                 need_query = True
@@ -361,8 +374,30 @@ def _query_cmake_codemodel(
                     f"CMake build tree {bdir} needs File API codemodel-v2 refresh, but cmake was not found"
                 )
             qdir = bdir / ".cmake" / "api" / "v1" / "query" / "client-resolute"
+            qmarker = qdir / "codemodel-v2"
+            # Guard against symlink/junction traversal inside .cmake/api/v1/query before writing!
+            for seg_p in (
+                bdir / ".cmake",
+                bdir / ".cmake" / "api",
+                bdir / ".cmake" / "api" / "v1",
+                bdir / ".cmake" / "api" / "v1" / "query",
+                qdir,
+                qmarker,
+            ):
+                is_junc = hasattr(seg_p, "is_junction") and seg_p.is_junction()
+                if seg_p.is_symlink() or is_junc:
+                    raise Refusal(
+                        f"CMake File API query path {seg_p} is a symlink or junction; refusing to write"
+                    )
+                if seg_p.exists():
+                    try:
+                        seg_p.resolve().relative_to(bdir.resolve())
+                    except ValueError:
+                        raise Refusal(
+                            f"CMake File API query path {seg_p} resolves outside build tree {bdir}; refusing to write"
+                        ) from None
             qdir.mkdir(parents=True, exist_ok=True)
-            (qdir / "codemodel-v2").write_text("", encoding="utf-8")
+            qmarker.write_text("", encoding="utf-8")
             creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
             proc = subprocess.run(
                 [str(cmake_exe), str(bdir)],
@@ -562,6 +597,7 @@ def _evaluate_cmake_tree(
                 elif cmd == "set_target_properties" and "PROPERTIES" in [a.upper() for a in args]:
                     prop_idx = next(idx for idx, a in enumerate(args) if a.upper() == "PROPERTIES")
                     t_names = [a.strip().lower() for a in args[:prop_idx] if a.strip()]
+                    alias_map = {tn: tn for tn in t_names}
                     kv = args[prop_idx + 1:]
                     for k_i in range(0, len(kv) - 1, 2):
                         prop_k = kv[k_i].strip().upper()
@@ -569,21 +605,24 @@ def _evaluate_cmake_tree(
                         if prop_k == "OUTPUT_NAME":
                             new_out = prop_v.lower()
                             for tn in t_names:
-                                if tn in test_dlls and new_out:
-                                    test_dlls.discard(tn)
+                                cur_name = alias_map[tn]
+                                if cur_name in test_dlls and new_out:
+                                    test_dlls.discard(cur_name)
                                     test_dlls.add(new_out)
-                                    if tn in test_target_out_dirs:
-                                        test_target_out_dirs[new_out] = test_target_out_dirs.pop(tn)
-                                if tn in test_exes and new_out:
-                                    test_exes.discard(tn)
+                                    if cur_name in test_target_out_dirs:
+                                        test_target_out_dirs[new_out] = test_target_out_dirs.pop(cur_name)
+                                    alias_map[tn] = new_out
+                                if cur_name in test_exes and new_out:
+                                    test_exes.discard(cur_name)
                                     test_exes.add(new_out)
-                                    if tn in test_target_out_dirs:
-                                        test_target_out_dirs[new_out] = test_target_out_dirs.pop(tn)
+                                    if cur_name in test_target_out_dirs:
+                                        test_target_out_dirs[new_out] = test_target_out_dirs.pop(cur_name)
+                                    alias_map[tn] = new_out
                         elif prop_k in {"RUNTIME_OUTPUT_DIRECTORY", "RUNTIME_OUTPUT_DIRECTORY_RELEASE"}:
                             rd = _rel_dir_in_root(prop_v, cm_res.parent, cmake_vars)
                             if rd is not None:
                                 for tn in t_names:
-                                    test_target_out_dirs[tn] = rd
+                                    test_target_out_dirs[alias_map[tn]] = rd
                 elif cmd == "add_subdirectory" and args:
                     expanded = _expand_cmake_vars(args[0], root_res, cm_res.parent, cmake_vars)
                     if not expanded:
@@ -591,7 +630,8 @@ def _evaluate_cmake_tree(
                     if "${" in expanded or "$<" in expanded:
                         # Unresolved dynamic subdir: conservatively scan non-test, non-build,
                         # non-external descendant CMakeLists.txt for production executables only
-                        # (never authorizing test_artifacts from unreferenced test directories).
+                        # (never authorizing test_artifacts from unreferenced test directories,
+                        # and preserving source dirs like src/builders via exact component check).
                         skip_dyn = {".git", "sdk", "reskit", "third_party", "external", "build"}
                         for cand in sorted(cm_res.parent.rglob("CMakeLists.txt")):
                             cand_res = cand.resolve()
@@ -601,7 +641,7 @@ def _evaluate_cmake_tree(
                                 c_parts = [p.lower() for p in cand_res.parent.relative_to(root_res).parts]
                             except ValueError:
                                 continue
-                            if any(p in skip_dyn or p in _TEST_SUBDIRS or p.startswith("build") for p in c_parts):
+                            if any(p in skip_dyn or p in _TEST_SUBDIRS for p in c_parts):
                                 continue
                             _eval_file(cand_res, cmake_vars, allow_test_record=False)
                         continue
@@ -625,9 +665,13 @@ def _evaluate_cmake_tree(
 
 
 def _discover_cmake_targets(
-    root: Path, tools: dict, start_files: list[Path], build_dirs: list[str] | None = None
+    root: Path,
+    tools: dict,
+    start_files: list[Path],
+    build_dirs: list[str] | None = None,
+    release_build_dir: str | None = None,
 ) -> tuple[dict[str, str], set[str], set[str], bool, dict[str, str]]:
-    cm_model = _query_cmake_codemodel(root, tools, build_dirs=build_dirs)
+    cm_model = _query_cmake_codemodel(root, tools, build_dirs=build_dirs, release_build_dir=release_build_dir)
     if cm_model is not None:
         prod_exes, test_exes, test_dlls, exact = cm_model
         return prod_exes, test_exes, test_dlls, exact, {}
@@ -723,7 +767,7 @@ def owner_status(root: Path, cache: dict, todo_root: Path | None = None):
     return status
 
 
-def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=None):
+def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=None, release_build_dir=None):
     """CMake executable targets (tests excluded by directory) must be
     exactly the registered tools, each with artifact and budget."""
     problems = []
@@ -754,7 +798,9 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=No
             problems.append(f"declared CMakeLists file is missing: {f.relative_to(root).as_posix()}")
             continue
         existing_cm.append(f)
-    found, _test_exes, _test_dlls, _exact, _out_dirs = _discover_cmake_targets(root, tools, existing_cm, build_dirs=build_dirs)
+    found, _test_exes, _test_dlls, _exact, _out_dirs = _discover_cmake_targets(
+        root, tools, existing_cm, build_dirs=build_dirs, release_build_dir=release_build_dir
+    )
     registered = {spec["target"]: name for name, spec in tools.items()}
     for target, where in sorted(found.items()):
         if target not in registered:
@@ -776,7 +822,7 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=No
     return problems
 
 
-def shipped_set_problems(root: Path, tools: dict, test_artifacts=None, build_dirs=None):
+def shipped_set_problems(root: Path, tools: dict, test_artifacts=None, build_dirs=None, release_build_dir=None):
     """Every file under each tool's dist_dir is declared shipped, a named test
     artifact backed by a CMake test target, or a failure by name (the stray a.exe rule)."""
     norm_cmp = (lambda s: s.lower()) if sys.platform == "win32" else (lambda s: s)
@@ -785,7 +831,7 @@ def shipped_set_problems(root: Path, tools: dict, test_artifacts=None, build_dir
     if test_artifacts:
         root_cm = root / "CMakeLists.txt"
         _prod, test_exe_targets, test_lib_targets, exact_paths, out_dirs = _discover_cmake_targets(
-            root, tools, [root_cm] if root_cm.is_file() else [], build_dirs=build_dirs
+            root, tools, [root_cm] if root_cm.is_file() else [], build_dirs=build_dirs, release_build_dir=release_build_dir
         )
         for rel in sorted(test_artifacts):
             p = Path(rel)
@@ -1290,10 +1336,12 @@ def run(
     todo_root: Path | None = None,
 ) -> int:
     build_dirs = None
+    release_build_dir = None
     if tools is None:
         cfg = load_consumer_config(root)
         tools = cfg["tools"]
         build_dirs = cfg.get("build_dirs")
+        release_build_dir = cfg.get("release_build_dir")
         if test_artifacts is None:
             test_artifacts = cfg["test_artifacts"]
         if cmake_lists is None:
@@ -1304,8 +1352,8 @@ def run(
     status = status_fn if status_fn is not None else owner_status(root, {}, todo_root=todo_root)
 
     problems = []
-    problems += reconcile_inventory(root, tools, cmake_lists=cmake_lists, build_dirs=build_dirs)
-    problems += shipped_set_problems(root, tools, test_artifacts=test_artifacts, build_dirs=build_dirs)
+    problems += reconcile_inventory(root, tools, cmake_lists=cmake_lists, build_dirs=build_dirs, release_build_dir=release_build_dir)
+    problems += shipped_set_problems(root, tools, test_artifacts=test_artifacts, build_dirs=build_dirs, release_build_dir=release_build_dir)
     dup_problems, subject_count = repair_duplicate_problems(root)
     problems += dup_problems
 

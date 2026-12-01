@@ -149,6 +149,7 @@ Every consumer repository (the Resolute launcher or a standalone tool repository
 | `test_artifacts` | no | Optional list of test-only executable (`.exe`) or test-support library (`.dll`) paths declared under CMake test directories, excluded from shipped checks. |
 | `build_command` | no | Optional argv list run by `conformance-check.py --repro-check` to build Release. |
 | `build_dirs` | no | Optional list of build directories removed before each `--repro-check` build. |
+| `release_build_dir` | no | Optional Release CMake build directory used to disambiguate `codemodel-v2` discovery when `build_dirs` lists multiple Release trees. |
 
 Before deleting any executable or `build_dirs` entry, `--repro-check` fails closed if `GIT_DIR` or `GIT_WORK_TREE` is set or if any enclosing repository's ordinary index or caller-set `GIT_INDEX_FILE` tracks a non-gitlink path overlapping the cleanup target; callers running `--repro-check` on a nested consumer under an unrelated parent `GIT_INDEX_FILE` should unset `GIT_INDEX_FILE` first.
 

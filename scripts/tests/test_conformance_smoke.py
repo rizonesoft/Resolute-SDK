@@ -2387,6 +2387,7 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(r10_sdk.returncode, 0, r10_sdk.stdout + r10_sdk.stderr)
         self.assertIn("CMake File API refresh failed", r10_sdk.stdout + r10_sdk.stderr)
         os.utime(sdk_mod, (past_t, past_t))
+        shutil.rmtree(bdir / "CMakeFiles", ignore_errors=True)
 
         # #11 + #12: multi-config Debug-only AND single-config RelWithDebInfo are both skipped in favor of Release!
         (dbg_dir / "CMakeCache.txt").write_text(
@@ -2410,9 +2411,10 @@ class SmokeCliTests(unittest.TestCase):
         r11 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertEqual(r11.returncode, 0, r11.stdout + r11.stderr)
 
-        # #1/#2/#4/#6 (Reconcile 5): old Release tree listed BEFORE newer active Release tree ->
-        # active Release tree wins deterministically (passing valid consumer, catching active BuildHelper
-        # by name, and rejecting stale widget_hook.dll by name when active switched to STATIC).
+        # #1/#2/#4/#6 (Reconcile 6): old Release tree reconfigured MORE RECENTLY than active Release tree
+        # with STATIC widget_hook and OldElseHelper:
+        # - Without release_build_dir -> fails closed naming release_build_dir.
+        # - With release_build_dir="out/release" -> selects out/release deterministically regardless of mtime!
         old_rel = c / "out" / "release_old"
         old_reply = old_rel / ".cmake" / "api" / "v1" / "reply"
         old_reply.mkdir(parents=True, exist_ok=True)
@@ -2421,14 +2423,15 @@ class SmokeCliTests(unittest.TestCase):
             "CMAKE_BUILD_TYPE:STRING=Release\n",
             encoding="utf-8",
         )
-        old_t = (bdir / "CMakeCache.txt").stat().st_mtime - 60.0
-        os.utime(old_rel / "CMakeCache.txt", (old_t, old_t))
+        # Deliberately make old_rel CMakeCache.txt NEWER than active Release!
+        newer_t = (bdir / "CMakeCache.txt").stat().st_mtime + 60.0
+        os.utime(old_rel / "CMakeCache.txt", (newer_t, newer_t))
         (old_reply / "target-OldElse-0.json").write_text(
             json.dumps({"name": "OldElseHelper", "type": "EXECUTABLE", "paths": {"source": "."}, "artifacts": [{"path": "../../other/OldElseHelper.exe"}]}),
             encoding="utf-8",
         )
         (old_reply / "target-widget_hook-1.json").write_text(
-            json.dumps({"name": "widget_hook", "type": "SHARED_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "../../dist/widget_hook.dll"}]}),
+            json.dumps({"name": "widget_hook", "type": "STATIC_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "libwidget_hook.a"}]}),
             encoding="utf-8",
         )
         (old_reply / "codemodel-v2-old.json").write_text(
@@ -2439,8 +2442,16 @@ class SmokeCliTests(unittest.TestCase):
             encoding="utf-8",
         )
         cfg["build_dirs"] = ["out/release_old", "out/release"]
+        cfg.pop("release_build_dir", None)
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        # Valid active Release (no OldElseHelper, shared widget_hook.dll) passes (#4 + #6).
+        r_ambig = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_ambig.returncode, 0, r_ambig.stdout + r_ambig.stderr)
+        self.assertIn("release_build_dir", r_ambig.stdout + r_ambig.stderr)
+
+        # With release_build_dir="out/release", active Release wins even though old_rel was reconfigured last!
+        cfg["release_build_dir"] = "out/release"
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        # Valid active Release (no OldElseHelper, shared widget_hook.dll while old_rel has STATIC) passes (#4 + #6).
         r_mig_ok = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertEqual(r_mig_ok.returncode, 0, r_mig_ok.stdout + r_mig_ok.stderr)
         # Active Release enables BuildHelper -> refused naming BuildHelper (#1).
@@ -2452,7 +2463,11 @@ class SmokeCliTests(unittest.TestCase):
         r_mig_1 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r_mig_1.returncode, 0, r_mig_1.stdout + r_mig_1.stderr)
         self.assertIn("BuildHelper", r_mig_1.stdout + r_mig_1.stderr)
-        # Active Release switches widget_hook to STATIC while old Release still had SHARED -> refused naming widget_hook.dll (#2).
+        # Active Release switches widget_hook to STATIC while old_rel has SHARED -> refused naming widget_hook.dll (#2).
+        (old_reply / "target-widget_hook-1.json").write_text(
+            json.dumps({"name": "widget_hook", "type": "SHARED_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "../../dist/widget_hook.dll"}]}),
+            encoding="utf-8",
+        )
         _write_codemodel([
             base_tool,
             {"name": "widget_hook", "type": "STATIC_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "libwidget_hook.a"}]},
@@ -2463,7 +2478,47 @@ class SmokeCliTests(unittest.TestCase):
         shutil.rmtree(old_rel)
         shutil.rmtree(rwdi_dir)
         cfg["build_dirs"] = ["out/debug", "out/release"]
+        cfg.pop("release_build_dir", None)
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+        # #10 (Reconcile 6): real CMake tree (CMakeFiles/ present) ALWAYS refreshes even with older archive mtime!
+        _write_codemodel([
+            base_tool,
+            {"name": "widget_hook", "type": "SHARED_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "../../dist/widget_hook.dll"}]},
+        ])
+        (bdir / "CMakeFiles").mkdir(parents=True, exist_ok=True)
+        r10_real = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r10_real.returncode, 0, r10_real.stdout + r10_real.stderr)
+        self.assertIn("CMake File API refresh failed", r10_real.stdout + r10_real.stderr)
+
+        # #13 (Reconcile 6): junction at .cmake/api/v1/query/client-resolute pointing outside consumer is refused
+        # without touching or truncating the outside sentinel!
+        outside_q = self.tmp / "outside-query-sentinel"
+        outside_q.mkdir(parents=True, exist_ok=True)
+        outside_marker = outside_q / "codemodel-v2"
+        outside_marker.write_text("KEEP-OUTSIDE-MARKER\n", encoding="utf-8")
+        q_parent = bdir / ".cmake" / "api" / "v1" / "query"
+        q_client = q_parent / "client-resolute"
+        if q_client.exists():
+            shutil.rmtree(q_client)
+        q_parent.mkdir(parents=True, exist_ok=True)
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        mkq = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(q_client), str(outside_q)],
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(mkq.returncode, 0, mkq.stdout + mkq.stderr)
+        try:
+            r13 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+            self.assertNotEqual(r13.returncode, 0, r13.stdout + r13.stderr)
+            self.assertIn("symlink or junction", r13.stdout + r13.stderr)
+            self.assertEqual(outside_marker.read_text(encoding="utf-8"), "KEEP-OUTSIDE-MARKER\n")
+        finally:
+            if q_client.exists():
+                os.rmdir(q_client)
+        shutil.rmtree(bdir / "CMakeFiles")
 
         # #7: missing referenced target JSON in codemodel reply fails closed!
         _write_codemodel([
@@ -2475,12 +2530,30 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(r7.returncode, 0, r7.stdout + r7.stderr)
         self.assertIn("target reply missing", r7.stdout + r7.stderr)
 
-        # #8 (Reconcile 5): even with NO configured CMake build tree, moved RUNTIME_OUTPUT_DIRECTORY
-        # invalidates stale dist/widget_hook.dll with the same filename!
+        # #8 + #9 (Reconcile 6): with NO configured CMake build tree:
+        # (a) OUTPUT_NAME + RUNTIME_OUTPUT_DIRECTORY in one set_target_properties rejects stale dist/renamed_hook.dll;
+        # (b) unresolved add_subdirectory(${UNKNOWN_DIR}) still discovers src/builders/CMakeLists.txt BuilderHelper!
         shutil.rmtree(c / "out")
+        (c / "dist" / "widget_hook.dll").unlink()
+        (c / "dist" / "renamed_hook.dll").write_bytes(b"STALE-RENAMED")
+        cfg["test_artifacts"] = ["dist/renamed_hook.dll"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         (c / "tests" / "CMakeLists.txt").write_text(
             "add_library(widget_hook SHARED hook.cpp)\n"
-            'set_target_properties(widget_hook PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/other_bin")\n',
+            'set_target_properties(widget_hook PROPERTIES OUTPUT_NAME renamed_hook RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/other_bin")\n',
+            encoding="utf-8",
+        )
+        (c / "src" / "builders").mkdir(parents=True, exist_ok=True)
+        (c / "src" / "builders" / "CMakeLists.txt").write_text(
+            "add_executable(BuilderHelper WIN32 b.cpp)\n",
+            encoding="utf-8",
+        )
+        (c / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(WidgetTool)\n"
+            "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "add_subdirectory(${UNKNOWN_BUILDER_SUBDIR})\n"
+            "add_subdirectory(tests)\n",
             encoding="utf-8",
         )
         h = ratchet.input_manifest(c)
@@ -2488,9 +2561,10 @@ class SmokeCliTests(unittest.TestCase):
         rd["inputs_sha256"] = h
         rd["build_inputs_sha256"] = h
         res_p.write_text(json.dumps(rd), encoding="utf-8")
-        r8_nobuild = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r8_nobuild.returncode, 0, r8_nobuild.stdout + r8_nobuild.stderr)
-        self.assertIn("widget_hook.dll", r8_nobuild.stdout + r8_nobuild.stderr)
+        r89 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r89.returncode, 0, r89.stdout + r89.stderr)
+        self.assertIn("renamed_hook.dll", r89.stdout + r89.stderr)
+        self.assertIn("BuilderHelper", r89.stdout + r89.stderr)
 
     def test_elevated_smoke_readback_public_cli_absent(self) -> None:
         # Chain 3 plan review #5: public CLI -Readback exits 2 and names the absent consumer-scoped task.
