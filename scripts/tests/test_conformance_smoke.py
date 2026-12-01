@@ -1457,8 +1457,85 @@ class SmokeCliTests(unittest.TestCase):
             creationflags=creationflags,
         )
         self.assertNotEqual(r_objdir.returncode, 0, r_objdir.stdout + r_objdir.stderr)
-        self.assertIn("GIT_OBJECT_DIRECTORY", r_objdir.stdout + r_objdir.stderr)
+        self.assertIn("git-tracked", r_objdir.stdout + r_objdir.stderr)
         self.assertEqual(obj_exe.read_bytes(), b"OBJDIR-LOCAL-EDIT")
+
+        # Ordinary checkout with GIT_ALTERNATE_OBJECT_DIRECTORIES set and untracked outputs MUST succeed.
+        c_altobj_ok = self.tmp / "repro-alt-objdir-ok"
+        ao_builder = c_altobj_ok / "ok_build.py"
+        _make_consumer_fixture(c_altobj_ok, build_command=[sys.executable, str(ao_builder)])
+        ao_builder.write_text(
+            "from pathlib import Path\n"
+            "p = Path('build/release/bin/WidgetTool.exe')\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "p.write_bytes(b'ALTOBJ-UNTRACKED-OK')\n",
+            encoding="utf-8",
+        )
+        gp_aoi = subprocess.run(["git", "init"], cwd=c_altobj_ok, capture_output=True, text=True, creationflags=creationflags)
+        self.assertEqual(gp_aoi.returncode, 0, gp_aoi.stdout + gp_aoi.stderr)
+        env_altobj_ok = dict(os.environ)
+        env_altobj_ok["GIT_ALTERNATE_OBJECT_DIRECTORIES"] = str(alt_objdir.resolve())
+        r_altobj_ok = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(c_altobj_ok), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_altobj_ok,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(r_altobj_ok.returncode, 0, r_altobj_ok.stdout + r_altobj_ok.stderr)
+        self.assertIn("repro identical across two clean builds", r_altobj_ok.stdout)
+
+        # External GIT_INDEX_FILE with an unrelated GC-pruned blob still protects the staged executable.
+        c_pruned = self.tmp / "repro-pruned-blob-idx"
+        pr_builder = c_pruned / "noop_build.py"
+        _make_consumer_fixture(c_pruned, build_command=[sys.executable, str(pr_builder)])
+        pr_builder.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        pr_exe = c_pruned / "build" / "release" / "bin" / "WidgetTool.exe"
+        pr_exe.write_bytes(b"PRUNED-EXE-STAGED-V1")
+        pr_other = c_pruned / "ephemeral.txt"
+        pr_other.write_bytes(b"EPHEMERAL-PRUNED-BLOB")
+        gp_pi = subprocess.run(["git", "init"], cwd=c_pruned, capture_output=True, text=True, creationflags=creationflags)
+        self.assertEqual(gp_pi.returncode, 0, gp_pi.stdout + gp_pi.stderr)
+        pr_idx = self.tmp / "external-pruned-blob.index"
+        env_pr = dict(os.environ)
+        env_pr["GIT_INDEX_FILE"] = str(pr_idx.resolve())
+        gp_padd = subprocess.run(
+            ["git", "-C", str(c_pruned), "add", "ephemeral.txt", "build/release/bin/WidgetTool.exe"],
+            cwd=self.third_cwd,
+            env=env_pr,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_padd.returncode, 0, gp_padd.stdout + gp_padd.stderr)
+        # Simulate GC pruning ephemeral.txt's loose blob while WidgetTool.exe's blob remains.
+        gp_hash = subprocess.run(
+            ["git", "-C", str(c_pruned), "hash-object", "ephemeral.txt"],
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_hash.returncode, 0, gp_hash.stdout + gp_hash.stderr)
+        eph_oid = gp_hash.stdout.strip()
+        eph_obj = c_pruned / ".git" / "objects" / eph_oid[:2] / eph_oid[2:]
+        eph_obj.chmod(0o666)
+        eph_obj.unlink()
+        pr_exe.write_bytes(b"PRUNED-LOCAL-EDIT")
+        cfg_pr = json.loads((c_pruned / "conformance.json").read_text(encoding="utf-8"))
+        cfg_pr["build_dirs"] = ["scratch_obj"]
+        (c_pruned / "conformance.json").write_text(json.dumps(cfg_pr), encoding="utf-8")
+        r_pr = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(c_pruned), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_pr,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_pr.returncode, 0, r_pr.stdout + r_pr.stderr)
+        self.assertIn("git-tracked", r_pr.stdout + r_pr.stderr)
+        self.assertEqual(pr_exe.read_bytes(), b"PRUNED-LOCAL-EDIT")
 
         # Untracked output inside a consumer checked out as a registered gitlink submodule passes --repro-check.
         sup_git = self.tmp / "superproject-gitlink"

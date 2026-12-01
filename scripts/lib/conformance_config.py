@@ -109,18 +109,21 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             raise ConfigError(
                 f"{field}: {rel_path!r} contains nested Git checkout {rel_g!r}; refusing to delete tracked repository"
             )
-    # Fail closed before repository discovery when any Git repository or object-store override
-    # environment variable is set: detached worktrees or external object stores cannot be
-    # safely verified across enclosing repositories without risking deletion of staged edits.
+    # Fail closed before repository discovery when GIT_DIR or GIT_WORK_TREE is set:
+    # a detached Git directory has no .git entry inside the worktree to discover.
     for env_k, env_v in os.environ.items():
-        if env_k.upper() in {
-            "GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY",
-            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
-        } and env_v:
+        if env_k.upper() in {"GIT_DIR", "GIT_WORK_TREE"} and env_v:
             raise ConfigError(
                 f"{field}: refusing destructive cleanup while {env_k} is set in the environment; "
                 "unset it before running --repro-check"
             )
+    has_obj_override = any(
+        env_k.upper() in {
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR", "GIT_NAMESPACE",
+        } and env_v
+        for env_k, env_v in os.environ.items()
+    )
     # Walk upward from the target across all enclosing Git repos and inspect staged
     # regular-file entries (mode != 160000 gitlink). Skipping 160000 gitlinks prevents
     # a superproject submodule entry from blocking untracked builds inside the submodule,
@@ -157,7 +160,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             seen.add(cand_res)
             # An index file stored directly inside a specific repo's .git directory belongs to that repo.
             # Any index file elsewhere (relative, submodule gitdir, or external temp path) is attributed
-            # per repo via object-store ownership (_index_belongs_to_repo) below.
+            # per repo via matched-blob ownership (_matched_blobs_in_repo) below.
             gitdir_owner = next(
                 (r for r in git_roots if (r / ".git").is_dir() and cand_res.parent == (r / ".git").resolve()),
                 None,
@@ -167,9 +170,9 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             out.append(str(cand_res))
         return out
 
-    def _index_belongs_to_repo(g_root: Path, oids: list[str]) -> bool:
-        if not oids:
-            return False
+    def _matched_blobs_in_repo(g_root: Path, oids: list[str]) -> bool:
+        if not oids or has_obj_override:
+            return True
         unique_oids = sorted(set(oids))
         proc_chk = subprocess.run(
             ["git", "-C", str(g_root), "cat-file", "--batch-check=%(objecttype)"],
@@ -183,7 +186,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
         lines = proc_chk.stdout.decode("utf-8", errors="replace").splitlines()
         if len(lines) != len(unique_oids):
             return True
-        return all("missing" not in line for line in lines)
+        return any("missing" not in line for line in lines)
 
     for git_root in git_roots:
         try:
@@ -208,7 +211,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                     f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})"
                 )
             tracked: list[str] = []
-            all_oids: list[str] = []
+            matched_oids: list[str] = []
             for raw_rec in proc.stdout.decode("utf-8", errors="replace").split("\0"):
                 if not raw_rec or "\t" not in raw_rec:
                     continue
@@ -217,13 +220,13 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                 mode = parts[0]
                 if mode == "160000":
                     continue
-                if len(parts) >= 2 and parts[1]:
-                    all_oids.append(parts[1])
                 e_c = norm_cmp(entry)
                 if e_c == target_c or e_c.startswith(target_prefix) or target_c.startswith(e_c + "/"):
                     tracked.append(entry)
+                    if len(parts) >= 2 and parts[1]:
+                        matched_oids.append(parts[1])
             if tracked:
-                if is_alt and not _index_belongs_to_repo(git_root, all_oids):
+                if is_alt and not _matched_blobs_in_repo(git_root, matched_oids):
                     continue
                 sample = ", ".join(tracked[:3])
                 more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
