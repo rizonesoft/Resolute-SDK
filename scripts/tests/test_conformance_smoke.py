@@ -609,6 +609,94 @@ class SmokeCliTests(unittest.TestCase):
             smoke_mod.admission = saved["admission"]
             smoke_mod.last_input_tick = saved["last_input_tick"]
 
+    def test_about_title_contains_rejects_wrong_dialog_and_accepts_matching_dialog(self) -> None:
+        smoke_mod = _load_module("sdk_smoke_run_for_title_test", SMOKE_SCRIPT)
+        dialog_fixture = self.tmp / "dialog_fixture.py"
+        dialog_fixture.write_text(
+            "import ctypes, sys\n"
+            "from ctypes import wintypes\n"
+            "user32 = ctypes.WinDLL('user32', use_last_error=True)\n"
+            "gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)\n"
+            "kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+            "WM_COMMAND, WM_CLOSE, WM_DESTROY, WM_PAINT = 0x0111, 0x0010, 0x0002, 0x000F\n"
+            "DIALOG_TITLE = sys.argv[1]\n"
+            "WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)\n"
+            "class WNDCLASSW(ctypes.Structure):\n"
+            "    _fields_ = [('style', wintypes.UINT), ('lpfnWndProc', WNDPROC), ('cbClsExtra', ctypes.c_int),\n"
+            "                ('cbWndExtra', ctypes.c_int), ('hInstance', wintypes.HINSTANCE), ('hIcon', wintypes.HANDLE),\n"
+            "                ('hCursor', wintypes.HANDLE), ('hbrBackground', wintypes.HANDLE),\n"
+            "                ('lpszMenuName', wintypes.LPCWSTR), ('lpszClassName', wintypes.LPCWSTR)]\n"
+            "class PAINTSTRUCT(ctypes.Structure):\n"
+            "    _fields_ = [('hdc', wintypes.HDC), ('fErase', wintypes.BOOL), ('rcPaint', wintypes.RECT),\n"
+            "                ('fRestore', wintypes.BOOL), ('fIncUpdate', wintypes.BOOL), ('rgbReserved', ctypes.c_byte * 32)]\n"
+            "user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]\n"
+            "user32.DefWindowProcW.restype = ctypes.c_ssize_t\n"
+            "def wndproc(hwnd, msg, wp, lp):\n"
+            "    if msg == WM_PAINT:\n"
+            "        ps = PAINTSTRUCT()\n"
+            "        hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))\n"
+            "        for i in range(4):\n"
+            "            br = gdi32.CreateSolidBrush(0x00102030 * (i + 1))\n"
+            "            rc = wintypes.RECT(i * 40, 0, (i + 1) * 40, 120)\n"
+            "            user32.FillRect(hdc, ctypes.byref(rc), br)\n"
+            "            gdi32.DeleteObject(br)\n"
+            "        user32.EndPaint(hwnd, ctypes.byref(ps))\n"
+            "        return 0\n"
+            "    if msg == WM_COMMAND and (wp & 0xFFFF) == 4001:\n"
+            "        user32.MessageBoxW(hwnd, 'body', DIALOG_TITLE, 0)\n"
+            "        return 0\n"
+            "    if msg == WM_CLOSE:\n"
+            "        user32.DestroyWindow(hwnd); return 0\n"
+            "    if msg == WM_DESTROY:\n"
+            "        user32.PostQuitMessage(0); return 0\n"
+            "    return user32.DefWindowProcW(hwnd, msg, wp, lp)\n"
+            "proc_cb = WNDPROC(wndproc)\n"
+            "hinst = kernel32.GetModuleHandleW(None)\n"
+            "wc = WNDCLASSW(lpfnWndProc=proc_cb, hInstance=hinst, lpszClassName='ResoluteTitleTest')\n"
+            "user32.RegisterClassW(ctypes.byref(wc))\n"
+            "hwnd = user32.CreateWindowExW(0, 'ResoluteTitleTest', 'Main', 0x10CF0000, 100, 100, 240, 160, 0, 0, hinst, 0)\n"
+            "user32.ShowWindow(hwnd, 4)\n"
+            "msg = wintypes.MSG()\n"
+            "while user32.GetMessageW(ctypes.byref(msg), 0, 0, 0) > 0:\n"
+            "    user32.TranslateMessage(ctypes.byref(msg))\n"
+            "    user32.DispatchMessageW(ctypes.byref(msg))\n",
+            encoding="utf-8",
+        )
+        consumer = self.tmp / "about-title-check"
+        _make_consumer_fixture(consumer, tool_name="TitleApp", about_present=True)
+        cfg = json.loads((consumer / "conformance.json").read_text(encoding="utf-8"))
+        cfg["tools"]["TitleApp"]["surfaces"]["about"]["title_contains"] = "About TitleApp"
+        (consumer / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+        saved_root, saved_smoke, saved_prev = smoke_mod.ROOT, smoke_mod.SMOKE_DIR, smoke_mod.PREV_DIR
+        saved_timeouts = dict(smoke_mod.TIMEOUTS)
+        try:
+            smoke_mod._set_root(consumer)
+            smoke_mod.TIMEOUTS["dialog"] = 4.0
+            # Wrong dialog title ("Error") must FAIL the about row even though it dismisses.
+            bad_run = smoke_mod.ToolRun(
+                "TitleApp", Path(sys.executable), [str(dialog_fixture), "Error"], start_timeout=10.0
+            )
+            smoke_mod.drive_tool(bad_run, consumer / "build" / "smoke", consumer / "build" / "smoke" / "prev", False, 0.0)
+            bad_about = [r for r in bad_run.rows if r[1] == "about"]
+            self.assertEqual(len(bad_about), 1, bad_run.rows)
+            self.assertEqual(bad_about[0][2], "fail", bad_about)
+            self.assertIn("did not contain", bad_about[0][3])
+
+            # Matching dialog title ("About TitleApp") must PASS the about row.
+            good_run = smoke_mod.ToolRun(
+                "TitleApp", Path(sys.executable), [str(dialog_fixture), "About TitleApp"], start_timeout=10.0
+            )
+            smoke_mod.drive_tool(good_run, consumer / "build" / "smoke", consumer / "build" / "smoke" / "prev", False, 0.0)
+            good_about = [r for r in good_run.rows if r[1] == "about"]
+            self.assertEqual(len(good_about), 1, good_run.rows)
+            self.assertEqual(good_about[0][2], "pass", good_about)
+        finally:
+            smoke_mod.TIMEOUTS.update(saved_timeouts)
+            smoke_mod._set_root(saved_root)
+            smoke_mod.SMOKE_DIR = saved_smoke
+            smoke_mod.PREV_DIR = saved_prev
+
     def test_no_legacy_tool_references_in_sdk_scripts(self) -> None:
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         needle = "Reg" + "Studio"

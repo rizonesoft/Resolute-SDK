@@ -48,6 +48,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 11 | §11 | AddressSanitizer preset and instrumentation probe | §10 | [ ] |
 | 12 | §12 | Preserve caller ErrorActionPreference in README | §1 | [ ] |
 | 13 | §13 | Clarify exit 0 docstring in lsp-diagnostics.py | §5 | [ ] |
+| 14 | §14 | Elevated RegStudio smoke proof | §9 | [ ] |
 
 ## 1. Root CMake Project and Presets
 > **Started:** 2026-11-30T10:52Z
@@ -267,7 +268,7 @@ Resolute's `scripts/conformance-check.py` (the profile every shipped tool is mea
 - [x] Replace the built-in tool table of `scripts/conformance-check.py` with `conformance.json` read from `--root <consumer>` (default cwd) via `conformance_config.py` (`schema_version: 1`, `target`, `source_dir`, `exe`, `debug_exe`, `dist_dir`, `kind`, `budget`, `tidy_target`, `shipped`, `surfaces`, optional `cmake_lists` and `test_artifacts`), always scanning `dist_dir` for undeclared files and supporting `--todo-root` and `--repro-check`. Done when: the check runs from any cwd for a single-tool consumer and for Resolute with only the launcher, refusing invalid/escaping manifests, over-budget executables, and undeclared sibling files by name. Cheaper substitute: adding each tool to a table here, which makes the SDK know every tool.
 - [x] Move `scripts/smoke-run.py`, `scripts/smoke_fixture.py` and `tools/elevated-smoke.ps1` here, reading the same `conformance.json` (`--root`, `debug_exe` for Debug flavor, `surfaces` for About/Preferences driving, per-consumer elevated-smoke task/staging/hash-pinning isolation and legacy migration). Done when: a smoke run of one tool from its own repository starts the right flavor, drives declared surfaces (failing nonzero if ignored), writes its report, and `tools/elevated-smoke.ps1 -SelfTest` proves `-Register`/`-Check`/`-Run`/`-Remove`, changed-driver refusal, and second-consumer isolation.
 - [x] Rewrite the self-tests of `conformance-check.py` and `smoke-run.py` around isolated fixture tools (moving Resolute nightly assertions out of SDK's `smoke-run.py`), and add `scripts/tests/test_conformance_smoke.py` testing public CLIs from a distinct third cwd (sentinel containment, `--list-tools`, `--repro-check`, over-budget, repair clauses, Debug vs Release flavor, surface failure). Done when: `git grep -n RegStudio scripts` here prints nothing, all self-tests and `test_conformance_smoke.py` pass, and each fails when its fixture is broken.
-- [x] Commit and push the SDK implementation plus its `CHANGELOG.md` `docs:` commit to `Resolute-SDK` `origin/main`, then give Resolute a `conformance.json` naming the launcher alone, remove the 6 moved files there, update `scripts/check-all.ps1`, `.github/workflows/plan.yml`, `tools/nightly.ps1`, `scripts/start-unattended-run.ps1`, `docs/testing.md`, and Resolute's smoke/conformance tests, and bump its `sdk.json` in one Resolute commit. Done when: Resolute's `gates` workflow is green on GitHub at that exact commit with no RegStudio target in `todo/.tidy-baseline`.
+- [x] Commit and push the SDK implementation plus its `CHANGELOG.md` `docs:` commit to `Resolute-SDK` `origin/main`, then give Resolute a `conformance.json` naming the launcher alone, remove the 6 moved files there, update `scripts/check-all.ps1`, `.github/workflows/plan.yml`, `tools/nightly.ps1`, `scripts/start-unattended-run.ps1`, `docs/testing.md`, and Resolute's smoke/conformance tests, and bump its `sdk.json` in one Resolute commit. Done when: Resolute's `gates` workflow is green on GitHub at that exact commit with no RegStudio target in `todo/.tidy-baseline` (verified green at `5148c8eb`: `gates` run `46598271431` and `plan-gates` run `46598268001`).
 - [x] Verify `extensions/` is gone from Resolute and finish RegStudio's standalone wiring in `D:\GitHub\Resolute_Bin\RegStudio`: fix `CMakeLists.txt` (`sdk/cmake/...`), bump `sdk.json` to the published SDK commit, add `conformance.json` (declaring `surfaces.about.present: true` for Help > About RegStudio), and prove a clean standalone build followed by real conformance (`tidy-ratchet.py` -> `conformance-check.py`, 47/47 PASS) and real smoke (honestly reporting `blocked` on `requireAdministrator` for `start/main/about/exit` and `absent` for `preferences` until operator UAC `-Register`, while end-to-end About open/title-match/dismiss is proven on the unprivileged Win32 fixture). Done when: RegStudio builds cleanly standalone and passes real conformance, and About surface enforcement is proven end-to-end.
 - [ ] Commit: `gates: conformance and smoke checks that run on any one tool`
 
@@ -359,6 +360,23 @@ Filed from `D00 T01 §5` reconciliation 4 (P3): the exit-code summary in `script
 - [ ] Commit: `docs: verify non-overlapping exit 0 and exit 3 docs in lsp-diagnostics.py`
 
 **Test checkpoint:** `python scripts/todo-graph.py validate` exits 0 and `scripts/lsp-diagnostics.py:20` plus `docs/language-servers.md:56` non-overlappingly match `exit_code`.
+
+## 14. Elevated RegStudio Smoke Proof
+
+Filed from `D00 T01 §9` completion review: `RegStudio.exe` carries `requireAdministrator` in its manifest, so an unelevated session receives WinError 740 (`Suite verdict: **blocked**`) and cannot register `\Resolute\ElevatedSmoke-regstudio-d6672125` without an interactive operator UAC consent prompt. Once the operator consents to registration on this host, run the elevated standalone smoke pass against `D:\GitHub\Resolute_Bin\RegStudio` and confirm `start`, `main`, `about` (`title_contains: "About RegStudio"`), and `exit` all pass with `Suite verdict: **pass**`.
+
+**Phase:** 1
+**Needs:** operator
+**Surface:** no
+
+**Build order:**
+
+1. Register `\Resolute\ElevatedSmoke-regstudio-d6672125` with operator UAC consent and run the elevated standalone smoke pass on `D:\GitHub\Resolute_Bin\RegStudio`. Done when: `D:\GitHub\Resolute_Bin\RegStudio\build\smoke\smoke-report.md` records `pass` for `start`, `main`, `about`, and `exit` and `Suite verdict: **pass**`.
+
+- [ ] Register `\Resolute\ElevatedSmoke-regstudio-d6672125` (`pwsh sdk/tools/elevated-smoke.ps1 -ConsumerRoot D:\GitHub\Resolute_Bin\RegStudio -Register`) with operator UAC consent, then run `pwsh sdk/tools/elevated-smoke.ps1 -ConsumerRoot D:\GitHub\Resolute_Bin\RegStudio -Run`. Done when: `D:\GitHub\Resolute_Bin\RegStudio\build\smoke\smoke-report.md` shows `start | pass`, `main | pass`, `about | pass` (matching `title_contains: "About RegStudio"`), `exit | pass`, and `Suite verdict: **pass**`. Cheaper substitute: removing `requireAdministrator` from RegStudio or accepting a `blocked` verdict.
+- [ ] Commit: `test: record elevated standalone RegStudio smoke pass`
+
+**Test checkpoint:** `pwsh tools/elevated-smoke.ps1 -ConsumerRoot D:\GitHub\Resolute_Bin\RegStudio -Run` exits 0 and `D:\GitHub\Resolute_Bin\RegStudio\build\smoke\smoke-report.md` ends with `Suite verdict: **pass**` and `| RegStudio | about | pass |`.
 
 ## Verification
 

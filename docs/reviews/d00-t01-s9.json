@@ -49,3 +49,43 @@ LENS quality: findings
 LENS optimization: findings  
 HIGHEST: P1  
 OVERALL: needs-attention
+
+## Completion review: astra (`gpt-6.2-astra` via `codex`)
+
+- Writer: agy
+- Run: 2026-12-01T07:29:32Z
+- Candidate: 86fa9dd161fd0e401c2ae730df37ce38cb67bd83
+- Effort: low
+- Lenses: plan-delivery, record
+- Lines: 29
+- Digest: 8be6cd2a44b17188
+
+## Part 1. Completeness
+
+1. `present` Shared profile, owner lookup, manifest validation and migration instructions. The public-CLI tests cover malformed manifests, a junction escape with an outside sentinel, and owner resolution from a consumer with a different TODO graph. Evidence: `docs/conformance-profile.md:145` and `scripts/tests/test_conformance_smoke.py:182`, `:226`, `:346`.
+2. `present` Manifest-driven conformance from a third working directory and from the consumer root. Tests cover size budgets, undeclared distribution files, repair clauses, reproducibility mismatches and preservation of existing builds when the builder is missing. Evidence: `scripts/tests/test_conformance_smoke.py:281`, `:301`, `:323`, `:383`, `:422`.
+3. `present` Smoke-driver and elevated-task implementation, including flavor selection, ignored commands, output containment, registration, removal and consumer isolation. Evidence: `scripts/tests/test_conformance_smoke.py:476`, `:507`, `:540`, `:566` and `tools/elevated-smoke.ps1:743`, `:834`, `:1267`. I inspected the tests; this read-only review did not rerun the write-producing suite.
+4. `present` SDK publication and local consumer wiring. SDK `origin/main` resolves locally to `86fa9dd`. Both consumers pin that full SHA at `sdk.json:4`. Resolute commit `6336d07a` removes the six moved files and updates the required callers, documentation and tests. RegStudio commit `3a367d0` supplies its standalone wiring. The section records a clean build and 47/47 conformance passes at `todo/00-workspace/TODO-01-standalone-sdk.md:271`.
+5. `missing-in-scope` **Real RegStudio smoke acceptance is still blocked.** Path: a maintainer runs the standalone executable, which requires elevation. Evidence: ran `rg -n "Suite verdict|about" ../Resolute_Bin/RegStudio/build/smoke/smoke-report.md`. Line 10 reports `about | blocked` and line 14 reports `Suite verdict: **blocked**`. The checked item at `todo/00-workspace/TODO-01-standalone-sdk.md:271` substitutes a fixture result, while step 2 at line 264 and the test checkpoint at line 274 still require the real run. The report identifies an owner for elevation, but the acceptance item was flipped before that work passed.
+6. `missing-in-scope` **RegStudio’s manifest cannot distinguish About from an error dialog.** Path: the installed tool handles command `4001` by displaying a dismissible error dialog. Evidence: traced `RegStudio/conformance.json:17`, which declares the command without `title_contains`, through `scripts/smoke-run.py:111` and `:1229`. At `:1243`, a missing expected title makes `title_ok` true for any title. Even an elevated rerun could therefore award the required About pass to the wrong window.
+7. `missing-in-scope` **The exact-pin Resolute CI result is unverified.** Path: a maintainer relies on the checked migration item before taking the SDK pin. Evidence: traced the green-workflow requirement at `todo/00-workspace/TODO-01-standalone-sdk.md:270` to consumer pin commit `5148c8eb`. The checked record gives no run ID or result for that commit. I queried `gh run list` for the exact HEAD and `gates` workflow, but the network proxy refused the connection. The CI outcome is unknown.
+
+## Part 2. Excellence
+
+The comparison is the existing Resolute-local checker and smoke driver described at `todo/00-workspace/TODO-01-standalone-sdk.md:255`, supplemented by an operator opening **Help > About RegStudio** in the actual executable. That direct check can establish both which dialog appeared and whether it dismissed.
+
+1. `in-scope` The delivered automation has yet to match the direct check on the real executable. **Target:** one elevated standalone report with passing start, main, About and exit rows, and a passing suite verdict.
+2. `in-scope` The direct check distinguishes About from an error message. **Target:** the actual RegStudio About title passes, and a dismissible wrong-title dialog produces a failed About row and a nonzero suite exit.
+
+## Consolidated gaps
+
+1. `missing-in-scope` **P1** Real RegStudio smoke is checked complete despite the recorded blocked run. Path and evidence: Part 1, item 5.
+2. `missing-in-scope` **P1** RegStudio’s About check can accept the wrong dialog. Path and evidence: Part 1, item 6.
+3. `missing-in-scope` **P2** The checked Resolute CI item lacks a verifiable result for `5148c8eb`. Path and evidence: Part 1, item 7.
+4. `in-scope` **P1** Match the direct smoke check on the elevated executable. Path and evidence: Part 1, item 5.
+5. `in-scope` **P1** Require the real About dialog to pass and a wrong-title dialog to fail. Path and evidence: Part 1, item 6.
+
+LENS plan-delivery: findings  
+LENS record: findings  
+HIGHEST: P1  
+COMPLETION: gaps

@@ -17,7 +17,7 @@ Sections: 2 | Checklist items: 7
 
 ### Phase 1: The SDK builds, tests and gates itself
 
-Sections: 11 | Checklist items: 61
+Sections: 12 | Checklist items: 63
 
 | Status | Reference   | Deliverable                                     | Needs                         | Items |
 | ------ | ----------- | ----------------------------------------------- | ----------------------------- | ----- |
@@ -32,6 +32,7 @@ Sections: 11 | Checklist items: 61
 | [ ]    | D00 T01 §11 | AddressSanitizer Preset and Probe               | windows-host, display-session | 9     |
 | [ ]    | D00 T01 §12 | Preserve Caller ErrorActionPreference in README | none                          | 2     |
 | [ ]    | D00 T01 §13 | Clarify Exit 0 Docstring in lsp-diagnostics.py  | none                          | 2     |
+| [ ]    | D00 T01 §14 | Elevated RegStudio Smoke Proof                  | operator                      | 2     |
 
 ### Phase 2: The design in code
 
@@ -127,6 +128,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 7/79 verified sections, 13 ready to run now.
+Progress: 7/80 verified sections, 13 ready to run now.
 
-Checklist: 45/451 items completed (includes Commit items).
+Checklist: 45/453 items completed (includes Commit items).
