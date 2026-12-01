@@ -329,116 +329,87 @@ def _query_cmake_codemodel(
             "set release_build_dir in conformance.json or remove stale Release build trees"
         )
 
-    # Compute latest mtime of any CMakeLists.txt or *.cmake module under root_res (including sdk/
-    # modules, excluding only .git, reskit, and build directories).
-    _skip_mtime = {".git", "reskit"}
-    newest_cmake_src_mtime = 0.0
-    cand_dir_cmps = {norm_cmp(str(d)) for d in cand_dirs}
-    for dirpath, dirnames, filenames in _os.walk(root_res):
-        dp_cmp = norm_cmp(str(Path(dirpath).resolve()))
-        if dp_cmp in cand_dir_cmps:
-            dirnames[:] = []
-            continue
-        dirnames[:] = [d for d in dirnames if d.lower() not in _skip_mtime]
-        for fn in filenames:
-            if fn == "CMakeLists.txt" or fn.lower().endswith(".cmake"):
-                cm_fp = Path(dirpath) / fn
-                try:
-                    mt = cm_fp.stat().st_mtime
-                except OSError as exc:
-                    raise Refusal(f"could not stat CMake input {cm_fp}: {exc}") from None
-                if mt > newest_cmake_src_mtime:
-                    newest_cmake_src_mtime = mt
-
     for bdir in release_cands:
+        # Unconditionally refresh codemodel-v2 via cmake on every qualifying Release build tree
+        # (whether intact or partially cleaned, regardless of file timestamps) so stale replies
+        # can never become authoritative.
+        if cmake_exe is None:
+            raise Refusal(
+                f"CMake build tree {bdir} needs File API codemodel-v2 refresh, but cmake was not found"
+            )
         reply_dir = bdir / ".cmake" / "api" / "v1" / "reply"
-        cm_files = sorted(reply_dir.glob("codemodel-v2-*.json")) if reply_dir.is_dir() else []
-        # On any real CMake build tree (CMakeFiles/ present), always refresh codemodel-v2 via cmake
-        # so archive-restored SDK/module files with older timestamps can never leave a stale reply.
-        is_real_cmake_tree = (bdir / "CMakeFiles").is_dir()
-        need_query = is_real_cmake_tree or not cm_files
-        if cm_files and not need_query:
-            newest_m = cm_files[-1].stat().st_mtime
-            if (bdir / "CMakeCache.txt").stat().st_mtime > newest_m:
-                need_query = True
-            elif newest_cmake_src_mtime > newest_m:
-                need_query = True
-        if need_query:
-            if cmake_exe is None:
+        qdir = bdir / ".cmake" / "api" / "v1" / "query" / "client-resolute"
+        qmarker = qdir / "codemodel-v2"
+        # Guard against symlink/junction/hard-link traversal inside .cmake/api/v1/query before writing.
+        for seg_p in (
+            bdir / ".cmake",
+            bdir / ".cmake" / "api",
+            bdir / ".cmake" / "api" / "v1",
+            bdir / ".cmake" / "api" / "v1" / "query",
+            qdir,
+            qmarker,
+        ):
+            is_junc = hasattr(seg_p, "is_junction") and seg_p.is_junction()
+            if seg_p.is_symlink() or is_junc:
                 raise Refusal(
-                    f"CMake build tree {bdir} needs File API codemodel-v2 refresh, but cmake was not found"
+                    f"CMake File API query path {seg_p} is a symlink or junction; refusing to write"
                 )
-            qdir = bdir / ".cmake" / "api" / "v1" / "query" / "client-resolute"
-            qmarker = qdir / "codemodel-v2"
-            # Guard against symlink/junction/hard-link traversal inside .cmake/api/v1/query before writing.
-            for seg_p in (
-                bdir / ".cmake",
-                bdir / ".cmake" / "api",
-                bdir / ".cmake" / "api" / "v1",
-                bdir / ".cmake" / "api" / "v1" / "query",
-                qdir,
-                qmarker,
-            ):
-                is_junc = hasattr(seg_p, "is_junction") and seg_p.is_junction()
-                if seg_p.is_symlink() or is_junc:
-                    raise Refusal(
-                        f"CMake File API query path {seg_p} is a symlink or junction; refusing to write"
-                    )
-                if seg_p.exists():
-                    try:
-                        seg_p.resolve().relative_to(bdir.resolve())
-                    except ValueError:
-                        raise Refusal(
-                            f"CMake File API query path {seg_p} resolves outside build tree {bdir}; refusing to write"
-                        ) from None
-            def _validate_qmarker() -> None:
-                is_j = hasattr(qmarker, "is_junction") and qmarker.is_junction()
-                if qmarker.is_symlink() or is_j:
-                    raise Refusal(
-                        f"CMake File API query path {qmarker} is a symlink or junction; refusing to write"
-                    )
+            if seg_p.exists():
                 try:
-                    qmarker.resolve().relative_to(bdir.resolve())
+                    seg_p.resolve().relative_to(bdir.resolve())
                 except ValueError:
                     raise Refusal(
-                        f"CMake File API query path {qmarker} resolves outside build tree {bdir}; refusing to write"
+                        f"CMake File API query path {seg_p} resolves outside build tree {bdir}; refusing to write"
                     ) from None
-                st = _os.lstat(qmarker)
-                if not _stat.S_ISREG(st.st_mode):
-                    raise Refusal(f"CMake File API query marker {qmarker} is not a regular file")
-                if st.st_nlink > 1:
-                    raise Refusal(
-                        f"CMake File API query marker {qmarker} has {st.st_nlink} hard links; refusing to write"
-                    )
-                if st.st_size != 0:
-                    raise Refusal(
-                        f"CMake File API query marker {qmarker} is non-empty ({st.st_size} bytes); refusing to overwrite"
-                    )
 
-            if qmarker.exists():
-                _validate_qmarker()
-            else:
-                qdir.mkdir(parents=True, exist_ok=True)
-                try:
-                    fd = _os.open(str(qmarker), _os.O_CREAT | _os.O_EXCL | _os.O_WRONLY)
-                    _os.close(fd)
-                except FileExistsError:
-                    _validate_qmarker()
-            creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-            proc = subprocess.run(
-                [str(cmake_exe), str(bdir)],
-                cwd=root_res,
-                capture_output=True,
-                text=True,
-                errors="replace",
-                creationflags=creationflags,
-            )
-            if proc.returncode != 0:
+        def _validate_qmarker() -> None:
+            is_j = hasattr(qmarker, "is_junction") and qmarker.is_junction()
+            if qmarker.is_symlink() or is_j:
                 raise Refusal(
-                    f"CMake File API refresh failed in {bdir} (exit {proc.returncode}): "
-                    f"{(proc.stderr or proc.stdout).strip()[-400:]}"
+                    f"CMake File API query path {qmarker} is a symlink or junction; refusing to write"
                 )
-            cm_files = sorted(reply_dir.glob("codemodel-v2-*.json")) if reply_dir.is_dir() else []
+            try:
+                qmarker.resolve().relative_to(bdir.resolve())
+            except ValueError:
+                raise Refusal(
+                    f"CMake File API query path {qmarker} resolves outside build tree {bdir}; refusing to write"
+                ) from None
+            st = _os.lstat(qmarker)
+            if not _stat.S_ISREG(st.st_mode):
+                raise Refusal(f"CMake File API query marker {qmarker} is not a regular file")
+            if st.st_nlink > 1:
+                raise Refusal(
+                    f"CMake File API query marker {qmarker} has {st.st_nlink} hard links; refusing to write"
+                )
+            if st.st_size != 0:
+                raise Refusal(
+                    f"CMake File API query marker {qmarker} is non-empty ({st.st_size} bytes); refusing to overwrite"
+                )
+
+        if qmarker.exists():
+            _validate_qmarker()
+        else:
+            qdir.mkdir(parents=True, exist_ok=True)
+            try:
+                fd = _os.open(str(qmarker), _os.O_CREAT | _os.O_EXCL | _os.O_WRONLY)
+                _os.close(fd)
+            except FileExistsError:
+                _validate_qmarker()
+        creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        proc = subprocess.run(
+            [str(cmake_exe), str(bdir)],
+            cwd=root_res,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            creationflags=creationflags,
+        )
+        if proc.returncode != 0:
+            raise Refusal(
+                f"CMake File API refresh failed in {bdir} (exit {proc.returncode}): "
+                f"{(proc.stderr or proc.stdout).strip()[-400:]}"
+            )
+        cm_files = sorted(reply_dir.glob("codemodel-v2-*.json")) if reply_dir.is_dir() else []
         if not cm_files:
             raise Refusal(f"CMake File API codemodel-v2 reply missing in {bdir}")
         try:
