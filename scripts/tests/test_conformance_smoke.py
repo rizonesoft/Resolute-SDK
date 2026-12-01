@@ -1215,6 +1215,43 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("git-tracked", r_idx.stdout + r_idx.stderr)
         self.assertEqual(split_exe.read_bytes(), b"SPLIT-LOCAL-EDIT")
 
+        # File staged ONLY in an active alternate GIT_INDEX_FILE is also protected from unlink.
+        c_alt = self.tmp / "repro-alt-index-only"
+        alt_b = c_alt / "noop_build.py"
+        _make_consumer_fixture(c_alt, build_command=[sys.executable, str(alt_b)])
+        alt_b.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        alt_exe = c_alt / "build" / "release" / "bin" / "WidgetTool.exe"
+        alt_exe.write_bytes(b"ALT-INDEX-V1")
+        gp0 = subprocess.run(["git", "init"], cwd=c_alt, capture_output=True, text=True, creationflags=creationflags)
+        self.assertEqual(gp0.returncode, 0, gp0.stdout + gp0.stderr)
+        alt_idx_file = self.tmp / "active-alt.index"
+        env_alt = dict(os.environ)
+        env_alt["GIT_INDEX_FILE"] = str(alt_idx_file)
+        gp1 = subprocess.run(
+            ["git", "add", "build/release/bin/WidgetTool.exe"],
+            cwd=c_alt,
+            env=env_alt,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp1.returncode, 0, gp1.stdout + gp1.stderr)
+        alt_exe.write_bytes(b"ALT-INDEX-LOCAL-EDIT")
+        cfg_alt = json.loads((c_alt / "conformance.json").read_text(encoding="utf-8"))
+        cfg_alt["build_dirs"] = ["scratch_obj"]
+        (c_alt / "conformance.json").write_text(json.dumps(cfg_alt), encoding="utf-8")
+        r_alt = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(c_alt), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_alt,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_alt.returncode, 0, r_alt.stdout + r_alt.stderr)
+        self.assertIn("git-tracked", r_alt.stdout + r_alt.stderr)
+        self.assertEqual(alt_exe.read_bytes(), b"ALT-INDEX-LOCAL-EDIT")
+
         # Untracked output inside a consumer checked out as a registered gitlink submodule passes --repro-check.
         sup_git = self.tmp / "superproject-gitlink"
         sub_cons = sup_git / "sub_consumer"
