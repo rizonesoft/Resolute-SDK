@@ -2447,6 +2447,21 @@ class SmokeCliTests(unittest.TestCase):
         r_ambig = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r_ambig.returncode, 0, r_ambig.stdout + r_ambig.stderr)
         self.assertIn("release_build_dir", r_ambig.stdout + r_ambig.stderr)
+        # Even if exe is staged inside out/release_old/bin/, multiple Release trees without release_build_dir
+        # MUST fail closed (no directory-prefix guessing).
+        old_bin = old_rel / "bin"
+        old_bin.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(c / "dist" / "WidgetTool.exe", old_bin / "WidgetTool.exe")
+        cfg_old_exe = json.loads(json.dumps(cfg))
+        cfg_old_exe["tools"]["WidgetTool"]["exe"] = "out/release_old/bin/WidgetTool.exe"
+        cfg_old_exe["tools"]["WidgetTool"]["dist_dir"] = "out/release_old/bin"
+        cfg_old_exe["tools"]["WidgetTool"]["shipped"] = ["out/release_old/bin/WidgetTool.exe"]
+        (c / "conformance.json").write_text(json.dumps(cfg_old_exe), encoding="utf-8")
+        r_ambig_pfx = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_ambig_pfx.returncode, 0, r_ambig_pfx.stdout + r_ambig_pfx.stderr)
+        self.assertIn("release_build_dir", r_ambig_pfx.stdout + r_ambig_pfx.stderr)
+        shutil.rmtree(old_bin)
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
 
         # With release_build_dir="out/release", active Release wins even though old_rel was reconfigured last!
         cfg["release_build_dir"] = "out/release"
@@ -2518,6 +2533,18 @@ class SmokeCliTests(unittest.TestCase):
         finally:
             if q_client.exists():
                 os.rmdir(q_client)
+        # Hard-linked query marker pointing to outside sentinel must also be refused without truncation (#13).
+        q_client.mkdir(parents=True, exist_ok=True)
+        q_hl = q_client / "codemodel-v2"
+        os.link(str(outside_marker), str(q_hl))
+        try:
+            r13_hl = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+            self.assertNotEqual(r13_hl.returncode, 0, r13_hl.stdout + r13_hl.stderr)
+            self.assertIn("hard link", r13_hl.stdout + r13_hl.stderr)
+            self.assertEqual(outside_marker.read_text(encoding="utf-8"), "KEEP-OUTSIDE-MARKER\n")
+        finally:
+            if q_hl.exists():
+                q_hl.unlink()
         shutil.rmtree(bdir / "CMakeFiles")
 
         # #7: missing referenced target JSON in codemodel reply fails closed!
@@ -2540,7 +2567,8 @@ class SmokeCliTests(unittest.TestCase):
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         (c / "tests" / "CMakeLists.txt").write_text(
             "add_library(widget_hook SHARED hook.cpp)\n"
-            'set_target_properties(widget_hook PROPERTIES OUTPUT_NAME renamed_hook RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/other_bin")\n',
+            "set_target_properties(widget_hook PROPERTIES OUTPUT_NAME renamed_hook)\n"
+            'set_target_properties(widget_hook PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/other_bin")\n',
             encoding="utf-8",
         )
         (c / "src" / "builders").mkdir(parents=True, exist_ok=True)
