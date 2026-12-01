@@ -495,7 +495,7 @@ def main(argv):
 
     def resolver(ref: str, cache: dict) -> bool:
         if ref not in cache:
-            cache[ref] = shared_resolve(ref) is not None
+            cache[ref] = shared_resolve(ref) in ("open", "shipped")
         return cache[ref]
 
     problems, clauses, defects, cache = evaluate(profile_text, resolver)

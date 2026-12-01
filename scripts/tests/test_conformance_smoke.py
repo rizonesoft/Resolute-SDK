@@ -1016,18 +1016,94 @@ class SmokeCliTests(unittest.TestCase):
         self.assertEqual(verdict_nosrc, "FAIL")
         self.assertIn("is missing", detail_nosrc)
 
-        # #9: bogus source_commit fails check_owners_freshness against a git todo_root.
+        # #9 / #8 (round 2): authentic source_commit passes in a real git fixture; invalid SHA fails.
         prof_mod = _load_module("sdk_profile_check_prov_test", PROFILE_SCRIPT)
         snap = json.loads((SDK_ROOT / "docs" / "conformance-owners.json").read_text(encoding="utf-8"))
+        git_todo = self.tmp / "todo-prov-repo"
+        (git_todo / "todo").mkdir(parents=True)
+        (git_todo / "todo" / "index.md").write_text("# todo\n", encoding="utf-8")
+        for cmd in (
+            ["git", "init"],
+            ["git", "config", "user.email", "test@example.com"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "add", "todo/index.md"],
+            ["git", "commit", "-m", "init"],
+        ):
+            gp = subprocess.run(cmd, cwd=git_todo, capture_output=True, text=True, creationflags=creationflags)
+            self.assertEqual(gp.returncode, 0, gp.stdout + gp.stderr)
+        real_head = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=git_todo, capture_output=True, text=True, creationflags=creationflags
+        ).stdout.strip()
+        good_prov = self.tmp / "good-prov-owners.json"
+        snap["source_commit"] = real_head
+        good_prov.write_text(json.dumps(snap), encoding="utf-8")
+        self.assertEqual(
+            prof_mod.check_owners_freshness(
+                git_todo, live_resolve=lambda ref: snap["owners"].get(ref, "open"), owners_path=good_prov
+            ),
+            [],
+        )
         snap["source_commit"] = "0000000000000000000000000000000000000000"
         bad_prov = self.tmp / "bad-prov-owners.json"
         bad_prov.write_text(json.dumps(snap), encoding="utf-8")
         mismatches = prof_mod.check_owners_freshness(
-            SDK_ROOT,
+            git_todo,
             live_resolve=lambda ref: snap["owners"].get(ref, "open"),
             owners_path=bad_prov,
         )
         self.assertTrue(any("source_commit" in m for m in mismatches), f"expected provenance mismatch, got {mismatches}")
+
+        # #3 (round 2): moved owner is rejected by profile-check main().
+        saved_make = prof_mod._cc.make_owner_resolver
+        try:
+            prof_mod._cc.make_owner_resolver = lambda *_a, **_kw: (lambda _ref: "moved")
+            self.assertEqual(prof_mod.main([]), 1)
+        finally:
+            prof_mod._cc.make_owner_resolver = saved_make
+
+        # #4 (round 2): consumer checkout inside a parent directory named 'build' still enforces C23.
+        c_under_build = self.tmp / "build" / "WidgetInBuild"
+        _make_consumer_fixture(c_under_build)
+        (c_under_build / "src" / "settings.cpp").write_text("int bad() { return 1; }\n", encoding="utf-8")
+        spec_ub = cc.load_conformance_config(c_under_build)["tools"]["WidgetTool"]
+        verdict_ub, detail_ub = _CONF_MOD.eval_layout(c_under_build, "WidgetTool", spec_ub, {})
+        self.assertEqual(verdict_ub, "FAIL", detail_ub)
+        self.assertIn("shared-layer name", detail_ub)
+
+        # #6 (round 2): case-only exe vs shipped difference accepted on Windows.
+        c_execase = self.tmp / "exe-shipped-case"
+        _make_consumer_fixture(c_execase)
+        cfg_ec = json.loads((c_execase / "conformance.json").read_text(encoding="utf-8"))
+        cfg_ec["tools"]["WidgetTool"]["shipped"] = ["BUILD/RELEASE/BIN/WIDGETTOOL.EXE"]
+        (c_execase / "conformance.json").write_text(json.dumps(cfg_ec), encoding="utf-8")
+        self.assertIn("WidgetTool", cc.load_conformance_config(c_execase)["tools"])
+
+        # #2 (round 2): nested consumer inside a parent git repo refuses tracked build_dir without deleting it.
+        parent_git = self.tmp / "parent-git-repo"
+        nested = parent_git / "tools" / "NestedApp"
+        nested_builder = nested / "noop_build.py"
+        _make_consumer_fixture(nested, build_command=[sys.executable, str(nested_builder)])
+        nested_builder.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        nested_asset = nested / "assets" / "logo.ico"
+        nested_asset.parent.mkdir(parents=True, exist_ok=True)
+        nested_asset.write_text("KEEP-NESTED\n", encoding="utf-8")
+        nested_exe = nested / "build" / "release" / "bin" / "WidgetTool.exe"
+        nested_exe.write_bytes(b"KEEP-NESTED-EXE")
+        for cmd in (
+            ["git", "init"],
+            ["git", "config", "user.email", "test@example.com"],
+            ["git", "config", "user.name", "Test"],
+            ["git", "add", "tools/NestedApp/assets/logo.ico"],
+        ):
+            gp = subprocess.run(cmd, cwd=parent_git, capture_output=True, text=True, creationflags=creationflags)
+            self.assertEqual(gp.returncode, 0, gp.stdout + gp.stderr)
+        cfg_n = json.loads((nested / "conformance.json").read_text(encoding="utf-8"))
+        cfg_n["build_dirs"] = ["assets"]
+        (nested / "conformance.json").write_text(json.dumps(cfg_n), encoding="utf-8")
+        r_nested = _run_py(CONFORMANCE_SCRIPT, ["--root", str(nested), "--repro-check"], cwd=self.third_cwd)
+        self.assertNotEqual(r_nested.returncode, 0, r_nested.stdout + r_nested.stderr)
+        self.assertEqual(nested_asset.read_text(encoding="utf-8"), "KEEP-NESTED\n")
+        self.assertEqual(nested_exe.read_bytes(), b"KEEP-NESTED-EXE")
 
         # #10: in-checkout junction pointing at a tracked tree is refused without touching tracked files or exe.
         c_junc = self.tmp / "in-checkout-junc"

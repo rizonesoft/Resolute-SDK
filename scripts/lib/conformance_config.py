@@ -95,22 +95,24 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             raise ConfigError(
                 f"{field}: {rel_path!r} traverses a symlink or junction at {cur}; refusing to delete linked directories"
             )
-    if not (consumer_root / ".git").exists():
+    git_root = next((p for p in (root_real, *root_real.parents) if (p / ".git").exists()), None)
+    if git_root is None:
         return
     resolved = (root_real / Path(*norm.split("/"))).resolve()
     try:
-        real_rel = resolved.relative_to(root_real).as_posix()
+        resolved.relative_to(root_real)
+        git_rel = resolved.relative_to(git_root).as_posix()
     except ValueError:
         raise ConfigError(f"{field}: {rel_path!r} resolves outside consumer root {root_real}") from None
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     proc = subprocess.run(
-        ["git", "-C", str(consumer_root), "ls-files", "-z", "--", real_rel],
+        ["git", "-C", str(git_root), "ls-files", "-z", "--", git_rel],
         capture_output=True,
         creationflags=creationflags,
     )
     if proc.returncode != 0:
         err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise ConfigError(f"{field}: unable to verify git-tracked status for {real_rel!r} ({err or 'git ls-files failed'})")
+        raise ConfigError(f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})")
     tracked = [p for p in proc.stdout.decode("utf-8", errors="replace").split("\0") if p]
     if tracked:
         sample = ", ".join(tracked[:3])
@@ -267,7 +269,7 @@ def load_conformance_config(
                 raise ConfigError(f"{where}.shipped[{idx}]: duplicate shipped path {rel!r}")
             seen_shipped.add(key)
             shipped.append(rel)
-        if exe not in shipped:
+        if ship_cmp(exe) not in seen_shipped:
             raise ConfigError(f"{where}.shipped: must include exe {exe!r}")
         dist_cmp = dist_dir.lower() if os.name == "nt" else dist_dir
         dist_prefix = dist_cmp + "/"
@@ -375,7 +377,6 @@ def load_conformance_config(
                     raise ConfigError(
                         f"{cfg_path}: build_dirs[{idx}] ({rel!r}) overlaps protected path {p_raw!r}"
                     )
-            assert_untracked_build_dir(root, rel, f"{cfg_path}: build_dirs[{idx}]")
             build_dirs.append(rel)
 
     return {

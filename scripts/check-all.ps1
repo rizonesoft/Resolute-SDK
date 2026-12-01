@@ -3,7 +3,7 @@
     Run every Resolute-SDK gate in one command (MIT-original, D00 T01 s4).
 
 .DESCRIPTION
-    Executes the repository's 14 ordered gates from the repository root,
+    Executes the repository's 18 ordered gates from the repository root,
     writes full per-gate logs into a unique per-run scratch directory outside
     the checkout (or -LogDir when provided, validated to stay outside the
     checkout before creation and passed through to child build.ps1 calls),

@@ -393,7 +393,8 @@ def eval_layout(root: Path, tool, spec, ctx):
     if not src.is_dir():
         return ("FAIL", f"declared source_dir {spec['source_dir']!r} is missing")
     for f in sorted(p for p in src.rglob("*") if p.is_file()):
-        if "build" in f.parts or f.suffix.lower() not in SOURCE_SUFFIXES:
+        rel_parts = f.relative_to(root).parts
+        if "build" in rel_parts or f.suffix.lower() not in SOURCE_SUFFIXES:
             continue
         rel_posix = f.relative_to(root).as_posix()
         # Shared layers themselves (src/framework/, src/repair/) are allowed
@@ -436,13 +437,14 @@ def eval_generated_values(root: Path, tool, spec, ctx):
     if not src.is_dir():
         return ("FAIL", f"declared source_dir {spec['source_dir']!r} is missing")
     for f in sorted(p for p in src.rglob("*") if p.is_file()):
-            if "build" in f.parts or f.name.endswith(".in"):
-                continue
-            if f.suffix.lower() not in SOURCE_SUFFIXES | {".rc", ".txt", ".md"}:
-                continue
-            for lineno, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
-                if COPYRIGHT_YEAR_RE.search(line) or VERSION_LITERAL_RE.search(line):
-                    hits.append(f"{f.relative_to(root).as_posix()}:{lineno}")
+        rel_parts = f.relative_to(root).parts
+        if "build" in rel_parts or f.name.endswith(".in"):
+            continue
+        if f.suffix.lower() not in SOURCE_SUFFIXES | {".rc", ".txt", ".md"}:
+            continue
+        for lineno, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
+            if COPYRIGHT_YEAR_RE.search(line) or VERSION_LITERAL_RE.search(line):
+                hits.append(f"{f.relative_to(root).as_posix()}:{lineno}")
     if hits:
         return "FAIL", "hardcoded year/version literal at " + ", ".join(hits[:6])
     return "PASS", "no hardcoded copyright year or version literal"
