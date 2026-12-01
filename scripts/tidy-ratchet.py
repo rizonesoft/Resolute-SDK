@@ -359,12 +359,13 @@ def run_git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def fetch_reference_baseline(
     repo: Path,
     base_arg: str | None,
+    allow_initial: bool = False,
 ) -> tuple[str, str | None, bool]:
     """Resolve (ref_name, baseline_text_or_None, is_first_introduction).
 
-    Allows initial introduction ONLY when todo/.tidy-baseline has never existed
-    in the reference revision's git history. Deleting and reintroducing the
-    baseline is always refused.
+    Allows initial introduction ONLY when --allow-initial-baseline is passed
+    AND todo/.tidy-baseline has never existed in the reference revision's git
+    history. Deleting and reintroducing the baseline is always refused.
     """
     ref = None if (base_arg is None or base_arg == NULL_COMMIT) else base_arg
     if ref is None:
@@ -392,6 +393,11 @@ def fetch_reference_baseline(
         raise GateError(
             f"todo/.tidy-baseline was previously committed at {prior_commits.stdout.strip()[:12]} "
             f"before '{ref}'; deleting and reintroducing the baseline is refused"
+        )
+    if not allow_initial:
+        raise GateError(
+            f"reference revision '{ref}' has no todo/.tidy-baseline; pass --allow-initial-baseline "
+            "to explicitly opt in to first-time baseline introduction"
         )
     return ref, None, True
 
@@ -557,6 +563,7 @@ def execute_ratchet(
     log_file: Path | None,
     result_file: Path | None = None,
     check_only: bool = False,
+    allow_initial: bool = False,
     print_counts: bool = False,
     reconcile_disk: bool = True,
 ) -> int:
@@ -577,7 +584,7 @@ def execute_ratchet(
     current_text = baseline_before_bytes.decode("utf-8")
     spec = read_baseline(current_text, SDK_LIBRARIES)
 
-    ref_name, prior_text, is_first = fetch_reference_baseline(repo, base_arg)
+    ref_name, prior_text, is_first = fetch_reference_baseline(repo, base_arg, allow_initial=allow_initial)
     if is_first:
         print(f"tidy-ratchet: initial baseline introduction (no prior todo/.tidy-baseline in {ref_name} history)")
     else:
@@ -785,11 +792,12 @@ def run_self_tests() -> int:
         c0 = commit_all(tmp, env, "seed")
         subprocess.run(["git", "update-ref", "refs/remotes/origin/main", c0], cwd=tmp, check=True, env=env)
 
-        # Initial baseline committed locally ahead of origin/main: default fetch allows first introduction!
+        # Initial baseline committed locally ahead of origin/main: requires explicit --allow-initial-baseline!
         bl = tmp / "todo" / ".tidy-baseline"
         bl.write_text(sample, encoding="utf-8")
         c1 = commit_all(tmp, env, "initial baseline")
-        ref, text, is_first = fetch_reference_baseline(tmp, None)
+        expect_error(lambda: fetch_reference_baseline(tmp, None, allow_initial=False), "--allow-initial-baseline")
+        ref, text, is_first = fetch_reference_baseline(tmp, None, allow_initial=True)
         assert ref == "origin/main" and text is None and is_first
 
         # Direct push raise caught via before SHA even when origin/main == HEAD.
@@ -951,6 +959,7 @@ def main() -> int:
             log_file=log_file,
             result_file=result_file,
             check_only=args.check_only,
+            allow_initial=args.allow_initial_baseline,
             print_counts=args.print_counts,
         )
     except GateError as err:

@@ -244,6 +244,8 @@ class CheckAllTests(unittest.TestCase):
         gate_log = (log_dir / "gate-tests-debug.log").read_text(encoding="utf-8", errors="replace")
         self.assertIn("Content view renders its states as the goldens", gate_log)
         self.assertIn("contentview-empty-dark-144", gate_log)
+        self.assertIn("differing pixels:", gate_log)
+        self.assertIn("differing == 0", gate_log)
         after_sha = hashlib.sha256(target_golden.read_bytes()).hexdigest()
         self.assertEqual(after_sha, mut_sha, "RESOLUTE_UPDATE_GOLDENS=1 overwrote the golden during check-all")
 
