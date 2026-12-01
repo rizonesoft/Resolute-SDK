@@ -109,47 +109,53 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             raise ConfigError(
                 f"{field}: {rel_path!r} contains nested Git checkout {rel_g!r}; refusing to delete tracked repository"
             )
-    # Walk upward from the target itself to its innermost enclosing Git repo (e.g., a
-    # submodule's own index rather than a superproject whose gitlink entry would match
-    # every descendant path).
+    # Walk upward from the target across all enclosing Git repos and inspect staged
+    # regular-file entries (mode != 160000 gitlink). Skipping 160000 gitlinks prevents
+    # a superproject submodule entry from blocking untracked builds inside the submodule,
+    # while still catching regular files tracked in either a child or enclosing parent index.
     probe_start = resolved if resolved.is_dir() else resolved.parent
-    git_root = next((p for p in (probe_start, *probe_start.parents) if (p / ".git").exists()), None)
-    if git_root is None:
+    git_roots = [p for p in (probe_start, *probe_start.parents) if (p / ".git").exists()]
+    if not git_roots:
         return
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     norm_cmp = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
-    try:
-        git_rel = resolved.relative_to(git_root).as_posix()
-    except ValueError:
-        return
-    # Query the full Git index without a pathspec and compare using the platform's
-    # path identity (case-insensitive on Windows) so on-disk casing differences vs
-    # index entries can never bypass tracked-asset protection.
-    proc = subprocess.run(
-        ["git", "-C", str(git_root), "ls-files", "-z"],
-        capture_output=True,
-        creationflags=creationflags,
-    )
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise ConfigError(
-            f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})"
-        )
-    target_c = norm_cmp(git_rel)
-    target_prefix = target_c + "/"
-    tracked: list[str] = []
-    for entry in proc.stdout.decode("utf-8", errors="replace").split("\0"):
-        if not entry:
+    for git_root in git_roots:
+        try:
+            git_rel = resolved.relative_to(git_root).as_posix()
+        except ValueError:
             continue
-        e_c = norm_cmp(entry)
-        if e_c == target_c or e_c.startswith(target_prefix) or target_c.startswith(e_c + "/"):
-            tracked.append(entry)
-    if tracked:
-        sample = ", ".join(tracked[:3])
-        more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
-        raise ConfigError(
-            f"{field}: {rel_path!r} contains git-tracked file(s) ({sample}{more}); refusing to delete tracked assets"
+        # Query the full Git index with modes (-s -z) and compare using platform path
+        # identity (case-insensitive on Windows) so on-disk casing differences vs index
+        # entries can never bypass tracked-asset protection.
+        proc = subprocess.run(
+            ["git", "-C", str(git_root), "ls-files", "-s", "-z"],
+            capture_output=True,
+            creationflags=creationflags,
         )
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise ConfigError(
+                f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})"
+            )
+        target_c = norm_cmp(git_rel)
+        target_prefix = target_c + "/"
+        tracked: list[str] = []
+        for raw_rec in proc.stdout.decode("utf-8", errors="replace").split("\0"):
+            if not raw_rec or "\t" not in raw_rec:
+                continue
+            meta, entry = raw_rec.split("\t", 1)
+            mode = meta.split(" ", 1)[0]
+            if mode == "160000":
+                continue
+            e_c = norm_cmp(entry)
+            if e_c == target_c or e_c.startswith(target_prefix) or target_c.startswith(e_c + "/"):
+                tracked.append(entry)
+        if tracked:
+            sample = ", ".join(tracked[:3])
+            more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
+            raise ConfigError(
+                f"{field}: {rel_path!r} contains git-tracked file(s) ({sample}{more}); refusing to delete tracked assets"
+            )
 
 
 def assert_inside_root(consumer_root: Path, rel_path: str, field: str) -> Path:

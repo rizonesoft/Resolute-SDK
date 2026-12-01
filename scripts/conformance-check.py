@@ -948,7 +948,8 @@ def repro_check(root: Path) -> int:
                 if sys.platform == "win32"
                 else [""]
             )
-            has_ext = bool(p_prog.suffix)
+            exts_upper = {e.upper() for e in exts}
+            has_pathext = (p_prog.suffix.upper() in exts_upper) if sys.platform == "win32" else bool(p_prog.suffix)
             for raw_dir in _os.environ.get("PATH", "").split(_os.pathsep):
                 d_str = raw_dir.strip().strip('"')
                 if not d_str or d_str in (".", "./", ".\\"):
@@ -956,7 +957,7 @@ def repro_check(root: Path) -> int:
                 d_path = Path(d_str)
                 if not d_path.is_dir():
                     continue
-                candidates = [d_path / prog] if has_ext else [d_path / (prog + ext) for ext in exts]
+                candidates = [d_path / prog] if has_pathext else [d_path / (prog + ext) for ext in exts]
                 for cand in candidates:
                     if cand.is_file():
                         exe_probe = cand.resolve()

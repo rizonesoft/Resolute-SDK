@@ -1144,18 +1144,18 @@ class SmokeCliTests(unittest.TestCase):
         self.assertEqual(r_rel.returncode, 0, r_rel.stdout + r_rel.stderr)
         self.assertIn("repro identical across two clean builds", r_rel.stdout)
 
-        # Bare command name without extension prefers runnable PATHEXT (.cmd) over extensionless shell script,
-        # and ignores a checkout decoy even when invoked from the consumer root.
+        # Bare command name without PATHEXT (including dotted version names like tool.1.2) prefers
+        # runnable PATHEXT (.cmd) over extensionless shell scripts and ignores checkout decoys.
         c_shadow = self.tmp / "repro-bare-no-shadow"
         path_bin = self.tmp / "fake-path-bin"
         path_bin.mkdir()
-        _make_consumer_fixture(c_shadow, build_command=["resolute_path_builder"])
+        _make_consumer_fixture(c_shadow, build_command=["resolute_builder.1.2"])
         # Decoy in consumer root would fail with exit 99 if executed.
-        (c_shadow / "resolute_path_builder.cmd").write_text("@echo off\r\nexit /b 99\r\n", encoding="utf-8")
+        (c_shadow / "resolute_builder.1.2.cmd").write_text("@echo off\r\nexit /b 99\r\n", encoding="utf-8")
         # Extensionless shell script beside .cmd on PATH must be skipped in favor of .cmd on Windows.
-        (path_bin / "resolute_path_builder").write_text("#!/bin/sh\nexit 88\n", encoding="utf-8")
+        (path_bin / "resolute_builder.1.2").write_text("#!/bin/sh\nexit 88\n", encoding="utf-8")
         # Real builder on PATH produces deterministic exe.
-        (path_bin / "resolute_path_builder.cmd").write_text(
+        (path_bin / "resolute_builder.1.2.cmd").write_text(
             f'@echo off\r\n"{sys.executable}" -c "from pathlib import Path; '
             "p = Path('build/release/bin/WidgetTool.exe'); p.parent.mkdir(parents=True, exist_ok=True); "
             "p.write_bytes(b'PATH-BUILDER-OK')\"\r\n",
@@ -1171,8 +1171,34 @@ class SmokeCliTests(unittest.TestCase):
             text=True,
             creationflags=creationflags,
         )
-        self.assertEqual(r_sh.returncode, 0, f"checkout decoy or extensionless file broke PATH lookup: {r_sh.stdout + r_sh.stderr}")
+        self.assertEqual(r_sh.returncode, 0, f"checkout decoy or extensionless/dotted file broke PATH lookup: {r_sh.stdout + r_sh.stderr}")
         self.assertIn("repro identical across two clean builds", r_sh.stdout)
+
+        # Parent repo tracking a regular file inside a newly-initialized child repo still refuses unlink.
+        split_parent = self.tmp / "split-parent-repo"
+        split_child = split_parent / "split_tool"
+        split_b = split_child / "noop_build.py"
+        _make_consumer_fixture(split_child, build_command=[sys.executable, str(split_b)])
+        split_b.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        split_exe = split_child / "build" / "release" / "bin" / "WidgetTool.exe"
+        split_exe.write_bytes(b"SPLIT-PARENT-V1")
+        for cwd_i, cmd in (
+            (split_parent, ["git", "init"]),
+            (split_parent, ["git", "config", "user.email", "test@example.com"]),
+            (split_parent, ["git", "config", "user.name", "Test"]),
+            (split_parent, ["git", "add", "split_tool/build/release/bin/WidgetTool.exe"]),
+            (split_child, ["git", "init"]),
+        ):
+            gp = subprocess.run(cmd, cwd=cwd_i, capture_output=True, text=True, creationflags=creationflags)
+            self.assertEqual(gp.returncode, 0, gp.stdout + gp.stderr)
+        split_exe.write_bytes(b"SPLIT-LOCAL-EDIT")
+        cfg_sp = json.loads((split_child / "conformance.json").read_text(encoding="utf-8"))
+        cfg_sp["build_dirs"] = ["scratch_obj"]
+        (split_child / "conformance.json").write_text(json.dumps(cfg_sp), encoding="utf-8")
+        r_sp = _run_py(CONFORMANCE_SCRIPT, ["--root", str(split_child), "--repro-check"], cwd=self.third_cwd)
+        self.assertNotEqual(r_sp.returncode, 0, r_sp.stdout + r_sp.stderr)
+        self.assertIn("git-tracked", r_sp.stdout + r_sp.stderr)
+        self.assertEqual(split_exe.read_bytes(), b"SPLIT-LOCAL-EDIT")
 
         # Untracked output inside a consumer checked out as a registered gitlink submodule passes --repro-check.
         sup_git = self.tmp / "superproject-gitlink"
