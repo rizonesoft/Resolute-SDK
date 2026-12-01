@@ -77,6 +77,8 @@ def normalize_rel_path(value: object, field: str) -> str:
     for part in parts:
         if part in (".", ".."):
             raise ConfigError(f"{field}: '..' or '.' segment is forbidden in {value!r}")
+        if part.lower() == ".git":
+            raise ConfigError(f"{field}: Git metadata path '.git' is forbidden in {value!r}")
         stem = part.split(".", 1)[0].upper()
         if stem in WINDOWS_RESERVED_NAMES:
             raise ConfigError(f"{field}: reserved Windows name {part!r} in {value!r}")
@@ -158,6 +160,35 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
         return out
 
     for git_root in git_roots:
+        dot_git = git_root / ".git"
+        git_dirs_to_protect = [dot_git.resolve()]
+        if dot_git.is_file():
+            try:
+                lines = dot_git.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError as exc:
+                raise ConfigError(
+                    f"{field}: could not read Git metadata pointer {dot_git} ({exc}); refusing destructive cleanup"
+                ) from None
+            first_line = lines[0].strip() if lines else ""
+            if first_line.lower().startswith("gitdir:"):
+                gd_raw = first_line.split(":", 1)[1].strip()
+                gd_path = Path(gd_raw)
+                if not gd_path.is_absolute():
+                    gd_path = (git_root / gd_path).resolve()
+                else:
+                    gd_path = gd_path.resolve()
+                git_dirs_to_protect.append(gd_path)
+        res_cmp = norm_cmp(str(resolved))
+        for gd in git_dirs_to_protect:
+            gd_cmp = norm_cmp(str(gd))
+            if (
+                res_cmp == gd_cmp
+                or res_cmp.startswith(gd_cmp + os.sep)
+                or gd_cmp.startswith(res_cmp + os.sep)
+            ):
+                raise ConfigError(
+                    f"{field}: {rel_path!r} overlaps Git metadata directory {gd}; refusing destructive cleanup"
+                )
         try:
             git_rel = resolved.relative_to(git_root).as_posix()
         except ValueError:
@@ -403,9 +434,24 @@ def load_conformance_config(
         raw_ta = data["test_artifacts"]
         if not isinstance(raw_ta, list):
             raise ConfigError(f"{cfg_path}: 'test_artifacts' must be a list of relative paths")
+        norm_ta_cmp = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
+        shipped_all = {
+            norm_ta_cmp(p)
+            for tspec in tools.values()
+            for p in ([str(tspec["exe"])] + [str(s) for s in tspec["shipped"]])
+        }
         for idx, item in enumerate(raw_ta):
             rel = normalize_rel_path(item, f"test_artifacts[{idx}]")
             assert_inside_root(root, rel, f"test_artifacts[{idx}]")
+            suffix = PurePosixPath(rel).suffix.lower()
+            if suffix not in {".exe", ".dll"}:
+                raise ConfigError(
+                    f"test_artifacts[{idx}]: {rel!r} must be a test executable (.exe) or test support library (.dll)"
+                )
+            if norm_ta_cmp(rel) in shipped_all:
+                raise ConfigError(
+                    f"test_artifacts[{idx}]: {rel!r} overlaps a declared shipped file"
+                )
             test_artifacts.add(rel)
 
     top_cmake_lists: list[str] | None = None

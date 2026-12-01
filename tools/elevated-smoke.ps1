@@ -833,6 +833,80 @@ function Invoke-SelfTest {
         Set-Content -Path $pinnedFileB -Value $linesB
         Check 'second consumer pin remains valid when first consumer changes' ((Test-PinnedHashes $hashConsumerB $pinnedFileB $hashSdk).Count -eq 0)
 
+        # -Readback outcomes (absent, trusted, changed registration) and second-consumer scoping.
+        $rbScopeA = Get-ConsumerScope $hashConsumer
+        $rbScopeB = Get-ConsumerScope $hashConsumerB
+        $rbFakeTask = [pscustomobject]@{
+            Principal = [pscustomobject]@{ UserId = (Get-CurrentSid); RunLevel = 'Highest'; LogonType = 'Interactive' }
+            Actions   = @([pscustomobject]@{ Execute = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'; WorkingDirectory = $td })
+        }
+        # Absent state
+        $rbAbsentOut = ''
+        $rbAbsentCode = & {
+            $TaskName = $rbScopeA.TaskName
+            function Get-LegacyTaskNotice { '' }
+            function Get-TaskOrNull { $null }
+            Invoke-Readback 6>&1 | ForEach-Object {
+                if ($_ -is [int]) { $_ } else { $script:rbAbsentOut += "$_`n" }
+            }
+        }
+        $rbAbsentText = ($rbAbsentCode | Where-Object { $_ -isnot [int] }) -join "`n"
+        $rbAbsentInt = @($rbAbsentCode | Where-Object { $_ -is [int] })[-1]
+        Check '-Readback reports absent task with exit 2' (
+            $rbAbsentInt -eq 2 -and ("$rbAbsentOut$rbAbsentText" -match ("no " + [regex]::Escape($rbScopeA.TaskName) + " task is registered")))
+
+        # Trusted state on Consumer B (unmodified)
+        $rbTrustCap = [Collections.Generic.List[string]]::new()
+        $rbTrustCode = & {
+            $Root = $hashConsumerB
+            $SdkRoot = $hashSdk
+            $TaskName = $rbScopeB.TaskName
+            $HashDir = $td
+            $HashFile = $pinnedFileB
+            function Get-LegacyTaskNotice { '' }
+            function Get-TaskOrNull { $rbFakeTask }
+            function Get-TaskSddl { 'D:(A;;FA;;;SY)' }
+            function Get-DriverWriters([string]$Base) { @() }
+            function Get-TaskSecurityRefusals { @() }
+            function Get-DirectoryRefusals { @() }
+            function Test-DefinitionMatch($t, $r) { @() }
+            $res = Invoke-Readback 6>&1
+            foreach ($item in $res) {
+                if ($item -is [int]) { $item } else { $rbTrustCap.Add("$item") }
+            }
+        }
+        $rbTrustInt = @($rbTrustCode | Where-Object { $_ -is [int] })[-1]
+        Check '-Readback reports trusted registration with exit 0' (
+            $rbTrustInt -eq 0 -and (($rbTrustCap -join "`n") -match 'trusted: the task, its directory and its pinned drivers are as registered'))
+
+        # Changed registration on Consumer A (its conformance.json was mutated above)
+        $rbChangedCap = [Collections.Generic.List[string]]::new()
+        $rbChangedCode = & {
+            $Root = $hashConsumer
+            $SdkRoot = $hashSdk
+            $TaskName = $rbScopeA.TaskName
+            $HashDir = $td
+            $HashFile = $pinnedFile
+            function Get-LegacyTaskNotice { '' }
+            function Get-TaskOrNull { $rbFakeTask }
+            function Get-TaskSddl { 'D:(A;;FA;;;SY)' }
+            function Get-DriverWriters([string]$Base) { @() }
+            function Get-TaskSecurityRefusals { @() }
+            function Get-DirectoryRefusals { @() }
+            function Test-DefinitionMatch($t, $r) { @() }
+            $res = Invoke-Readback 6>&1
+            foreach ($item in $res) {
+                if ($item -is [int]) { $item } else { $rbChangedCap.Add("$item") }
+            }
+        }
+        $rbChangedInt = @($rbChangedCode | Where-Object { $_ -is [int] })[-1]
+        Check '-Readback reports changed registration with exit 2 and not trusted' (
+            $rbChangedInt -eq 2 -and (($rbChangedCap -join "`n") -match 'not trusted:.*conformance\.json'))
+
+        # Second consumer isolation via -Readback: Consumer B still reads trusted while Consumer A is untrusted.
+        Check '-Readback scopes per consumer: Consumer B remains trusted while Consumer A is untrusted' (
+            $rbScopeA.TaskName -ne $rbScopeB.TaskName -and $rbChangedInt -eq 2 -and $rbTrustInt -eq 0)
+
         # Process-inventory verdicts: absence must be proven, never assumed, and another consumer's smoke driver does not block this consumer.
         $fakeDriver = 'C:\ProgramData\Resolute\ElevatedSmoke\consa-11111111\run\scripts\smoke-run.py'
         $otherConsumerDriver = 'C:\ProgramData\Resolute\ElevatedSmoke\consb-22222222\run\scripts\smoke-run.py'
