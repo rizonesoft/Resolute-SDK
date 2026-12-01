@@ -141,7 +141,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
         if not raw_alt:
             return None
         p_alt = Path(raw_alt)
-        candidates = [p_alt] if p_alt.is_absolute() else [g_root / p_alt, Path.cwd() / p_alt]
+        candidates = [p_alt] if p_alt.is_absolute() else [root_real / p_alt, g_root / p_alt, Path.cwd() / p_alt]
         for cand in candidates:
             if not cand.is_file():
                 continue

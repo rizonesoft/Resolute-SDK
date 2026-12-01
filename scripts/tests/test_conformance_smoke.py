@@ -1274,6 +1274,57 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(r_ri_bad.returncode, 0, r_ri_bad.stdout + r_ri_bad.stderr)
         self.assertIn("git-tracked", r_ri_bad.stdout + r_ri_bad.stderr)
         self.assertEqual(ri_exe.read_bytes(), b"REL-IDX-LOCAL-EDIT")
+        # Same protection when GIT_INDEX_FILE is an absolute path to that alternate index.
+        env_ri_abs = dict(os.environ)
+        env_ri_abs["GIT_INDEX_FILE"] = str((c_rel_idx / ".git" / "release.index").resolve())
+        r_ri_abs = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(c_rel_idx), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_ri_abs,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_ri_abs.returncode, 0, r_ri_abs.stdout + r_ri_abs.stderr)
+        self.assertIn("git-tracked", r_ri_abs.stdout + r_ri_abs.stderr)
+        self.assertEqual(ri_exe.read_bytes(), b"REL-IDX-LOCAL-EDIT")
+
+        # Subdirectory consumer inside a larger worktree with relative GIT_INDEX_FILE=release.index in consumer root.
+        sub_parent = self.tmp / "sub-rel-idx-parent"
+        sub_c = sub_parent / "apps" / "SubApp"
+        sub_b = sub_c / "noop_build.py"
+        _make_consumer_fixture(sub_c, build_command=[sys.executable, str(sub_b)])
+        sub_b.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        sub_exe = sub_c / "build" / "release" / "bin" / "WidgetTool.exe"
+        sub_exe.write_bytes(b"SUB-REL-V1")
+        gp_sp = subprocess.run(["git", "init"], cwd=sub_parent, capture_output=True, text=True, creationflags=creationflags)
+        self.assertEqual(gp_sp.returncode, 0, gp_sp.stdout + gp_sp.stderr)
+        env_sub_ri = dict(os.environ)
+        env_sub_ri["GIT_INDEX_FILE"] = "release.index"
+        gp_sadd = subprocess.run(
+            ["git", "-C", str(sub_c), "add", "build/release/bin/WidgetTool.exe"],
+            cwd=self.third_cwd,
+            env=env_sub_ri,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_sadd.returncode, 0, gp_sadd.stdout + gp_sadd.stderr)
+        sub_exe.write_bytes(b"SUB-REL-LOCAL-EDIT")
+        cfg_sub_ri = json.loads((sub_c / "conformance.json").read_text(encoding="utf-8"))
+        cfg_sub_ri["build_dirs"] = ["scratch_obj"]
+        (sub_c / "conformance.json").write_text(json.dumps(cfg_sub_ri), encoding="utf-8")
+        r_sub_ri = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(sub_c), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_sub_ri,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_sub_ri.returncode, 0, r_sub_ri.stdout + r_sub_ri.stderr)
+        self.assertIn("git-tracked", r_sub_ri.stdout + r_sub_ri.stderr)
+        self.assertEqual(sub_exe.read_bytes(), b"SUB-REL-LOCAL-EDIT")
 
         # Untracked output inside a consumer checked out as a registered gitlink submodule passes --repro-check.
         sup_git = self.tmp / "superproject-gitlink"
