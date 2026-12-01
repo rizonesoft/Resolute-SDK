@@ -961,6 +961,36 @@ class SmokeCliTests(unittest.TestCase):
             f"expected missing-owner mismatch for {first_owner}, got {mismatches}",
         )
 
+    def test_repro_check_refuses_tracked_resource_and_asset_dirs_without_touching_exe(self) -> None:
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        for bad_dir, tracked_file in (("resources", "resources/app.rc"), ("assets", "assets/logo.ico")):
+            consumer = self.tmp / f"repro-tracked-{bad_dir}"
+            builder = consumer / "noop_build.py"
+            _make_consumer_fixture(consumer, build_command=[sys.executable, str(builder)])
+            builder.write_text("raise SystemExit(0)\n", encoding="utf-8")
+            asset = consumer / Path(*tracked_file.split("/"))
+            asset.parent.mkdir(parents=True, exist_ok=True)
+            asset.write_text("KEEP-ASSET\n", encoding="utf-8")
+            exe = consumer / "build" / "release" / "bin" / "WidgetTool.exe"
+            exe.write_bytes(b"KEEP-EXISTING-EXE")
+            for cmd in (
+                ["git", "init"],
+                ["git", "config", "user.email", "test@example.com"],
+                ["git", "config", "user.name", "Test"],
+                ["git", "add", tracked_file],
+            ):
+                gp = subprocess.run(cmd, cwd=consumer, capture_output=True, text=True, creationflags=creationflags)
+                self.assertEqual(gp.returncode, 0, gp.stdout + gp.stderr)
+            cfg = json.loads((consumer / "conformance.json").read_text(encoding="utf-8"))
+            cfg["build_dirs"] = [bad_dir]
+            (consumer / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+            r = _run_py(CONFORMANCE_SCRIPT, ["--root", str(consumer), "--repro-check"], cwd=self.third_cwd)
+            self.assertNotEqual(r.returncode, 0, f"{bad_dir} unexpectedly accepted: {r.stdout + r.stderr}")
+            self.assertTrue(asset.is_file(), f"tracked asset {tracked_file} was deleted!")
+            self.assertEqual(asset.read_text(encoding="utf-8"), "KEEP-ASSET\n")
+            self.assertTrue(exe.is_file(), f"existing exe was deleted on {bad_dir} refusal!")
+            self.assertEqual(exe.read_bytes(), b"KEEP-EXISTING-EXE")
+
     def test_no_legacy_tool_references_in_sdk_scripts(self) -> None:
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         needle = "Reg" + "Studio"

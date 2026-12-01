@@ -83,6 +83,28 @@ def normalize_rel_path(value: object, field: str) -> str:
     return PurePosixPath(*parts).as_posix()
 
 
+def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -> None:
+    """Refuse any build_dir that contains git-tracked files when consumer_root is a git checkout."""
+    if not (consumer_root / ".git").exists():
+        return
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    proc = subprocess.run(
+        ["git", "-C", str(consumer_root), "ls-files", "-z", "--", rel_path],
+        capture_output=True,
+        creationflags=creationflags,
+    )
+    if proc.returncode != 0:
+        err = proc.stderr.decode("utf-8", errors="replace").strip()
+        raise ConfigError(f"{field}: unable to verify git-tracked status for {rel_path!r} ({err or 'git ls-files failed'})")
+    tracked = [p for p in proc.stdout.decode("utf-8", errors="replace").split("\0") if p]
+    if tracked:
+        sample = ", ".join(tracked[:3])
+        more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
+        raise ConfigError(
+            f"{field}: {rel_path!r} contains git-tracked file(s) ({sample}{more}); refusing to delete tracked assets"
+        )
+
+
 def assert_inside_root(consumer_root: Path, rel_path: str, field: str) -> Path:
     """Resolve `rel_path` under `consumer_root` and refuse if any existing component escapes via junction/symlink."""
     norm = normalize_rel_path(rel_path, field)
@@ -310,7 +332,10 @@ def load_conformance_config(
         raw_bd = data["build_dirs"]
         if not isinstance(raw_bd, list) or not raw_bd:
             raise ConfigError(f"{cfg_path}: 'build_dirs' must be a non-empty list of relative paths")
-        protected: list[str] = [".git", "scripts", "todo", "conformance.json"]
+        protected: list[str] = [
+            ".git", "scripts", "todo", "conformance.json",
+            "resources", "docs", "brand", "cmake", "tests", "include", "shared", "sdk", "tools",
+        ]
         for tspec in tools.values():
             protected.append(str(tspec["source_dir"]))
             for cm in tspec.get("cmake_lists", ()):
@@ -329,6 +354,7 @@ def load_conformance_config(
                     raise ConfigError(
                         f"{cfg_path}: build_dirs[{idx}] ({rel!r}) overlaps protected path {p_raw!r}"
                     )
+            assert_untracked_build_dir(root, rel, f"{cfg_path}: build_dirs[{idx}]")
             build_dirs.append(rel)
 
     return {

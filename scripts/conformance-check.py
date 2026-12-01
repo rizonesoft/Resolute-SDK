@@ -929,30 +929,34 @@ def repro_check(root: Path) -> int:
         ]
 
     def build_and_hash():
-        # A clean build, not a relink: build trees and deployed
-        # executables go, so compilation itself is re-proven
-        # deterministic (review round 1).
-        for exe in exes:
-            exe.unlink(missing_ok=True)
+        # A clean build, not a relink: validate all build trees BEFORE
+        # unlinking any executable or removing any directory so a refusal
+        # leaves both consumer assets and existing executables untouched.
         if cfg.get("build_dirs"):
             tree_rels = list(cfg["build_dirs"])
             trees = []
             for rel in tree_rels:
                 try:
                     trees.append(_cc.assert_inside_root(root, rel, f"repro build_dir '{rel}'"))
+                    _cc.assert_untracked_build_dir(root, rel, f"repro build_dir '{rel}'")
                 except _cc.ConfigError as exc:
-                    raise Refusal(str(exc)) from None
+                    raise Refusal(f"{exc}; existing builds left untouched") from None
         else:
-            trees = [
-                _cc.assert_inside_root(root, "build/release", "repro build/release"),
-                _cc.assert_inside_root(root, "build/debug", "repro build/debug"),
-            ]
+            default_rels = ["build/release", "build/debug"]
             ext = root / "extensions"
             if ext.is_dir():
                 for d in ext.iterdir():
                     if d.is_dir():
-                        rel = f"extensions/{d.name}/build"
-                        trees.append(_cc.assert_inside_root(root, rel, f"repro {rel}"))
+                        default_rels.append(f"extensions/{d.name}/build")
+            trees = []
+            for rel in default_rels:
+                try:
+                    trees.append(_cc.assert_inside_root(root, rel, f"repro {rel}"))
+                    _cc.assert_untracked_build_dir(root, rel, f"repro {rel}")
+                except _cc.ConfigError as exc:
+                    raise Refusal(f"{exc}; existing builds left untouched") from None
+        for exe in exes:
+            exe.unlink(missing_ok=True)
         import stat as _stat
         import time
 
