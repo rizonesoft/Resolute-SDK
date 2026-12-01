@@ -923,15 +923,19 @@ def repro_check(root: Path) -> int:
         build_cmd = list(cfg["build_command"])
         prog = build_cmd[0]
         p_prog = Path(prog)
-        if not p_prog.is_absolute() and (root / p_prog).is_file():
+        has_sep = ("/" in prog) or ("\\" in prog)
+        if has_sep and not p_prog.is_absolute():
             try:
                 resolved_prog = _cc.assert_inside_root(root, prog, "build_command[0]")
             except _cc.ConfigError as exc:
                 raise Refusal(f"{exc}; existing builds left untouched") from None
-            build_cmd[0] = str(resolved_prog)
-            exe_probe = resolved_prog
+            if resolved_prog.is_file():
+                build_cmd[0] = str(resolved_prog)
+                exe_probe = resolved_prog
+            else:
+                exe_probe = None
         else:
-            exe_probe = shutil.which(prog) or (p_prog if p_prog.is_file() else None)
+            exe_probe = shutil.which(prog) or (p_prog if p_prog.is_absolute() and p_prog.is_file() else None)
         if not exe_probe:
             raise Refusal(
                 f"repro check build_command executable not found: {build_cmd[0]!r}; existing builds left untouched"

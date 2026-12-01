@@ -1144,6 +1144,45 @@ class SmokeCliTests(unittest.TestCase):
         self.assertEqual(r_rel.returncode, 0, r_rel.stdout + r_rel.stderr)
         self.assertIn("repro identical across two clean builds", r_rel.stdout)
 
+        # Bare command name in build_command[0] uses PATH, never shadowed by a stray file in consumer root.
+        c_shadow = self.tmp / "repro-bare-no-shadow"
+        _make_consumer_fixture(c_shadow, build_command=["definitely_nonexistent_bare_tool_xyz"])
+        (c_shadow / "definitely_nonexistent_bare_tool_xyz").write_text("decoy", encoding="utf-8")
+        r_sh = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_shadow), "--repro-check"], cwd=self.third_cwd)
+        self.assertNotEqual(r_sh.returncode, 0)
+        self.assertIn("not found", r_sh.stdout + r_sh.stderr)
+
+        # Nested git repo (submodule-like) inside consumer: tracked exe inside nested repo is refused before unlink.
+        c_sub = self.tmp / "repro-nested-subrepo"
+        sub_builder = c_sub / "noop_build.py"
+        _make_consumer_fixture(
+            c_sub,
+            exe_rel="submod/bin/WidgetTool.exe",
+            dist_dir_rel="submod/bin",
+            build_command=[sys.executable, str(sub_builder)],
+        )
+        sub_builder.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        sub_root = c_sub / "submod"
+        sub_exe = sub_root / "bin" / "WidgetTool.exe"
+        sub_exe.write_bytes(b"SUBMOD-V1")
+        for cwd_i, cmd in (
+            (c_sub, ["git", "init"]),
+            (sub_root, ["git", "init"]),
+            (sub_root, ["git", "config", "user.email", "test@example.com"]),
+            (sub_root, ["git", "config", "user.name", "Test"]),
+            (sub_root, ["git", "add", "bin/WidgetTool.exe"]),
+        ):
+            gp = subprocess.run(cmd, cwd=cwd_i, capture_output=True, text=True, creationflags=creationflags)
+            self.assertEqual(gp.returncode, 0, gp.stdout + gp.stderr)
+        sub_exe.write_bytes(b"SUBMOD-LOCAL-EDIT")
+        cfg_sub = json.loads((c_sub / "conformance.json").read_text(encoding="utf-8"))
+        cfg_sub["build_dirs"] = ["scratch_obj"]
+        (c_sub / "conformance.json").write_text(json.dumps(cfg_sub), encoding="utf-8")
+        r_sub = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_sub), "--repro-check"], cwd=self.third_cwd)
+        self.assertNotEqual(r_sub.returncode, 0, r_sub.stdout + r_sub.stderr)
+        self.assertIn("git-tracked", r_sub.stdout + r_sub.stderr)
+        self.assertEqual(sub_exe.read_bytes(), b"SUBMOD-LOCAL-EDIT")
+
         # #10: in-checkout junction pointing at a tracked tree is refused without touching tracked files or exe.
         c_junc = self.tmp / "in-checkout-junc"
         builder = c_junc / "noop_build.py"

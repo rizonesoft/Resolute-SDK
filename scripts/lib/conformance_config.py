@@ -95,31 +95,47 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             raise ConfigError(
                 f"{field}: {rel_path!r} traverses a symlink or junction at {cur}; refusing to delete linked directories"
             )
-    git_root = next((p for p in (root_real, *root_real.parents) if (p / ".git").exists()), None)
-    if git_root is None:
-        return
     resolved = (root_real / Path(*norm.split("/"))).resolve()
     try:
         resolved.relative_to(root_real)
-        git_rel = resolved.relative_to(git_root).as_posix()
     except ValueError:
         raise ConfigError(f"{field}: {rel_path!r} resolves outside consumer root {root_real}") from None
+    # Refuse if a directory to be deleted contains any nested .git checkout/submodule.
+    if resolved.is_dir():
+        for nested_git in resolved.rglob(".git"):
+            rel_g = nested_git.relative_to(root_real).as_posix()
+            raise ConfigError(
+                f"{field}: {rel_path!r} contains nested Git checkout {rel_g!r}; refusing to delete tracked repository"
+            )
+    # Walk upward from the target itself (not consumer_root) so files inside a submodule
+    # or nested repo query their innermost owning Git index, as well as any enclosing repo.
+    probe_start = resolved if resolved.is_dir() else resolved.parent
+    git_roots = [p for p in (probe_start, *probe_start.parents) if (p / ".git").exists()]
+    if not git_roots:
+        return
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
-    proc = subprocess.run(
-        ["git", "-C", str(git_root), "ls-files", "-z", "--", git_rel],
-        capture_output=True,
-        creationflags=creationflags,
-    )
-    if proc.returncode != 0:
-        err = proc.stderr.decode("utf-8", errors="replace").strip()
-        raise ConfigError(f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})")
-    tracked = [p for p in proc.stdout.decode("utf-8", errors="replace").split("\0") if p]
-    if tracked:
-        sample = ", ".join(tracked[:3])
-        more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
-        raise ConfigError(
-            f"{field}: {rel_path!r} contains git-tracked file(s) ({sample}{more}); refusing to delete tracked assets"
+    for git_root in git_roots:
+        try:
+            git_rel = resolved.relative_to(git_root).as_posix()
+        except ValueError:
+            continue
+        proc = subprocess.run(
+            ["git", "-C", str(git_root), "ls-files", "-z", "--", git_rel],
+            capture_output=True,
+            creationflags=creationflags,
         )
+        if proc.returncode != 0:
+            err = proc.stderr.decode("utf-8", errors="replace").strip()
+            raise ConfigError(
+                f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})"
+            )
+        tracked = [p for p in proc.stdout.decode("utf-8", errors="replace").split("\0") if p]
+        if tracked:
+            sample = ", ".join(tracked[:3])
+            more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
+            raise ConfigError(
+                f"{field}: {rel_path!r} contains git-tracked file(s) ({sample}{more}); refusing to delete tracked assets"
+            )
 
 
 def assert_inside_root(consumer_root: Path, rel_path: str, field: str) -> Path:
