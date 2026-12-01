@@ -212,33 +212,40 @@ class CheckAllTests(unittest.TestCase):
         debug_exe = ROOT / "build" / "debug" / "tests" / "resolute_tests.exe"
         if not debug_exe.is_file():
             self.skipTest("build/debug/tests/resolute_tests.exe not built")
-        golden = ROOT / "tests" / "golden" / "contentview-empty-dark-144.png"
-        other = ROOT / "tests" / "golden" / "contentview-empty-light-144.png"
-        orig_bytes = golden.read_bytes()
-        mut_bytes = other.read_bytes()
+        # Copy tracked goldens into an isolated temp directory so tracked files are never written even if killed.
+        golden_copy = self.tmp / "golden-copy"
+        shutil.copytree(ROOT / "tests" / "golden", golden_copy)
+        target_golden = golden_copy / "contentview-empty-dark-144.png"
+        other_golden = golden_copy / "contentview-empty-light-144.png"
+        mut_bytes = other_golden.read_bytes()
+        target_golden.write_bytes(mut_bytes)
         mut_sha = hashlib.sha256(mut_bytes).hexdigest()
-        try:
-            golden.write_bytes(mut_bytes)
-            mapping = self._pass_overrides()
-            # Keep tests debug REAL (do not override it!) so real CTest runs with RESOLUTE_UPDATE_GOLDENS stripped.
-            mapping.pop("tests debug")
-            ov = self._write_overrides(mapping)
-            proc = run_pwsh(
-                [
-                    "-File", str(CHECK_ALL),
-                    "-LogDir", str(self.tmp / "golden-guard"),
-                    "-GateOverridesJson", str(ov),
-                ],
-                env={"RESOLUTE_UPDATE_GOLDENS": "1"},
-                timeout=180,
-            )
-            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-            self.assertIn("tests debug", proc.stdout)
-            self.assertIn("FAILED", proc.stdout)
-            after_sha = hashlib.sha256(golden.read_bytes()).hexdigest()
-            self.assertEqual(after_sha, mut_sha, "RESOLUTE_UPDATE_GOLDENS=1 overwrote the golden during check-all")
-        finally:
-            golden.write_bytes(orig_bytes)
+
+        mapping = self._pass_overrides()
+        # Keep tests debug REAL so real CTest runs with RESOLUTE_UPDATE_GOLDENS stripped.
+        mapping.pop("tests debug")
+        ov = self._write_overrides(mapping)
+        log_dir = self.tmp / "golden-guard"
+        proc = run_pwsh(
+            [
+                "-File", str(CHECK_ALL),
+                "-LogDir", str(log_dir),
+                "-GateOverridesJson", str(ov),
+            ],
+            env={
+                "RESOLUTE_UPDATE_GOLDENS": "1",
+                "RESOLUTE_GOLDEN_DIR_OVERRIDE": str(golden_copy),
+            },
+            timeout=180,
+        )
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("tests debug", proc.stdout)
+        self.assertIn("FAILED", proc.stdout)
+        gate_log = (log_dir / "gate-tests-debug.log").read_text(encoding="utf-8", errors="replace")
+        self.assertIn("Content view renders its states as the goldens", gate_log)
+        self.assertIn("contentview-empty-dark-144", gate_log)
+        after_sha = hashlib.sha256(target_golden.read_bytes()).hexdigest()
+        self.assertEqual(after_sha, mut_sha, "RESOLUTE_UPDATE_GOLDENS=1 overwrote the golden during check-all")
 
     def test_advisory_toolchain_exit_mappings_offline(self):
         cases = [

@@ -928,6 +928,7 @@ def main() -> int:
     parser.add_argument("--log", default=None, help="Path to stream full clang-tidy diagnostics")
     parser.add_argument("--result-json", default=None, help="Path to write JSON summary")
     parser.add_argument("--check-only", action="store_true", help="Refuse uncommitted baseline decreases")
+    parser.add_argument("--allow-initial-baseline", action="store_true", help="Explicit opt-in for initial baseline introduction when absent from base history")
     parser.add_argument("--print-counts", action="store_true", help="Measure and print counts only")
     parser.add_argument("--self-test", action="store_true", help="Run built-in self-test suite")
     args = parser.parse_args()

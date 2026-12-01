@@ -189,11 +189,18 @@ bool Updating() {
     return v && std::string(v) == "1";
 }
 
+std::filesystem::path GoldenDir() {
+    if (const char* overrideDir = std::getenv("RESOLUTE_GOLDEN_DIR_OVERRIDE"); overrideDir && *overrideDir) {
+        return std::filesystem::path(overrideDir);
+    }
+    return std::filesystem::path(RESOLUTE_GOLDEN_DIR);
+}
+
 // Compares `actual` with tests/golden/<name>.png; on a difference writes
 // the actual and a diff image (differing pixels red over a dimmed actual)
 // under the build tree. Restakes instead when RESOLUTE_UPDATE_GOLDENS=1.
 void CheckGolden(const std::string& name, const Image& actual) {
-    const std::filesystem::path golden = std::filesystem::path(RESOLUTE_GOLDEN_DIR) / (name + ".png");
+    const std::filesystem::path golden = GoldenDir() / (name + ".png");
     CAPTURE(name);
     if (Updating()) {
         REQUIRE(SavePng(golden, actual));
