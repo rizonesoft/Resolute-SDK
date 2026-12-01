@@ -2213,6 +2213,114 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(r_unrel_test.returncode, 0, r_unrel_test.stdout + r_unrel_test.stderr)
         self.assertIn("stray_unreferenced_hook.dll", r_unrel_test.stdout + r_unrel_test.stderr)
 
+    def test_cmake_codemodel_file_api_out_release_cache_overrides_and_fail_closed(self) -> None:
+        # Reconcile 2 #1, #2, #4, #6, #7, #8, #9: build_dirs=["out/release"] with dist/ exe uses
+        # CMake File API codemodel-v2 authoritatively, honors src/builders, enforces exact artifact
+        # filenames (OUTPUT_NAME), and fails closed on missing target replies.
+        c = self.tmp / "codemodel-out-release"
+        log_p, res_p = _make_consumer_fixture(
+            c,
+            exe_rel="dist/WidgetTool.exe",
+            debug_exe_rel="out/debug/WidgetTool.exe",
+            dist_dir_rel="dist",
+        )
+        cfg = json.loads((c / "conformance.json").read_text(encoding="utf-8"))
+        cfg["build_dirs"] = ["out/release"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        # Source defaults intentionally oppose cache overrides (BUILD_HELPER OFF, USE_ALT OFF, TEST_HOOK_SHARED ON).
+        (c / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(WidgetTool)\n"
+            "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "option(BUILD_HELPER \"helper\" OFF)\n"
+            "option(USE_ALT \"alt\" OFF)\n"
+            "if(NOT USE_ALT)\n"
+            "  add_executable(ElseHelper WIN32 src/else.cpp)\n"
+            "endif()\n"
+            "add_subdirectory(tests)\n",
+            encoding="utf-8",
+        )
+        (c / "tests").mkdir(parents=True, exist_ok=True)
+        (c / "tests" / "CMakeLists.txt").write_text(
+            "option(TEST_HOOK_SHARED \"shared\" ON)\n"
+            "if(TEST_HOOK_SHARED)\n"
+            "  add_library(widget_hook SHARED hook.cpp)\n"
+            "endif()\n",
+            encoding="utf-8",
+        )
+        bdir = c / "out" / "release"
+        reply = bdir / ".cmake" / "api" / "v1" / "reply"
+        reply.mkdir(parents=True, exist_ok=True)
+        (bdir / "CMakeCache.txt").write_text(
+            f"CMAKE_HOME_DIRECTORY:INTERNAL={c.resolve().as_posix()}\n",
+            encoding="utf-8",
+        )
+
+        def _write_codemodel(targets_spec: list[dict]) -> None:
+            for old in reply.glob("*.json"):
+                old.unlink()
+            refs = []
+            for idx, t in enumerate(targets_spec):
+                jf = f"target-{t['name']}-{idx}.json"
+                (reply / jf).write_text(json.dumps(t), encoding="utf-8")
+                refs.append({"name": t["name"], "jsonFile": jf})
+            (reply / "codemodel-v2-test.json").write_text(
+                json.dumps({"configurations": [{"name": "Release", "targets": refs}]}),
+                encoding="utf-8",
+            )
+            ratchet = _CONF_MOD.load_ratchet(c)
+            h = ratchet.input_manifest(c)
+            rd = json.loads(res_p.read_text(encoding="utf-8"))
+            rd["inputs_sha256"] = h
+            rd["build_inputs_sha256"] = h
+            res_p.write_text(json.dumps(rd), encoding="utf-8")
+
+        base_tool = {"name": "WidgetTool", "type": "EXECUTABLE", "paths": {"source": "."}, "artifacts": [{"path": "dist/WidgetTool.exe"}]}
+
+        # #1 + #9: cache-enabled optional executable under src/builders is caught by name!
+        _write_codemodel([
+            base_tool,
+            {"name": "BuildHelper", "type": "EXECUTABLE", "paths": {"source": "src/builders"}, "artifacts": [{"path": "other/BuildHelper.exe"}]},
+        ])
+        r1 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r1.returncode, 0, r1.stdout + r1.stderr)
+        self.assertIn("BuildHelper", r1.stdout + r1.stderr)
+
+        # #4 + #6: cache-enabled USE_ALT omits ElseHelper, and cache-enabled BUILD_SHARED_LIBS produces widget_hook.dll -> PASS!
+        (c / "dist" / "widget_hook.dll").write_bytes(b"SHARED-HOOK")
+        cfg["test_artifacts"] = ["dist/widget_hook.dll"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _write_codemodel([
+            base_tool,
+            {"name": "widget_hook", "type": "SHARED_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "dist/widget_hook.dll"}]},
+        ])
+        r46 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertEqual(r46.returncode, 0, r46.stdout + r46.stderr)
+
+        # #2: cache override switches widget_hook to STATIC_LIBRARY while stale widget_hook.dll stays -> FAIL!
+        _write_codemodel([
+            base_tool,
+            {"name": "widget_hook", "type": "STATIC_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "out/release/libwidget_hook.a"}]},
+        ])
+        r2 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+        self.assertIn("widget_hook.dll", r2.stdout + r2.stderr)
+
+        # #8: OUTPUT_NAME changed to renamed_hook.dll -> former widget_hook.dll is NOT exempted by logical target name!
+        _write_codemodel([
+            base_tool,
+            {"name": "widget_hook", "type": "SHARED_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "dist/renamed_hook.dll"}]},
+        ])
+        r8 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r8.returncode, 0, r8.stdout + r8.stderr)
+        self.assertIn("widget_hook.dll", r8.stdout + r8.stderr)
+
+        # #7: missing referenced target JSON in codemodel reply fails closed!
+        (reply / "target-widget_hook-1.json").unlink()
+        r7 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r7.returncode, 0, r7.stdout + r7.stderr)
+        self.assertIn("target reply missing", r7.stdout + r7.stderr)
+
     def test_elevated_smoke_readback_public_cli_absent(self) -> None:
         # Chain 3 plan review #5: public CLI -Readback exits 2 and names the absent consumer-scoped task.
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0

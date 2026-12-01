@@ -245,14 +245,21 @@ def _eval_cmake_cond(args: list[str], cmake_vars: dict[str, str]) -> str:
     return res
 
 
-def _query_cmake_codemodel(root: Path, tools: dict) -> tuple[dict[str, str], set[str], set[str]] | None:
+def _query_cmake_codemodel(
+    root: Path, tools: dict, build_dirs: list[str] | None = None
+) -> tuple[dict[str, str], set[str], set[str]] | None:
     """Read authoritative configured targets from CMake File API codemodel-v2 when a real
     configured CMake build tree exists under root; returns None for unconfigured synthetic fixtures."""
     root_res = root.resolve()
     cand_dirs: list[Path] = []
     seen_bd: set[Path] = set()
-    for default_rel in ("build/release", "build"):
-        p = (root_res / default_rel).resolve()
+    search_rels: list[str] = list(build_dirs or ()) + ["build/release", "build"]
+    for rel in search_rels:
+        p = (root_res / rel).resolve()
+        try:
+            p.relative_to(root_res)
+        except ValueError:
+            continue
         if p.is_dir() and (p / "CMakeCache.txt").is_file() and p not in seen_bd:
             seen_bd.add(p)
             cand_dirs.append(p)
@@ -288,12 +295,16 @@ def _query_cmake_codemodel(root: Path, tools: dict) -> tuple[dict[str, str], set
                 need_query = True
             elif (root_res / "CMakeLists.txt").is_file() and (root_res / "CMakeLists.txt").stat().st_mtime > newest_m:
                 need_query = True
-        if need_query and cmake_exe is not None:
+        if need_query:
+            if cmake_exe is None:
+                raise Refusal(
+                    f"CMake build tree {bdir} needs File API codemodel-v2 refresh, but cmake was not found"
+                )
             qdir = bdir / ".cmake" / "api" / "v1" / "query" / "client-resolute"
             qdir.mkdir(parents=True, exist_ok=True)
             (qdir / "codemodel-v2").write_text("", encoding="utf-8")
             creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-            subprocess.run(
+            proc = subprocess.run(
                 [str(cmake_exe), str(bdir)],
                 cwd=root_res,
                 capture_output=True,
@@ -301,16 +312,21 @@ def _query_cmake_codemodel(root: Path, tools: dict) -> tuple[dict[str, str], set
                 errors="replace",
                 creationflags=creationflags,
             )
+            if proc.returncode != 0:
+                raise Refusal(
+                    f"CMake File API refresh failed in {bdir} (exit {proc.returncode}): "
+                    f"{(proc.stderr or proc.stdout).strip()[-400:]}"
+                )
             cm_files = sorted(reply_dir.glob("codemodel-v2-*.json")) if reply_dir.is_dir() else []
         if not cm_files:
-            continue
+            raise Refusal(f"CMake File API codemodel-v2 reply missing in {bdir}")
         try:
             cm_data = json.loads(cm_files[-1].read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
-            continue
+        except (OSError, json.JSONDecodeError) as exc:
+            raise Refusal(f"CMake File API codemodel-v2 reply unreadable in {bdir}: {exc}") from None
         configs = cm_data.get("configurations") or []
         if not configs:
-            continue
+            raise Refusal(f"CMake File API codemodel-v2 reply in {bdir} contains no configurations")
         prod_exes: dict[str, str] = {}
         test_exes: set[str] = set()
         test_dlls: set[str] = set()
@@ -318,14 +334,14 @@ def _query_cmake_codemodel(root: Path, tools: dict) -> tuple[dict[str, str], set
         for tref in configs[0].get("targets") or []:
             jf = tref.get("jsonFile")
             if not jf:
-                continue
+                raise Refusal(f"CMake File API codemodel-v2 target entry missing jsonFile in {bdir}")
             tp = reply_dir / jf
             if not tp.is_file():
-                continue
+                raise Refusal(f"CMake File API target reply missing: {tp}")
             try:
                 tdata = json.loads(tp.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError):
-                continue
+            except (OSError, json.JSONDecodeError) as exc:
+                raise Refusal(f"CMake File API target reply unreadable ({tp}): {exc}") from None
             tname = str(tdata.get("name") or "")
             ttype = str(tdata.get("type") or "")
             src_rel = str((tdata.get("paths") or {}).get("source") or ".")
@@ -335,18 +351,16 @@ def _query_cmake_codemodel(root: Path, tools: dict) -> tuple[dict[str, str], set
             except ValueError:
                 continue
             parts_low = [p.lower() for p in rel_from_root.parts]
-            if any(p in skip_ext or p.startswith("build") for p in parts_low):
+            if any(p in skip_ext for p in parts_low):
                 continue
             in_test = any(p in _TEST_SUBDIRS for p in parts_low)
             cm_loc = (rel_from_root / "CMakeLists.txt").as_posix() if rel_from_root.parts else "CMakeLists.txt"
             art_stems = {Path(str(a.get("path") or "")).stem.lower() for a in (tdata.get("artifacts") or []) if a.get("path")}
             if in_test:
                 if ttype == "EXECUTABLE":
-                    test_exes.add(tname.lower())
-                    test_exes.update(art_stems)
+                    test_exes.update(art_stems if art_stems else {tname.lower()})
                 elif ttype in {"SHARED_LIBRARY", "MODULE_LIBRARY"}:
-                    test_dlls.add(tname.lower())
-                    test_dlls.update(art_stems)
+                    test_dlls.update(art_stems if art_stems else {tname.lower()})
             else:
                 if ttype == "EXECUTABLE":
                     prod_exes[tname] = cm_loc
@@ -477,9 +491,9 @@ def _evaluate_cmake_tree(
 
 
 def _discover_cmake_targets(
-    root: Path, tools: dict, start_files: list[Path]
+    root: Path, tools: dict, start_files: list[Path], build_dirs: list[str] | None = None
 ) -> tuple[dict[str, str], set[str], set[str]]:
-    cm_model = _query_cmake_codemodel(root, tools)
+    cm_model = _query_cmake_codemodel(root, tools, build_dirs=build_dirs)
     if cm_model is not None:
         return cm_model
     return _evaluate_cmake_tree(root, start_files)
@@ -573,7 +587,7 @@ def owner_status(root: Path, cache: dict, todo_root: Path | None = None):
     return status
 
 
-def reconcile_inventory(root: Path, tools: dict, cmake_lists=None):
+def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=None):
     """CMake executable targets (tests excluded by directory) must be
     exactly the registered tools, each with artifact and budget."""
     problems = []
@@ -604,7 +618,7 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None):
             problems.append(f"declared CMakeLists file is missing: {f.relative_to(root).as_posix()}")
             continue
         existing_cm.append(f)
-    found, _test_exes, _test_dlls = _discover_cmake_targets(root, tools, existing_cm)
+    found, _test_exes, _test_dlls = _discover_cmake_targets(root, tools, existing_cm, build_dirs=build_dirs)
     registered = {spec["target"]: name for name, spec in tools.items()}
     for target, where in sorted(found.items()):
         if target not in registered:
@@ -626,7 +640,7 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None):
     return problems
 
 
-def shipped_set_problems(root: Path, tools: dict, test_artifacts=None):
+def shipped_set_problems(root: Path, tools: dict, test_artifacts=None, build_dirs=None):
     """Every file under each tool's dist_dir is declared shipped, a named test
     artifact backed by a CMake test target, or a failure by name (the stray a.exe rule)."""
     norm_cmp = (lambda s: s.lower()) if sys.platform == "win32" else (lambda s: s)
@@ -635,7 +649,7 @@ def shipped_set_problems(root: Path, tools: dict, test_artifacts=None):
     if test_artifacts:
         root_cm = root / "CMakeLists.txt"
         _prod, test_exe_targets, test_lib_targets = _discover_cmake_targets(
-            root, tools, [root_cm] if root_cm.is_file() else []
+            root, tools, [root_cm] if root_cm.is_file() else [], build_dirs=build_dirs
         )
         for rel in sorted(test_artifacts):
             p = Path(rel)
@@ -1129,9 +1143,11 @@ def run(
     cmake_lists=None,
     todo_root: Path | None = None,
 ) -> int:
+    build_dirs = None
     if tools is None:
         cfg = load_consumer_config(root)
         tools = cfg["tools"]
+        build_dirs = cfg.get("build_dirs")
         if test_artifacts is None:
             test_artifacts = cfg["test_artifacts"]
         if cmake_lists is None:
@@ -1142,8 +1158,8 @@ def run(
     status = status_fn if status_fn is not None else owner_status(root, {}, todo_root=todo_root)
 
     problems = []
-    problems += reconcile_inventory(root, tools, cmake_lists=cmake_lists)
-    problems += shipped_set_problems(root, tools, test_artifacts=test_artifacts)
+    problems += reconcile_inventory(root, tools, cmake_lists=cmake_lists, build_dirs=build_dirs)
+    problems += shipped_set_problems(root, tools, test_artifacts=test_artifacts, build_dirs=build_dirs)
     dup_problems, subject_count = repair_duplicate_problems(root)
     problems += dup_problems
 
