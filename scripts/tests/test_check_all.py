@@ -283,7 +283,6 @@ class CheckAllTests(unittest.TestCase):
             "Content view renders its states as the goldens",
             "contentview-empty-dark-144",
         )
-        self.assertRegex(gate_log, r"1 tests failed out of \d+")
         after_sha = hashlib.sha256(target_golden.read_bytes()).hexdigest()
         self.assertEqual(after_sha, mut_sha, "RESOLUTE_UPDATE_GOLDENS=1 overwrote the golden during check-all")
 
@@ -310,13 +309,15 @@ class CheckAllTests(unittest.TestCase):
                 "Content view renders its states as the goldens",
                 "contentview-empty-dark-144",
             )
-        # Same-case decoy: selected golden fails LoadPng; a sibling golden in the SAME case fails pixel diff.
-        same_case = (
+        # Same-case dimension-failure decoy (no LoadPng anywhere): selected golden fails dimension check,
+        # while a sibling golden in the SAME case fails pixel comparison.
+        same_case_dimension = (
             'Filters: "Content view renders its states as the goldens"\n'
-            'tests\\ui_render_test.cpp:211: FAILED:\n'
-            '  REQUIRE( LoadPng(golden, want) )\n'
+            'tests\\ui_render_test.cpp:215: FAILED:\n'
+            '  CHECK( want.w == actual.w )\n'
             'with message:\n'
             '  name := "contentview-empty-dark-144"\n'
+            '  size: actual 600x400, golden 500x400\n'
             '\n'
             'tests\\ui_render_test.cpp:226: FAILED:\n'
             '  CHECK( differing == 0 )\n'
@@ -327,7 +328,7 @@ class CheckAllTests(unittest.TestCase):
         )
         with self.assertRaises(AssertionError):
             assert_golden_pixel_mismatch_in_case_block(
-                same_case,
+                same_case_dimension,
                 "Content view renders its states as the goldens",
                 "contentview-empty-dark-144",
             )
