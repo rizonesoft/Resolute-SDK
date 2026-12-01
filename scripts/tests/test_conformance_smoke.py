@@ -2427,6 +2427,21 @@ class SmokeCliTests(unittest.TestCase):
         r_dbg_rbd = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r_dbg_rbd.returncode, 0, r_dbg_rbd.stdout + r_dbg_rbd.stderr)
         self.assertIn("release_build_dir", r_dbg_rbd.stdout + r_dbg_rbd.stderr)
+        # If the selected Release tree ceases to offer Release during cmake refresh, MUST fail closed (no fallback to source).
+        cfg["release_build_dir"] = "out/release"
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        orig_root_cm = (c / "CMakeLists.txt").read_text(encoding="utf-8")
+        (c / "CMakeLists.txt").write_text(
+            'set(CMAKE_BUILD_TYPE "Debug" CACHE STRING "" FORCE)\n' + orig_root_cm,
+            encoding="utf-8",
+        )
+        _sync_hashes()
+        r_no_rel_after = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_no_rel_after.returncode, 0, r_no_rel_after.stdout + r_no_rel_after.stderr)
+        self.assertIn("no Release configuration", r_no_rel_after.stdout + r_no_rel_after.stderr)
+        (c / "CMakeLists.txt").write_text(orig_root_cm, encoding="utf-8")
+        _sync_hashes()
+        self._configure_cmake_tree(c, bdir, build_type="Release", extra_args=["-DBUILD_HELPER=OFF", "-DUSE_ALT=ON", "-DTEST_HOOK_SHARED=ON", "-DRENAME_HOOK=OFF"])
         shutil.rmtree(old_rel)
         shutil.rmtree(rwdi_dir)
         cfg["build_dirs"] = ["out/debug", "out/release"]

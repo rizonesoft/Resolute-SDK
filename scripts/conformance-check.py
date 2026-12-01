@@ -432,7 +432,9 @@ def _query_cmake_codemodel(
             None,
         )
         if chosen_cfg is None:
-            continue
+            raise Refusal(
+                f"CMake File API codemodel-v2 reply in {bdir} has no Release configuration after refresh"
+            )
         prod_exes: dict[str, str] = {}
         test_exes: set[str] = set()
         test_dlls: set[str] = set()
