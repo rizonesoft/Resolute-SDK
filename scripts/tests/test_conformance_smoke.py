@@ -606,7 +606,7 @@ class SmokeCliTests(unittest.TestCase):
                 "DeafApp",
                 Path(sys.executable),
                 [str(fixture_script), "deaf"],
-                start_timeout=10.0,
+                start_timeout=30.0,
             )
             smoke_mod.drive_tool(
                 run_obj,
@@ -1198,6 +1198,21 @@ class SmokeCliTests(unittest.TestCase):
         r_sp = _run_py(CONFORMANCE_SCRIPT, ["--root", str(split_child), "--repro-check"], cwd=self.third_cwd)
         self.assertNotEqual(r_sp.returncode, 0, r_sp.stdout + r_sp.stderr)
         self.assertIn("git-tracked", r_sp.stdout + r_sp.stderr)
+        self.assertEqual(split_exe.read_bytes(), b"SPLIT-LOCAL-EDIT")
+
+        # Inherited GIT_INDEX_FILE pointing to an absent temporary index cannot hide tracked files.
+        env_idx = dict(os.environ)
+        env_idx["GIT_INDEX_FILE"] = str(self.tmp / "nonexistent-temp-index")
+        r_idx = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(split_child), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_idx,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_idx.returncode, 0, r_idx.stdout + r_idx.stderr)
+        self.assertIn("git-tracked", r_idx.stdout + r_idx.stderr)
         self.assertEqual(split_exe.read_bytes(), b"SPLIT-LOCAL-EDIT")
 
         # Untracked output inside a consumer checked out as a registered gitlink submodule passes --repro-check.

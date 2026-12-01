@@ -119,16 +119,24 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
         return
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     norm_cmp = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
+    git_env = {
+        k: v for k, v in os.environ.items()
+        if k.upper() not in {
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+            "GIT_COMMON_DIR", "GIT_NAMESPACE",
+        }
+    }
     for git_root in git_roots:
         try:
             git_rel = resolved.relative_to(git_root).as_posix()
         except ValueError:
             continue
-        # Query the full Git index with modes (-s -z) and compare using platform path
-        # identity (case-insensitive on Windows) so on-disk casing differences vs index
-        # entries can never bypass tracked-asset protection.
+        # Query the full Git index with modes (-s -z) using a clean git environment so
+        # inherited GIT_INDEX_FILE/GIT_DIR/GIT_WORK_TREE overrides cannot hide tracked files.
         proc = subprocess.run(
             ["git", "-C", str(git_root), "ls-files", "-s", "-z"],
+            env=git_env,
             capture_output=True,
             creationflags=creationflags,
         )
