@@ -100,10 +100,10 @@ def exit_code(results, failing):
     statuses = [result["status"] for result in results]
     if statuses and all(status in ("missing", "skipped", "failed") for status in statuses):
         return 3
-    if any(status in ("missing", "skipped") for status in statuses):
-        return 3
     if failing or any(status in ("failed", "partial") for status in statuses):
         return 1
+    if any(status in ("missing", "skipped") for status in statuses):
+        return 3
     return 0
 
 

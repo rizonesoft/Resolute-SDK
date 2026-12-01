@@ -572,6 +572,11 @@ class CommandLineTests(CommandLine):
         self.assertEqual(code, 3)
         self.assertIn("absent         SKIPPED -- not installed. Install: npm install -g absent", err)
         self.assertEqual(report["servers"]["absent"]["status"], "missing")
+        # A threshold diagnostic takes precedence (exit 1) over a missing sibling server.
+        self.assertEqual(
+            lsp_diagnostics.exit_code([{"status": "ok"}, {"status": "missing"}], [{"severity": "error"}]),
+            1,
+        )
         # Nothing could check anything.
         code, _text, err, report = self.both_forms("--server", "absent", "--server", "needy", a.name)
         self.assertEqual(code, 3)
