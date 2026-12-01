@@ -27,8 +27,28 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
-import resvg_py
-from PIL import Image, ImageFont
+_missing_pkgs: list[str] = []
+try:
+    import resvg_py
+except ImportError:
+    _missing_pkgs.append("resvg_py")
+try:
+    from PIL import Image, ImageFont
+except ImportError:
+    _missing_pkgs.append("pillow")
+
+if _missing_pkgs:
+    _interp = Path(sys.executable).resolve()
+    _parts = [p.lower() for p in _interp.parts]
+    _is_reskit = "reskit" in _parts and "python" in _parts
+    print(f"brand: missing Python package(s): {', '.join(_missing_pkgs)}", file=sys.stderr)
+    print(f"  interpreter: {_interp}", file=sys.stderr)
+    if _is_reskit:
+        print("  cause      : reskit/python/python.exe is stdlib-only (no pip). Install a package-capable Python on PATH, then run:", file=sys.stderr)
+        print("  fix        : python -m pip install -r brand/requirements.txt", file=sys.stderr)
+    else:
+        print("  fix        : python -m pip install -r brand/requirements.txt", file=sys.stderr)
+    sys.exit(1)
 
 FONTS = Path(__file__).resolve().parent / "fonts"
 FONT_FILES = [str(p) for p in sorted(FONTS.glob("*.ttf"))]
@@ -279,8 +299,18 @@ def app_assets(slug: str, name: str, tagline: str, large: str, small: str, socia
     return files
 
 
-def main(brand: Path, files: dict[str, bytes]) -> int:
+def main(brand: Path, files: dict[str, bytes], expected: set[str] | frozenset[str] | None = None) -> int:
     """Write the assets under `brand`, or with --check say which tracked asset differs from what is built."""
+    if expected is not None:
+        actual_names = set(files.keys())
+        missing_names = sorted(expected - actual_names)
+        unexpected_names = sorted(actual_names - expected)
+        if missing_names or unexpected_names:
+            for name in missing_names:
+                print(f"brand: required asset missing from generator output: {name}")
+            for name in unexpected_names:
+                print(f"brand: unexpected asset in generator output: {name}")
+            return 1
     if "--check" in sys.argv[1:]:
         stale = [name for name, data in files.items() if not (brand / name).is_file() or (brand / name).read_bytes() != data]
         for name in stale:

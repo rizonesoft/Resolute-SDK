@@ -118,5 +118,27 @@ def build() -> dict[str, bytes]:
     return files
 
 
+EXPECTED_ASSETS: frozenset[str] = frozenset({
+    "resolute-sdk-icon.svg",
+    "resolute-sdk-icon-512.png",
+    "resolute-sdk-icon-256.png",
+    "resolute-sdk-icon-192.png",
+    "resolute-sdk-icon-64.png",
+    "resolute-sdk-icon-48.png",
+    "resolute-sdk-icon-small.svg",
+    "resolute-sdk-icon-32.png",
+    "resolute-sdk-icon-16.png",
+    "resolute-sdk.ico",
+    "resolute-sdk-wordmark-light.svg",
+    "resolute-sdk-wordmark-light.png",
+    "resolute-sdk-wordmark-dark.svg",
+    "resolute-sdk-wordmark-dark.png",
+    "readme-banner.svg",
+    "readme-banner.png",
+    "social-preview.svg",
+    "social-preview.png",
+})
+
+
 if __name__ == "__main__":
-    sys.exit(brandkit.main(BRAND, build()))
+    sys.exit(brandkit.main(BRAND, build(), expected=EXPECTED_ASSETS))

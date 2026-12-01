@@ -3,7 +3,7 @@
     Run every Resolute-SDK gate in one command (MIT-original, D00 T01 s4).
 
 .DESCRIPTION
-    Executes the repository's 13 ordered gates from the repository root,
+    Executes the repository's 14 ordered gates from the repository root,
     writes full per-gate logs into a unique per-run scratch directory outside
     the checkout (or -LogDir when provided, validated to stay outside the
     checkout before creation and passed through to child build.ps1 calls),
@@ -27,7 +27,7 @@
     Optional git base revision forwarded to scripts/tidy-ratchet.py --base.
 
 .PARAMETER PrintPlanJson
-    Print the resolved 13-gate execution plan as JSON and exit 0 without
+    Print the resolved 14-gate execution plan as JSON and exit 0 without
     running any gate (used by tests to verify exact executables and args).
 
 .PARAMETER RepoRoot
@@ -228,6 +228,16 @@ $GateSpecs = @(
         LogFile            = 'gate-design-lint.log'
         Exe                = $StdlibPython
         Args               = @((Join-Path $RepoRoot 'scripts\design-lint.py'))
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'brand assets'
+        LogFile            = 'gate-brand-assets.log'
+        Exe                = $TestPython
+        Args               = @((Join-Path $RepoRoot 'brand\build.py'), '--check')
         SkipOnSkipBuild    = $false
         ClearUpdateGoldens = $false
         DetailPattern      = ''

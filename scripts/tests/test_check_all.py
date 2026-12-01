@@ -28,6 +28,7 @@ EXPECTED_GATES = [
     "graph validate",
     "plan --check",
     "design lint",
+    "brand assets",
     "reviewers pin",
     "agent tiers",
     "scripts unit tests",
@@ -197,7 +198,7 @@ class CheckAllTests(unittest.TestCase):
             cwd=ROOT / "scripts",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("check-all: 13 gate(s) ok", proc.stdout)
+        self.assertIn("check-all: 14 gate(s) ok", proc.stdout)
         self.assertTrue((self.log_dir / "gate-results.json").is_file())
         seen = []
         for line in proc.stdout.splitlines():
@@ -223,7 +224,7 @@ class CheckAllTests(unittest.TestCase):
                     "-GateOverridesJson", str(ov),
                 ])
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-                self.assertIn("check-all: 1 of 13 gate(s) FAILED", proc.stdout)
+                self.assertIn("check-all: 1 of 14 gate(s) FAILED", proc.stdout)
                 self.assertIn(f"--- {gate}: last 25 lines of", proc.stdout)
                 self.assertIn("line-40", proc.stdout)
                 self.assertNotIn("line-1\n", proc.stdout)
@@ -240,7 +241,7 @@ class CheckAllTests(unittest.TestCase):
             "-GateOverridesJson", str(ov),
         ])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("check-all: 8 gate(s) ok, 5 skipped (-SkipBuild)", proc.stdout)
+        self.assertIn("check-all: 9 gate(s) ok, 5 skipped (-SkipBuild)", proc.stdout)
         for g in SKIP_BUILD_GATES:
             self.assertRegex(proc.stdout, rf"{re.escape(g)}\s+skipped\s+0\.0s\s+-SkipBuild")
 
@@ -419,6 +420,135 @@ class CheckAllTests(unittest.TestCase):
         self.assertIn("### Failed gate: design lint", sum_proc.stdout)
         self.assertIn("real-lint-error", sum_proc.stdout)
         self.assertNotIn("TOP-SECRET-MARKER", sum_proc.stdout)
+
+    def test_real_brand_assets_gate_catches_one_byte_mutation_without_overwriting_and_recovers(self):
+        fixture_root = self.tmp / "brand-fixture-repo"
+        fixture_root.mkdir()
+        shutil.copytree(ROOT / "brand", fixture_root / "brand")
+        banner = fixture_root / "brand" / "readme-banner.svg"
+        orig_bytes = banner.read_bytes()
+        mut_bytes = bytearray(orig_bytes)
+        mut_bytes[-1] = ord(" ") if mut_bytes[-1] != ord(" ") else ord("\n")
+        banner.write_bytes(bytes(mut_bytes))
+
+        mapping = self._pass_overrides()
+        del mapping["brand assets"]
+        ov = self._write_overrides(mapping)
+
+        bad_log_dir = self.tmp / "brand-bad-logs"
+        bad = run_pwsh([
+            "-File", str(CHECK_ALL),
+            "-RepoRoot", str(fixture_root),
+            "-SkipBuild",
+            "-LogDir", str(bad_log_dir),
+            "-GateOverridesJson", str(ov),
+        ])
+        self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+        self.assertRegex(bad.stdout, r"brand assets\s+FAILED")
+        self.assertIn("readme-banner.svg", bad.stdout)
+        # Prove --check never overwrote the mutated file.
+        self.assertEqual(banner.read_bytes(), bytes(mut_bytes), "brand assets gate must not rewrite mutated asset")
+
+        # Restore original bytes and verify the exact same gate passes.
+        banner.write_bytes(orig_bytes)
+        good_log_dir = self.tmp / "brand-good-logs"
+        good = run_pwsh([
+            "-File", str(CHECK_ALL),
+            "-RepoRoot", str(fixture_root),
+            "-SkipBuild",
+            "-LogDir", str(good_log_dir),
+            "-GateOverridesJson", str(ov),
+        ])
+        self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
+        self.assertIn("check-all: 9 gate(s) ok, 5 skipped (-SkipBuild)", good.stdout)
+        self.assertRegex(good.stdout, r"brand assets\s+ok")
+
+    def test_brand_check_fails_when_expected_asset_omitted_or_unexpected(self):
+        import importlib.util
+        import io
+        import contextlib
+
+        spec_bk = importlib.util.spec_from_file_location("_test_brandkit", ROOT / "brand" / "brandkit.py")
+        assert spec_bk is not None and spec_bk.loader is not None
+        bk = importlib.util.module_from_spec(spec_bk)
+        spec_bk.loader.exec_module(bk)
+
+        spec_bd = importlib.util.spec_from_file_location("_test_brand_build", ROOT / "brand" / "build.py")
+        assert spec_bd is not None and spec_bd.loader is not None
+        bd = importlib.util.module_from_spec(spec_bd)
+        spec_bd.loader.exec_module(bd)
+
+        generated = bd.build()
+        self.assertEqual(set(generated.keys()), bd.EXPECTED_ASSETS)
+
+        omitted = dict(generated)
+        del omitted["readme-banner.png"]
+        buf = io.StringIO()
+        old_argv = sys.argv
+        try:
+            sys.argv = ["build.py", "--check"]
+            with contextlib.redirect_stdout(buf):
+                rc = bk.main(ROOT / "brand", omitted, expected=bd.EXPECTED_ASSETS)
+        finally:
+            sys.argv = old_argv
+        self.assertEqual(rc, 1)
+        self.assertIn("readme-banner.png", buf.getvalue())
+
+        extra = dict(generated)
+        extra["unexpected-extra.png"] = b"x"
+        buf2 = io.StringIO()
+        try:
+            sys.argv = ["build.py", "--check"]
+            with contextlib.redirect_stdout(buf2):
+                rc2 = bk.main(ROOT / "brand", extra, expected=bd.EXPECTED_ASSETS)
+        finally:
+            sys.argv = old_argv
+        self.assertEqual(rc2, 1)
+        self.assertIn("unexpected-extra.png", buf2.getvalue())
+
+    def test_brand_check_actionable_diagnostics_for_stdlib_python_and_missing_packages(self):
+        reskit_py = ROOT / "reskit" / "python" / "python.exe"
+        if reskit_py.is_file():
+            creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+            r = subprocess.run(
+                [str(reskit_py), str(ROOT / "brand" / "build.py"), "--check"],
+                cwd=ROOT,
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                timeout=30,
+                creationflags=creationflags,
+            )
+            self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+            err = r.stderr
+            self.assertIn("resvg_py", err)
+            self.assertIn("pillow", err)
+            self.assertIn("reskit", err.lower())
+            self.assertIn("python -m pip install -r brand/requirements.txt", err)
+
+        # Simulate a PATH Python missing resvg_py by shadowing resvg_py via PYTHONPATH.
+        shadow_dir = self.tmp / "shadow-pkgs"
+        shadow_dir.mkdir()
+        (shadow_dir / "resvg_py.py").write_text("raise ModuleNotFoundError('No module named resvg_py')\n", encoding="utf-8")
+        env = dict(os.environ)
+        env["PYTHONPATH"] = str(shadow_dir) + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
+        creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+        r2 = subprocess.run(
+            [sys.executable, str(ROOT / "brand" / "build.py"), "--check"],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            creationflags=creationflags,
+        )
+        self.assertEqual(r2.returncode, 1, r2.stdout + r2.stderr)
+        self.assertIn("resvg_py", r2.stderr)
+        self.assertIn(str(Path(sys.executable).resolve()), r2.stderr)
+        self.assertIn("python -m pip install -r brand/requirements.txt", r2.stderr)
 
     def test_workflow_triggers_and_pinned_actions(self):
         text = WORKFLOW.read_text(encoding="utf-8")
