@@ -1,0 +1,11 @@
+# Clang-tidy one-way ratchet baseline for Resolute-SDK (D00 T01 s4).
+# Measured 2026-12-01 against build/release/compile_commands.json (12 TUs)
+# using reskit/llvm-mingw/bin/clang-tidy.exe (LLVM 23.1.1) and .clang-tidy.
+#
+# Counting rule: unique (normalised_file, line, col, check) tuples across
+# ResoluteUI_static and Lucide_static, excluding FetchContent dependencies.
+# The ratchet only goes down; an authorized raise requires a new
+# '# Raised <target|total> <old> -> <new> on <YYYY-MM-DD>: <reason>' line.
+count: 104
+target Lucide_static: 5
+target ResoluteUI_static: 99

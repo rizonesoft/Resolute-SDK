@@ -409,6 +409,80 @@ def rerun(runner, workflows, branch, commit, infrastructure=False):
     return lines, code
 
 
+def commit_status(runner, workflows, branch, commit):
+    """Require each watched workflow to have a completed push/matching run for exact `commit` with conclusion=='success'.
+
+    Rejects queued/in-progress runs, missing runs, skipped/neutral conclusions, and older commits' green runs.
+    """
+    entries = []
+    ok = True
+    for workflow in workflows:
+        runs = gh_json(
+            runner,
+            ["run", "list", "--workflow", workflow, "--commit", commit, "--limit", "20", "--json", FIELDS],
+        )
+        if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
+            raise Unavailable(f"gh run list for {workflow} did not return a list of runs")
+        matching = sorted(
+            (r for r in runs if r.get("headSha") == commit),
+            key=lambda r: str(r.get("createdAt") or ""),
+            reverse=True,
+        )
+        push_runs = [r for r in matching if (r.get("event") or "") == "push"]
+        candidates = push_runs or matching
+        if not candidates:
+            ok = False
+            entries.append({
+                "workflow": workflow,
+                "commit": commit,
+                "verdict": "missing",
+                "run": None,
+            })
+            continue
+        run = candidates[0]
+        status = (run.get("status") or "").lower()
+        conclusion = (run.get("conclusion") or "").lower()
+        if status != "completed":
+            ok = False
+            entries.append({
+                "workflow": workflow,
+                "commit": commit,
+                "verdict": "pending",
+                "run": brief(run),
+            })
+        elif conclusion == "success":
+            entries.append({
+                "workflow": workflow,
+                "commit": commit,
+                "verdict": "success",
+                "run": brief(run),
+            })
+        else:
+            ok = False
+            entry = {
+                "workflow": workflow,
+                "commit": commit,
+                "verdict": conclusion or "failed",
+                "run": brief(run),
+            }
+            if verdict_of(run) == "red":
+                entry["failed_jobs"] = failed_jobs(runner, run.get("databaseId"))
+            entries.append(entry)
+    code = 0 if ok else 1
+    return {"branch": branch, "commit": commit, "workflows": entries, "exit": code}, code
+
+
+def describe_commit(result):
+    lines = []
+    for entry in result["workflows"]:
+        run = entry.get("run")
+        where = f" ({run['url']})" if run and run.get("url") else ""
+        lines.append(f"{entry['workflow']}: {entry['verdict']} at {entry['commit'][:12]}{where}")
+        for job in entry.get("failed_jobs", []):
+            lines.append(f"  failed job: {job['name']} ({job['conclusion']}) {job['url'] or ''}".rstrip())
+    return lines
+
+
 def main(argv=None, runner=run_gh, root=ROOT):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--json", action="store_true", help="print the report as one JSON object")
@@ -418,6 +492,7 @@ def main(argv=None, runner=run_gh, root=ROOT):
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--since-last", action="store_true", help="every run that finished since the last read")
     mode.add_argument("--rerun", metavar="COMMIT", help="rerun this commit's own runs a newer push cancelled")
+    mode.add_argument("--commit", metavar="COMMIT", help="require exact 40-char commit to have a completed conclusion==success run")
     parser.add_argument("--infrastructure", action="store_true",
                         help="with --rerun: also rerun the commit's red run, an infrastructure failure (red first)")
     args = parser.parse_args(argv)
@@ -434,6 +509,8 @@ def main(argv=None, runner=run_gh, root=ROOT):
         parser.error("--infrastructure goes with --rerun")
     if args.rerun is not None and not (len(args.rerun) == 40 and all(c in "0123456789abcdef" for c in args.rerun)):
         parser.error("--rerun takes a full 40-character commit")
+    if args.commit is not None and not (len(args.commit) == 40 and all(c in "0123456789abcdef" for c in args.commit)):
+        parser.error("--commit takes a full 40-character commit")
     if not workflows:
         # A repository without CI (no ci.json list, no workflow file): nothing is watched, so nothing is red.
         note = "no CI workflow in this repository (.conclave/ci.json, .github/workflows/); nothing to watch"
@@ -441,6 +518,10 @@ def main(argv=None, runner=run_gh, root=ROOT):
               else f"ci-status: {note}")
         return 0
     try:
+        if args.commit is not None:
+            result, code = commit_status(runner, workflows, args.branch, args.commit)
+            print(json.dumps(result, indent=2) if args.json else "\n".join(describe_commit(result)))
+            return code
         if args.rerun is not None:
             lines, code = rerun(runner, workflows, args.branch, args.rerun, args.infrastructure)
             print("\n".join(lines))

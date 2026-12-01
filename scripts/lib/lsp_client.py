@@ -164,10 +164,37 @@ def _windows_job_end(job):
     import ctypes
     from ctypes import wintypes
 
+    class BasicAccounting(ctypes.Structure):
+        _fields_ = [
+            ("TotalUserTime", ctypes.c_int64),
+            ("TotalKernelTime", ctypes.c_int64),
+            ("ThisPeriodTotalUserTime", ctypes.c_int64),
+            ("ThisPeriodTotalKernelTime", ctypes.c_int64),
+            ("TotalPageFaultCount", wintypes.DWORD),
+            ("TotalProcesses", wintypes.DWORD),
+            ("ActiveProcesses", wintypes.DWORD),
+            ("TotalTerminatedProcesses", wintypes.DWORD),
+        ]
+
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    kernel32.QueryInformationJobObject.restype = wintypes.BOOL
+    kernel32.QueryInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)
+    ]
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     kernel32.TerminateJobObject(job, 1)
+    # TerminateJobObject is asynchronous for descendants; wait until all processes in the job have
+    # exited and released their CWD/file handles before closing the job handle.
+    info = BasicAccounting()
+    returned = wintypes.DWORD(0)
+    deadline = time.monotonic() + 5.0
+    while time.monotonic() < deadline:
+        if not kernel32.QueryInformationJobObject(job, 1, ctypes.byref(info), ctypes.sizeof(info), ctypes.byref(returned)):
+            break
+        if info.ActiveProcesses == 0:
+            break
+        time.sleep(0.01)
     kernel32.CloseHandle(job)
 
 

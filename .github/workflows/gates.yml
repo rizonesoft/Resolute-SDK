@@ -1,0 +1,110 @@
+name: gates
+
+run-name: ${{ inputs.prove_red && 'gates (red proof)' || '' }}
+
+on:
+  push:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      prove_red:
+        description: 'Proof that this workflow can fail: add one failing Catch2 case in the runner working copy for this run only'
+        type: boolean
+        default: false
+
+concurrency:
+  group: gates-${{ github.sha }}-${{ inputs.prove_red && 'proof' || 'gates' }}
+  cancel-in-progress: false
+
+jobs:
+  gates:
+    runs-on: windows-2025
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          fetch-depth: 0
+
+      - name: Restore the pinned toolchain
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            reskit/llvm-mingw
+            reskit/cmake
+            reskit/ninja
+            reskit/python
+            reskit/sccache
+          key: toolchain-${{ runner.os }}-${{ hashFiles('toolchain.json') }}
+
+      - name: Bootstrap the toolchain
+        shell: pwsh
+        run: pwsh scripts/bootstrap.ps1
+
+      - name: Install brand test Python requirements
+        shell: pwsh
+        run: python -m pip install --disable-pip-version-check -r brand/requirements.txt
+
+      - name: Name this week's compile cache
+        id: week
+        shell: pwsh
+        run: |
+          "week=$(Get-Date -UFormat '%G-%V')" >> $env:GITHUB_OUTPUT
+
+      - name: Restore the compile cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build/sccache
+          key: sccache-${{ runner.os }}-${{ steps.week.outputs.week }}-${{ github.sha }}
+          restore-keys: |
+            sccache-${{ runner.os }}-${{ steps.week.outputs.week }}-
+
+      - name: Inject failing Catch2 case (red proof only)
+        if: ${{ inputs.prove_red }}
+        shell: pwsh
+        run: |
+          Add-Content -Path tests/dpi_test.cpp -Value "`nTEST_CASE(`"CI red proof: fails on purpose`", `"[ci-red-proof]`") { REQUIRE(1 == 2); }"
+
+      - name: Run every gate
+        shell: pwsh
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          $logDir = Join-Path $env:RUNNER_TEMP 'gate-logs'
+          New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+          $tidyBase = ''
+          if ($env:EVENT_NAME -eq 'pull_request' -and $env:PR_BASE) {
+            $tidyBase = $env:PR_BASE
+          } elseif ($env:EVENT_NAME -eq 'push' -and $env:PUSH_BEFORE -and $env:PUSH_BEFORE -ne ('0' * 40)) {
+            $tidyBase = $env:PUSH_BEFORE
+          } else {
+            $parent = (& git rev-parse --verify 'HEAD~1^{commit}' 2>$null)
+            if ($LASTEXITCODE -eq 0 -and $parent) {
+              $tidyBase = $parent.Trim()
+            }
+          }
+          $argsList = @('-LogDir', $logDir)
+          if ($tidyBase) {
+            $argsList += @('-TidyBase', $tidyBase)
+          }
+          $outFile = Join-Path $logDir 'check-all-output.txt'
+          pwsh -NoProfile -File scripts/check-all.ps1 @argsList *>&1 | Tee-Object -FilePath $outFile
+          exit $LASTEXITCODE
+
+      - name: Show failing gates in job summary
+        if: ${{ failure() }}
+        shell: pwsh
+        run: |
+          $logDir = Join-Path $env:RUNNER_TEMP 'gate-logs'
+          pwsh -NoProfile -File scripts/ci-gate-summary.ps1 -Output (Join-Path $logDir 'check-all-output.txt') -LogDir $logDir >> $env:GITHUB_STEP_SUMMARY
+
+      - name: Upload gate logs on failure
+        if: ${{ failure() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: gate-logs-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}\gate-logs
+          retention-days: 14
+          if-no-files-found: warn
