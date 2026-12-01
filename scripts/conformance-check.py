@@ -391,7 +391,18 @@ def _query_cmake_codemodel(
                         raise Refusal(
                             f"CMake File API query path {seg_p} resolves outside build tree {bdir}; refusing to write"
                         ) from None
-            if qmarker.exists():
+            def _validate_qmarker() -> None:
+                is_j = hasattr(qmarker, "is_junction") and qmarker.is_junction()
+                if qmarker.is_symlink() or is_j:
+                    raise Refusal(
+                        f"CMake File API query path {qmarker} is a symlink or junction; refusing to write"
+                    )
+                try:
+                    qmarker.resolve().relative_to(bdir.resolve())
+                except ValueError:
+                    raise Refusal(
+                        f"CMake File API query path {qmarker} resolves outside build tree {bdir}; refusing to write"
+                    ) from None
                 st = _os.lstat(qmarker)
                 if not _stat.S_ISREG(st.st_mode):
                     raise Refusal(f"CMake File API query marker {qmarker} is not a regular file")
@@ -403,10 +414,16 @@ def _query_cmake_codemodel(
                     raise Refusal(
                         f"CMake File API query marker {qmarker} is non-empty ({st.st_size} bytes); refusing to overwrite"
                     )
+
+            if qmarker.exists():
+                _validate_qmarker()
             else:
                 qdir.mkdir(parents=True, exist_ok=True)
-                fd = _os.open(str(qmarker), _os.O_CREAT | _os.O_EXCL | _os.O_WRONLY)
-                _os.close(fd)
+                try:
+                    fd = _os.open(str(qmarker), _os.O_CREAT | _os.O_EXCL | _os.O_WRONLY)
+                    _os.close(fd)
+                except FileExistsError:
+                    _validate_qmarker()
             creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
             proc = subprocess.run(
                 [str(cmake_exe), str(bdir)],
@@ -839,13 +856,19 @@ def shipped_set_problems(root: Path, tools: dict, test_artifacts=None, build_dir
     valid_test_artifacts: set[str] = set()
     if test_artifacts:
         root_cm = root / "CMakeLists.txt"
-        _prod, test_exe_targets, test_lib_targets, exact_paths, out_dirs = _discover_cmake_targets(
+        _prod, test_exe_targets, test_lib_targets, exact_paths, _out_dirs = _discover_cmake_targets(
             root, tools, [root_cm] if root_cm.is_file() else [], build_dirs=build_dirs, release_build_dir=release_build_dir
         )
-        for rel in sorted(test_artifacts):
-            p = Path(rel)
-            suffix = p.suffix.lower()
-            if exact_paths:
+        if not exact_paths:
+            for rel in sorted(test_artifacts):
+                problems.append(
+                    f"test_artifacts entry '{rel}' requires a configured Release CMake build tree "
+                    "(CMake File API codemodel-v2) to verify the exact produced Release artifact path"
+                )
+        else:
+            for rel in sorted(test_artifacts):
+                p = Path(rel)
+                suffix = p.suffix.lower()
                 rel_key = norm_cmp(rel)
                 if suffix == ".exe":
                     matched = rel_key in test_exe_targets
@@ -853,25 +876,13 @@ def shipped_set_problems(root: Path, tools: dict, test_artifacts=None, build_dir
                     matched = rel_key in test_lib_targets
                 else:
                     matched = False
-            else:
-                stem = p.stem.lower()
-                if suffix == ".exe":
-                    matched = stem in test_exe_targets
-                elif suffix == ".dll":
-                    matched = stem in test_lib_targets
+                if matched:
+                    valid_test_artifacts.add(rel_key)
                 else:
-                    matched = False
-                if matched and stem in out_dirs:
-                    rel_parent = norm_cmp(p.parent.as_posix())
-                    if rel_parent != out_dirs[stem]:
-                        matched = False
-            if matched:
-                valid_test_artifacts.add(norm_cmp(rel))
-            else:
-                problems.append(
-                    f"test_artifacts entry '{rel}' does not match any declared CMake test target of matching kind; "
-                    "only test executables (.exe) and test support libraries (.dll) declared under configured test directories may be exempted"
-                )
+                    problems.append(
+                        f"test_artifacts entry '{rel}' does not match any declared CMake test target of matching kind; "
+                        "only test executables (.exe) and test support libraries (.dll) declared under configured test directories may be exempted"
+                    )
     declared = set(valid_test_artifacts)
     dist_dirs: list[str] = []
     seen_dd: set[str] = set()
