@@ -53,7 +53,7 @@ A file goes only to the servers that serve it. Each server ends with one outcome
 | --- | --- | --- |
 | Every server finished, no diagnostic at or above its threshold | the diagnostics, if any | 0 |
 | A diagnostic at or above a server's threshold | the diagnostic | 1 |
-| One server not installed, another finished clean | `SKIPPED` for the one | 0 |
+| One server not installed or skipped, another finished clean | `SKIPPED` for the one | 3 |
 | No requested server installed | `SKIPPED` for each | 3 |
 | A server could not finish, another finished clean | `FAILED` with the reason | 1 |
 | A server answered only some of its files | `PARTIAL` naming the files | 1 |
