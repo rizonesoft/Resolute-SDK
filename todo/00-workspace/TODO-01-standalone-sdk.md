@@ -41,7 +41,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 4 | §4 | Gate script and CI workflow | §3 | [x] |
 | 5 | §5 | Language servers on the pinned clangd | §1 | [x] |
 | 6 | §6 | Toolchain pin currency decision | -- | [ ] |
-| 7 | §7 | Brand asset check in the gates | §4 | [ ] |
+| 7 | §7 | Brand asset check in the gates | §4 | [x] |
 | 8 | §8 | Changelog and breaking-change rule | -- | [x] |
 | 9 | §9 | Conformance and smoke checks for any tool | §4 | [ ] |
 | 10 | §10 | Memory-safety hardening policy for every build | §8, §9 | [ ] |
@@ -219,9 +219,12 @@ The lsp kit resolved `clangd` from Visual Studio, which is a different LLVM from
 
 - [x] Add `EXPECTED_ASSETS` (matching `DESIGN.md:286-291`) to `brand/build.py`, add `expected` verification and actionable missing-package/interpreter diagnostics to `brand/brandkit.py` (recording consumer-visible `brand/` changes in `CHANGELOG.md`), and add the `brand assets` gate to `scripts/check-all.ps1` running `$TestPython brand/build.py --check` (updating `AGENTS.md` and `scripts/tests/test_check_all.py`, including `-SkipBuild` 9 passed / 5 skipped, real `check-all.ps1 -RepoRoot <fixture> -SkipBuild` mutation + read-back + restore proof, omitted-asset proof, and missing-package / stdlib-only Python diagnostic proofs). Done when: `python -m unittest scripts.tests.test_check_all scripts.tests.test_brandkit -v` exits 0 and `python brand/build.py --check` prints `brand: 18 of 18 asset(s) current`. Cheaper substitute: checking only that the files exist, bypassing `check-all.ps1`, or letting a dropped asset pass as `17 of 17`.
 - [x] Verify `brand/requirements.txt` (`resvg_py` and `pillow`, created and installed in `.github/workflows/gates.yml` by `§4`) is used by the `brand assets` gate on GitHub from a clean runner. Done when: the `brand assets` gate passes on GitHub (`gates.yml` 14/14 green) from a clean runner.
-- [ ] Commit: `gates: the brand assets are what brand/build.py builds`
+- [x] Commit: `gates: the brand assets are what brand/build.py builds`
 
 **Test checkpoint:** `python brand/build.py --check` prints "18 of 18 asset(s) current" and exits 0, `python -m unittest scripts.tests.test_check_all scripts.tests.test_brandkit -v` exits 0 (covering real `check-all.ps1` mutation + non-overwrite read-back + restore, omitted expected asset, and missing-package/stdlib-only Python diagnostics), and `gates.yml` passes 14/14 on GitHub.
+
+> **Verified:** 2026-12-01 | §7 | a91ba9e48133cdc32174ed661144438640c84919
+> **Review:** `docs/reviews/d00-t01-s7.json`
 
 ## 8. Changelog and Breaking-Change Rule
 > **Started:** 2026-11-30T09:49:00Z

@@ -1,0 +1,108 @@
+{
+  "ref": "D00 T01 \u00a77",
+  "title": "Brand Asset Check in the Gates",
+  "implementation_sha": "a91ba9e48133cdc32174ed661144438640c84919",
+  "date": "2026-12-01",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/00-workspace/D00-T01-s7.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "python brand/build.py --check -> brand: 18 of 18 asset(s) current (exit 0)",
+    "python -m unittest scripts.tests.test_check_all scripts.tests.test_brandkit -v -> 31/31 ok (exit 0)",
+    "PYTHONUTF8=0 python -m unittest scripts.tests.test_check_all.CheckAllTests.test_brand_check_actionable_diagnostics_for_stdlib_python_and_missing_packages -v -> exit 0",
+    "python scripts/ci_status.py --commit c42140cc91a8be95c905e18fd0c741c9b497953b -> gates.yml: success (https://github.com/rizonesoft/Resolute-SDK/actions/runs/46580035883, 14/14 green)"
+  ],
+  "completion": {
+    "report": "docs/reviews/00-workspace/D00-T01-s7.md",
+    "verdict": "reconciled",
+    "candidate": "a91ba9e48133cdc32174ed661144438640c84919",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/00-workspace/D00-T01-s7.md",
+    "candidate": "45372ccaca321ec6d1e904d9690d3e3c576f7c6c",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "45372ccaca321ec6d1e904d9690d3e3c576f7c6c",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 15,
+  "pass_cap": 33
+}
