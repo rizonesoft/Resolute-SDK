@@ -39,7 +39,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 2 | §2 | Build script for the SDK | §1 | [x] |
 | 3 | §3 | UI test suite moved from Resolute | §2 | [x] |
 | 4 | §4 | Gate script and CI workflow | §3 | [x] |
-| 5 | §5 | Language servers on the pinned clangd | §1 | [ ] |
+| 5 | §5 | Language servers on the pinned clangd | §1 | [x] |
 | 6 | §6 | Toolchain pin currency decision | -- | [ ] |
 | 7 | §7 | Brand asset check in the gates | §4 | [ ] |
 | 8 | §8 | Changelog and breaking-change rule | -- | [x] |
@@ -47,6 +47,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 10 | §10 | Memory-safety hardening policy for every build | §8, §9 | [ ] |
 | 11 | §11 | AddressSanitizer preset and instrumentation probe | §10 | [ ] |
 | 12 | §12 | Preserve caller ErrorActionPreference in README | §1 | [ ] |
+| 13 | §13 | Clarify exit 0 docstring in lsp-diagnostics.py | §5 | [ ] |
 
 ## 1. Root CMake Project and Presets
 > **Started:** 2026-11-30T10:52Z
@@ -179,6 +180,9 @@ The lsp kit resolved `clangd` from Visual Studio, which is a different LLVM from
 - [x] Commit: `lsp: the pinned clangd and basedpyright, read from the build tree`
 
 **Test checkpoint:** `python scripts/lsp-servers.py list` shows `reskit/llvm-mingw/bin/clangd.exe` and `basedpyright`, `python scripts/compdb-check.py --source shared/resolute-ui/src/theme.cpp` exits 0, `python scripts/lsp-diagnostics.py --all --json --verbose shared/resolute-ui/src/theme.cpp scripts/todo-graph.py` exits 0 with both servers `status == "ok"` and matching `reskit/llvm-mingw` clangd version, and `python -m unittest scripts.tests.test_lsp_config -v` exits 0.
+
+> **Verified:** 2026-12-01 | §5 | 5d58d34f9d57c0e6b05897e58ab3b285c6b62a3d
+> **Review:** `docs/reviews/d00-t01-s5.json`
 
 ## 6. Toolchain Pin Currency Decision
 
@@ -331,6 +335,23 @@ Filed from `D00 T01 §1` chain-2 reconciliation 2 (P3): the PowerShell launcher 
 - [ ] Commit: `docs: preserve caller ErrorActionPreference in README launcher verification block`
 
 **Test checkpoint:** Running the scoped/restored `README.md` snippet logic with `$ErrorActionPreference = 'Continue'` in a PowerShell process exits with `$ErrorActionPreference` still equal to `Continue` on both normal exit and thrown error, and `python scripts/todo-graph.py validate` exits 0.
+
+## 13. Clarify Exit 0 Docstring in lsp-diagnostics.py
+
+Filed from `D00 T01 §5` reconciliation 4 (P3): the exit-code summary in `scripts/lsp-diagnostics.py:20` previously said "every server that ran finished", overlapping exit `3` when one server finishes cleanly and another with matching files is missing or skipped. Already fixed in `e5cbfa0`; verify and stamp cleanly.
+
+**Phase:** 1
+**Needs:** none
+**Surface:** no
+
+**Build order:**
+
+1. Verify `scripts/lsp-diagnostics.py:20` exit 0 summary requires every requested server with matching files to have run and finished, non-overlapping with exit `3`. Done when: `scripts/lsp-diagnostics.py` docstring and `docs/language-servers.md` match `exit_code`.
+
+- [ ] Verify `scripts/lsp-diagnostics.py:20` and `docs/language-servers.md:56` both state exit `0` only when every requested server with matching files ran and finished cleanly, and exit `3` when any requested server with matching files is missing or skipped (with threshold diagnostics taking precedence as exit `1`). Done when: `python scripts/todo-graph.py validate` and `python -m unittest scripts.tests.test_lsp_diagnostics -k test_missing_skipped_failed_and_partial_servers_set_the_exit -v` exit 0. Cheaper substitute: leaving the exit 0 and exit 3 descriptions overlapping.
+- [ ] Commit: `docs: verify non-overlapping exit 0 and exit 3 docs in lsp-diagnostics.py`
+
+**Test checkpoint:** `python scripts/todo-graph.py validate` exits 0 and `scripts/lsp-diagnostics.py:20` plus `docs/language-servers.md:56` non-overlappingly match `exit_code`.
 
 ## Verification
 

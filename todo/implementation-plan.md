@@ -17,7 +17,7 @@ Sections: 2 | Checklist items: 7
 
 ### Phase 1: The SDK builds, tests and gates itself
 
-Sections: 10 | Checklist items: 59
+Sections: 11 | Checklist items: 61
 
 | Status | Reference   | Deliverable                                     | Needs                         | Items |
 | ------ | ----------- | ----------------------------------------------- | ----------------------------- | ----- |
@@ -25,12 +25,13 @@ Sections: 10 | Checklist items: 59
 | [x]    | D00 T01 §2  | Build Script for the SDK                        | windows-host                  | 6     |
 | [x]    | D00 T01 §3  | UI Test Suite Moved From Resolute               | windows-host, display-session | 6     |
 | [x]    | D00 T01 §4  | Gate Script and CI Workflow                     | windows-host                  | 5     |
-| [ ]    | D00 T01 §5  | Language Servers on the Pinned clangd           | windows-host                  | 4     |
+| [x]    | D00 T01 §5  | Language Servers on the Pinned clangd           | windows-host                  | 4     |
 | [ ]    | D00 T01 §7  | Brand Asset Check in the Gates                  | none                          | 3     |
 | [ ]    | D00 T01 §9  | Conformance and Smoke Checks for Any Tool       | windows-host, display-session | 7     |
 | [ ]    | D00 T01 §10 | Memory-Safety Hardening Policy                  | windows-host                  | 11    |
 | [ ]    | D00 T01 §11 | AddressSanitizer Preset and Probe               | windows-host, display-session | 9     |
 | [ ]    | D00 T01 §12 | Preserve Caller ErrorActionPreference in README | none                          | 2     |
+| [ ]    | D00 T01 §13 | Clarify Exit 0 Docstring in lsp-diagnostics.py  | none                          | 2     |
 
 ### Phase 2: The design in code
 
@@ -126,6 +127,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 5/78 verified sections, 14 ready to run now.
+Progress: 6/79 verified sections, 14 ready to run now.
 
-Checklist: 36/449 items completed (includes Commit items).
+Checklist: 36/451 items completed (includes Commit items).
