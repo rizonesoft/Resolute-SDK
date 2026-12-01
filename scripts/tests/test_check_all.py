@@ -619,7 +619,7 @@ class CheckAllTests(unittest.TestCase):
         # skipped by path), while a failing Store alias falls back to reskit/python/python.exe.
         winapps_ok = self.tmp / "Microsoft" / "WindowsApps"
         winapps_ok.mkdir(parents=True)
-        (winapps_ok / "python.cmd").write_text(f'@"{os.path.abspath(sys.executable)}" %*\r\n', encoding="utf-8")
+        (winapps_ok / "python.cmd").write_text('@"%TARGET_PY%" %*\r\n', encoding="utf-8")
         mapping_ok = self._pass_overrides()
         del mapping_ok["brand assets"]
         ov_ok = self._write_overrides(mapping_ok)
@@ -630,7 +630,10 @@ class CheckAllTests(unittest.TestCase):
                 "-LogDir", str(self.tmp / "winapps-ok-logs"),
                 "-GateOverridesJson", str(ov_ok),
             ],
-            env={"PATH": str(winapps_ok) + os.pathsep + r"C:\Windows\System32" + os.pathsep + r"C:\Program Files\PowerShell\7"},
+            env={
+                "PATH": str(winapps_ok) + os.pathsep + r"C:\Windows\System32" + os.pathsep + r"C:\Program Files\PowerShell\7",
+                "TARGET_PY": os.path.abspath(sys.executable),
+            },
         )
         self.assertEqual(proc_ok.returncode, 0, proc_ok.stdout + proc_ok.stderr)
         self.assertRegex(proc_ok.stdout, r"brand assets\s+ok")
