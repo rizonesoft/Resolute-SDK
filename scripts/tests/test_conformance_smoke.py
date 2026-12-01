@@ -1958,20 +1958,28 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("WidgetTool", r_cmt.stdout + r_cmt.stderr)
         self.assertIn("no CMake file declares", r_cmt.stdout + r_cmt.stderr)
 
-        # Completion Gap 1: variable add_subdirectory(${tool_dir}) AND active else() of dynamic option.
+        # Completion Gap 1 + Reconcile 1 #1: reassigned variable add_subdirectory(${tool_dir})
+        # configures BOTH first and second directories, catching unregistered executable in first.
         c_var = self.tmp / "cmake-var-subdir-and-else"
         var_log, var_res = _make_consumer_fixture(c_var)
         (c_var / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
             "add_executable(WidgetTool WIN32 src/main.cpp)\n"
-            "set(tool_dir var_tool)\n"
+            "set(tool_dir first_tool)\n"
+            "add_subdirectory(${tool_dir})\n"
+            "set(tool_dir second_tool)\n"
             "add_subdirectory(${tool_dir})\n",
             encoding="utf-8",
         )
-        (c_var / "var_tool").mkdir(parents=True, exist_ok=True)
-        (c_var / "var_tool" / "CMakeLists.txt").write_text(
-            "add_executable(VarTool WIN32 v.cpp)\n",
+        (c_var / "first_tool").mkdir(parents=True, exist_ok=True)
+        (c_var / "first_tool" / "CMakeLists.txt").write_text(
+            "add_executable(FirstTool WIN32 f.cpp)\n",
+            encoding="utf-8",
+        )
+        (c_var / "second_tool").mkdir(parents=True, exist_ok=True)
+        (c_var / "second_tool" / "CMakeLists.txt").write_text(
+            "# helper library only\n",
             encoding="utf-8",
         )
         _refresh_inputs(c_var, var_res)
@@ -1981,15 +1989,16 @@ class SmokeCliTests(unittest.TestCase):
             cwd=self.third_cwd,
         )
         self.assertNotEqual(r_var.returncode, 0, r_var.stdout + r_var.stderr)
-        self.assertIn("VarTool", r_var.stdout + r_var.stderr)
+        self.assertIn("FirstTool", r_var.stdout + r_var.stderr)
 
+        # Reconcile 1 #4: option OFF catches else() executable; option ON accepts consumer without flagging inactive else().
         c_else = self.tmp / "cmake-dynamic-else"
         else_log, else_res = _make_consumer_fixture(c_else)
         (c_else / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
             "add_executable(WidgetTool WIN32 src/main.cpp)\n"
-            "option(USE_ALT OFF)\n"
+            "option(USE_ALT \"use primary\" OFF)\n"
             "if(USE_ALT)\n"
             "  # primary branch\n"
             "else()\n"
@@ -2005,6 +2014,26 @@ class SmokeCliTests(unittest.TestCase):
         )
         self.assertNotEqual(r_else.returncode, 0, r_else.stdout + r_else.stderr)
         self.assertIn("ElseHelper", r_else.stdout + r_else.stderr)
+
+        (c_else / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(WidgetTool LANGUAGES CXX)\n"
+            "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "option(USE_ALT \"use primary\" ON)\n"
+            "if(USE_ALT)\n"
+            "  # primary branch active; else() is inactive\n"
+            "else()\n"
+            "  add_executable(ElseHelper WIN32 e.cpp)\n"
+            "endif()\n",
+            encoding="utf-8",
+        )
+        _refresh_inputs(c_else, else_res)
+        r_else_on = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c_else), "--tidy-log", str(else_log), "--tidy-result", str(else_res)],
+            cwd=self.third_cwd,
+        )
+        self.assertEqual(r_else_on.returncode, 0, r_else_on.stdout + r_else_on.stderr)
 
     def test_test_artifacts_must_match_declared_cmake_test_targets(self) -> None:
         # Chain 3 plan review #4: ordinary runtime/distribution files cannot hide in test_artifacts.
@@ -2102,12 +2131,18 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(r_swap.returncode, 0, r_swap.stdout + r_swap.stderr)
         self.assertIn("matching kind", r_swap.stdout + r_swap.stderr)
 
-        # Completion Gap 2: changing add_library from SHARED to STATIC while leaving stale .dll must fail!
+        # Completion Gap 2 + Reconcile 1 #2: option switching test helper from SHARED to STATIC
+        # while leaving stale .dll in dist_dir must fail!
         (dist / "widget_tests.dll").unlink()
         (dist / "widget_hook.exe").unlink()
         (c / "tests" / "CMakeLists.txt").write_text(
             "add_executable(widget_tests main.cpp)\n"
-            "add_library(widget_hook STATIC hook.cpp)\n",
+            "option(TEST_HOOK_SHARED \"build hook shared\" OFF)\n"
+            "if(TEST_HOOK_SHARED)\n"
+            "  add_library(widget_hook SHARED hook.cpp)\n"
+            "else()\n"
+            "  add_library(widget_hook STATIC hook.cpp)\n"
+            "endif()\n",
             encoding="utf-8",
         )
         cfg["test_artifacts"] = [
@@ -2126,6 +2161,57 @@ class SmokeCliTests(unittest.TestCase):
         )
         self.assertNotEqual(r_static.returncode, 0, r_static.stdout + r_static.stderr)
         self.assertIn("widget_hook.dll", r_static.stdout + r_static.stderr)
+
+        # Reconcile 1 #6: BUILD_SHARED_LIBS ON + un-keyworded add_library(widget_hook hook.cpp) accepts widget_hook.dll.
+        (c / "tests" / "CMakeLists.txt").write_text(
+            "add_executable(widget_tests main.cpp)\n"
+            "set(BUILD_SHARED_LIBS ON)\n"
+            "add_library(widget_hook hook.cpp)\n",
+            encoding="utf-8",
+        )
+        h = ratchet.input_manifest(c)
+        res_data["inputs_sha256"] = h
+        res_data["build_inputs_sha256"] = h
+        ta_res.write_text(json.dumps(res_data), encoding="utf-8")
+        r_bsl = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c), "--tidy-log", str(ta_log), "--tidy-result", str(ta_res)],
+            cwd=self.third_cwd,
+        )
+        self.assertEqual(r_bsl.returncode, 0, r_bsl.stdout + r_bsl.stderr)
+
+        # Reconcile 1 #5: unresolved add_subdirectory(${CACHE_DIR}) must NOT authorize an unreferenced test directory's DLL.
+        (dist / "stray_unreferenced_hook.dll").write_bytes(b"STRAY-HOOK")
+        (c / "unreferenced_pkg" / "tests").mkdir(parents=True, exist_ok=True)
+        (c / "unreferenced_pkg" / "tests" / "CMakeLists.txt").write_text(
+            "add_library(stray_unreferenced_hook SHARED s.cpp)\n",
+            encoding="utf-8",
+        )
+        (c / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(WidgetTool)\n"
+            "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "add_subdirectory(tests)\n"
+            "add_subdirectory(${UNKNOWN_PROD_CACHE_DIR})\n",
+            encoding="utf-8",
+        )
+        cfg["test_artifacts"] = [
+            "build/release/bin/widget_tests.exe",
+            "build/release/bin/widget_hook.dll",
+            "build/release/bin/stray_unreferenced_hook.dll",
+        ]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        h = ratchet.input_manifest(c)
+        res_data["inputs_sha256"] = h
+        res_data["build_inputs_sha256"] = h
+        ta_res.write_text(json.dumps(res_data), encoding="utf-8")
+        r_unrel_test = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c), "--tidy-log", str(ta_log), "--tidy-result", str(ta_res)],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r_unrel_test.returncode, 0, r_unrel_test.stdout + r_unrel_test.stderr)
+        self.assertIn("stray_unreferenced_hook.dll", r_unrel_test.stdout + r_unrel_test.stderr)
 
     def test_elevated_smoke_readback_public_cli_absent(self) -> None:
         # Chain 3 plan review #5: public CLI -Readback exits 2 and names the absent consumer-scoped task.
