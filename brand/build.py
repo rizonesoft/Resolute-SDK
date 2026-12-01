@@ -11,6 +11,7 @@ License, so a render never depends on what a machine has installed.
 """
 from __future__ import annotations
 
+import io
 import sys
 from pathlib import Path
 
@@ -21,6 +22,8 @@ try:
     from brandkit import GRAPHITE, GRAPHITE_RAISED, MUTED_ON_DARK, PAPER, render, svg, text_width  # noqa: E402
 except ImportError as exc:
     if __name__ == "__main__":
+        if isinstance(sys.stderr, io.TextIOWrapper):
+            sys.stderr.reconfigure(encoding="utf-8", errors="replace")
         print(str(exc), file=sys.stderr)
         sys.exit(1)
     raise

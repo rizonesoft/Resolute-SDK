@@ -519,6 +519,8 @@ class CheckAllTests(unittest.TestCase):
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
 
         # 1. Library callers importing brandkit without dependencies must receive ImportError, not SystemExit.
+        utf8_env = dict(os.environ)
+        utf8_env["PYTHONIOENCODING"] = "utf-8"
         r_lib = subprocess.run(
             [
                 sys.executable,
@@ -535,6 +537,7 @@ class CheckAllTests(unittest.TestCase):
                 "sys.exit(2)\n",
             ],
             cwd=ROOT,
+            env=utf8_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -555,6 +558,7 @@ class CheckAllTests(unittest.TestCase):
         r_sub = subprocess.run(
             [sys.executable, "-B", "-S", str(tricky_fixture / "build.py"), "--check"],
             cwd=ROOT / "scripts",
+            env=utf8_env,
             capture_output=True,
             text=True,
             encoding="utf-8",
