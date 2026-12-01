@@ -120,6 +120,90 @@ def surface_title_contains(name, surface: str) -> str | None:
     return None
 
 
+def surface_menu_path(name, surface: str) -> list[str] | None:
+    try:
+        spec = load_tools().get(name)
+    except _cc.ConfigError:
+        spec = None
+    if isinstance(spec, dict) and isinstance(spec.get("surfaces"), dict):
+        val = spec["surfaces"].get(surface, {}).get("menu")
+        if isinstance(val, list) and val and all(isinstance(x, str) and x.strip() for x in val):
+            return [x.strip() for x in val]
+        if isinstance(val, str) and val.strip():
+            return [p.strip() for p in val.split(">") if p.strip()]
+    return None
+
+
+def _norm_menu_label(raw: str) -> str:
+    # Strip Win32 '&' accelerator markers and shortcut tab suffix ("\tCtrl+...")
+    head = raw.split("\t", 1)[0]
+    return re.sub(r"\s+", " ", head.replace("&", "").strip()).lower()
+
+
+def verify_menu_binding(hwnd, menu_path: list[str] | str, expected_cmd_id: int) -> str | None:
+    """Verify a declared Win32 menu path exists, is enabled, and binds to expected_cmd_id.
+
+    Returns None when valid, or a named failure string.
+    """
+    MF_BYPOSITION = 0x00000400
+    MF_GRAYED = 0x00000001
+    MF_DISABLED = 0x00000002
+    raw_parts = menu_path if isinstance(menu_path, list) else menu_path.split(">")
+    parts = [_norm_menu_label(p) for p in raw_parts if str(p).strip()]
+    label = " > ".join(str(p).strip() for p in raw_parts if str(p).strip())
+    if not parts:
+        return f"declared menu path {menu_path!r} is empty"
+    user32.GetMenu.argtypes = [wintypes.HWND]
+    user32.GetMenu.restype = wintypes.HMENU
+    user32.GetSubMenu.argtypes = [wintypes.HMENU, ctypes.c_int]
+    user32.GetSubMenu.restype = wintypes.HMENU
+    user32.GetMenuItemCount.argtypes = [wintypes.HMENU]
+    user32.GetMenuItemCount.restype = ctypes.c_int
+    user32.GetMenuStringW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.LPWSTR, ctypes.c_int, wintypes.UINT]
+    user32.GetMenuStringW.restype = ctypes.c_int
+    user32.GetMenuState.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.UINT]
+    user32.GetMenuState.restype = wintypes.UINT
+    user32.GetMenuItemID.argtypes = [wintypes.HMENU, ctypes.c_int]
+    user32.GetMenuItemID.restype = wintypes.UINT
+
+    hmenu = user32.GetMenu(hwnd)
+    if not hmenu:
+        return f"declared menu {label!r} not found (window has no menu bar)"
+
+    current = hmenu
+    for depth, want in enumerate(parts):
+        count = user32.GetMenuItemCount(current)
+        if count <= 0:
+            return f"declared menu {label!r} missing segment {parts[depth]!r} (empty menu)"
+        matched_pos = None
+        buf = ctypes.create_unicode_buffer(256)
+        for pos in range(count):
+            n = user32.GetMenuStringW(current, pos, buf, 256, MF_BYPOSITION)
+            if n > 0 and _norm_menu_label(buf.value) == want:
+                matched_pos = pos
+                break
+        if matched_pos is None:
+            return f"declared menu {label!r} missing item {want!r}"
+        state = user32.GetMenuState(current, matched_pos, MF_BYPOSITION)
+        if state == 0xFFFFFFFF:
+            return f"declared menu {label!r} state unreadable for {want!r}"
+        if state & (MF_GRAYED | MF_DISABLED):
+            return f"declared menu {label!r} item {want!r} is disabled"
+        if depth < len(parts) - 1:
+            sub = user32.GetSubMenu(current, matched_pos)
+            if not sub:
+                return f"declared menu {label!r} segment {want!r} has no submenu"
+            current = sub
+        else:
+            actual_id = int(user32.GetMenuItemID(current, matched_pos))
+            if actual_id != expected_cmd_id:
+                return (
+                    f"declared menu {label!r} binds to command {actual_id}, "
+                    f"expected {expected_cmd_id}"
+                )
+    return None
+
+
 def expected_for(name):
     if name in DRILL_EXPECTED:
         return dict(DRILL_EXPECTED[name])
@@ -1110,7 +1194,7 @@ def spawn_contained(run: "ToolRun"):
 
 def launch_block_text() -> str:
     return ("launching this tool requires elevation "
-            "(run the smoke driver elevated; elevated pass owned by D07 T01 S5)")
+            "(run elevated via sdk/tools/elevated-smoke.ps1 -ConsumerRoot <repo> -Run)")
 
 
 def launch_block(exc: OSError) -> str | None:
@@ -1227,35 +1311,42 @@ def drive_tool(run: ToolRun, out_dir: Path, prev_dir: Path, collecting: bool,
         else:
             about_idm = surface_command_id(run.name, "about", ABOUT_IDM)
             about_title_want = surface_title_contains(run.name, "about")
-            post(run.hwnd, WM_COMMAND, about_idm)
-            dialog = wait_window(run.proc.pid, TIMEOUTS["dialog"], want_dialog=True, abort=resumed)
-            if dialog == ABORTED:
-                post(run.hwnd, WM_CLOSE)
-                run.record("about", "stood-down", "operator input resumed; tool dismissed")
-                ensure_rows(run, "stood-down", "operator input resumed; tool dismissed")
-                return True
-            if dialog is None:
+            about_menu = surface_menu_path(run.name, "about")
+            menu_err = verify_menu_binding(run.hwnd, about_menu, about_idm) if about_menu else None
+            if menu_err is not None:
                 run.record("about", "fail",
-                           "About dialog did not appear (command ignored or no dialog); "
+                           f"About menu check failed: {menu_err}; "
                            + failure_capture(run, "about", out_dir, abort=resumed))
             else:
-                got_title = window_title(dialog)
-                title_ok = (about_title_want is None) or (about_title_want.lower() in got_title.lower())
-                outcome = dismiss_dialog(dialog, run.proc.pid, TIMEOUTS["message"], resumed=resumed)
-                if outcome == "stood-down":
+                post(run.hwnd, WM_COMMAND, about_idm)
+                dialog = wait_window(run.proc.pid, TIMEOUTS["dialog"], want_dialog=True, abort=resumed)
+                if dialog == ABORTED:
                     post(run.hwnd, WM_CLOSE)
                     run.record("about", "stood-down", "operator input resumed; tool dismissed")
-                    run.record("preferences", "stood-down", "operator input resumed; tool dismissed")
-                    run.record("exit", "stood-down", "operator input resumed; tool dismissed")
+                    ensure_rows(run, "stood-down", "operator input resumed; tool dismissed")
                     return True
-                gone = outcome == "gone"
-                if not title_ok:
+                if dialog is None:
                     run.record("about", "fail",
-                               f"About dialog title {got_title!r} did not contain {about_title_want!r}")
+                               "About dialog did not appear (command ignored or no dialog); "
+                               + failure_capture(run, "about", out_dir, abort=resumed))
                 else:
-                    run.record("about", "pass" if gone else "fail",
-                               "About dialog observed and dismissed" if gone
-                               else "About dialog did not dismiss; " + failure_capture(run, "about", out_dir, abort=resumed))
+                    got_title = window_title(dialog)
+                    title_ok = (about_title_want is None) or (about_title_want.lower() in got_title.lower())
+                    outcome = dismiss_dialog(dialog, run.proc.pid, TIMEOUTS["message"], resumed=resumed)
+                    if outcome == "stood-down":
+                        post(run.hwnd, WM_CLOSE)
+                        run.record("about", "stood-down", "operator input resumed; tool dismissed")
+                        run.record("preferences", "stood-down", "operator input resumed; tool dismissed")
+                        run.record("exit", "stood-down", "operator input resumed; tool dismissed")
+                        return True
+                    gone = outcome == "gone"
+                    if not title_ok:
+                        run.record("about", "fail",
+                                   f"About dialog title {got_title!r} did not contain {about_title_want!r}")
+                    else:
+                        run.record("about", "pass" if gone else "fail",
+                                   "About dialog observed and dismissed" if gone
+                                   else "About dialog did not dismiss; " + failure_capture(run, "about", out_dir, abort=resumed))
 
         # preferences: absent until declared in conformance.json surfaces.preferences.
         if not table["preferences"]:
@@ -1264,9 +1355,15 @@ def drive_tool(run: ToolRun, out_dir: Path, prev_dir: Path, collecting: bool,
         else:
             pref_idm = surface_command_id(run.name, "preferences", 0)
             pref_title_want = surface_title_contains(run.name, "preferences")
+            pref_menu = surface_menu_path(run.name, "preferences")
+            menu_err = verify_menu_binding(run.hwnd, pref_menu, pref_idm) if (pref_idm > 0 and pref_menu) else None
             if pref_idm <= 0:
                 run.record("preferences", "fail",
                            "preferences surface declared present without a command_id")
+            elif menu_err is not None:
+                run.record("preferences", "fail",
+                           f"Preferences menu check failed: {menu_err}; "
+                           + failure_capture(run, "preferences", out_dir, abort=resumed))
             else:
                 post(run.hwnd, WM_COMMAND, pref_idm)
                 dialog = wait_window(run.proc.pid, TIMEOUTS["dialog"], want_dialog=True, abort=resumed)

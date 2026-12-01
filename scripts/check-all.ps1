@@ -278,6 +278,46 @@ $GateSpecs = @(
         Advisory           = $false
     },
     [ordered]@{
+        Name               = 'profile self-test'
+        LogFile            = 'gate-profile-selftest.log'
+        Exe                = $StdlibPython
+        Args               = @((Join-Path $RepoRoot 'scripts\profile-check.py'), '--self-test')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'conformance self-test'
+        LogFile            = 'gate-conformance-selftest.log'
+        Exe                = $StdlibPython
+        Args               = @((Join-Path $RepoRoot 'scripts\conformance-check.py'), '--self-test')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'smoke self-test'
+        LogFile            = 'gate-smoke-selftest.log'
+        Exe                = $StdlibPython
+        Args               = @((Join-Path $RepoRoot 'scripts\smoke-run.py'), '--self-test')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'elevated-smoke self-test'
+        LogFile            = 'gate-elevated-smoke-selftest.log'
+        Exe                = 'pwsh'
+        Args               = @('-NoProfile', '-File', (Join-Path $RepoRoot 'tools\elevated-smoke.ps1'), '-SelfTest')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
         Name               = 'scripts unit tests'
         LogFile            = 'gate-scripts-unittests.log'
         Exe                = $TestPython

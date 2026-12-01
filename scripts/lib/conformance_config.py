@@ -15,7 +15,7 @@ import sys
 from pathlib import Path, PurePosixPath, PureWindowsPath
 
 SCHEMA_VERSION = 1
-ALLOWED_TOP_KEYS = frozenset({"schema_version", "tools", "test_artifacts", "cmake_lists", "build_command"})
+ALLOWED_TOP_KEYS = frozenset({"schema_version", "tools", "test_artifacts", "cmake_lists", "build_command", "build_dirs"})
 REQUIRED_TOOL_KEYS = frozenset(
     {"target", "source_dir", "exe", "debug_exe", "dist_dir", "kind", "budget", "tidy_target", "shipped", "surfaces"}
 )
@@ -150,6 +150,8 @@ def load_conformance_config(
         raise ConfigError(f"missing {filename} at {cfg_path}")
     try:
         raw_text = cfg_path.read_text(encoding="utf-8")
+    except UnicodeDecodeError as exc:
+        raise ConfigError(f"cannot decode {cfg_path} as UTF-8: {exc} (save conformance.json as UTF-8)") from exc
     except OSError as exc:
         raise ConfigError(f"cannot read {cfg_path}: {exc}") from exc
     try:
@@ -224,6 +226,12 @@ def load_conformance_config(
             shipped.append(rel)
         if exe not in shipped:
             raise ConfigError(f"{where}.shipped: must include exe {exe!r}")
+        dist_prefix = dist_dir + "/"
+        for rel in shipped:
+            if rel != dist_dir and not rel.startswith(dist_prefix):
+                raise ConfigError(
+                    f"{where}.dist_dir: {dist_dir!r} does not cover shipped path {rel!r}"
+                )
 
         raw_surfaces = raw_spec["surfaces"]
         if not isinstance(raw_surfaces, dict):
@@ -238,6 +246,8 @@ def load_conformance_config(
             k: _validate_surface_entry(raw_surfaces[k], f"{where}.surfaces.{k}")
             for k in sorted(REQUIRED_SURFACE_KEYS)
         }
+        if surfaces["preferences"]["present"] and "command_id" not in surfaces["preferences"]:
+            raise ConfigError(f"{where}.surfaces.preferences: command_id is required when present is true")
 
         spec: dict[str, object] = {
             "target": target.strip(),
@@ -291,6 +301,17 @@ def load_conformance_config(
             raise ConfigError(f"{cfg_path}: 'build_command' must be a non-empty list of non-empty strings")
         build_command = list(raw_bc)
 
+    build_dirs: list[str] | None = None
+    if "build_dirs" in data:
+        raw_bd = data["build_dirs"]
+        if not isinstance(raw_bd, list) or not raw_bd:
+            raise ConfigError(f"{cfg_path}: 'build_dirs' must be a non-empty list of relative paths")
+        build_dirs = []
+        for idx, item in enumerate(raw_bd):
+            rel = normalize_rel_path(item, f"build_dirs[{idx}]")
+            assert_inside_root(root, rel, f"build_dirs[{idx}]")
+            build_dirs.append(rel)
+
     return {
         "schema_version": SCHEMA_VERSION,
         "root": root,
@@ -299,6 +320,7 @@ def load_conformance_config(
         "test_artifacts": test_artifacts,
         "cmake_lists": top_cmake_lists,
         "build_command": build_command,
+        "build_dirs": build_dirs,
     }
 
 

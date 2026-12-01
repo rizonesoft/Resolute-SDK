@@ -193,6 +193,48 @@ class ConformanceConfigTests(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("malformed JSON", r.stdout + r.stderr)
 
+        utf16_dir = self.tmp / "utf16-manifest"
+        utf16_dir.mkdir()
+        (utf16_dir / "conformance.json").write_bytes('{"schema_version":1,"tools":{}}'.encode("utf-16"))
+        for script in (CONFORMANCE_SCRIPT, SMOKE_SCRIPT):
+            r_u16 = _run_py(script, ["--root", str(utf16_dir)], cwd=self.third_cwd)
+            self.assertNotEqual(r_u16.returncode, 0)
+            combined = r_u16.stdout + r_u16.stderr
+            self.assertIn("UTF-8", combined)
+            self.assertNotIn("Traceback", combined)
+
+    def test_stale_dist_dir_and_missing_preferences_command_id_refused(self) -> None:
+        base_tool = {
+            "target": "T",
+            "source_dir": "src",
+            "exe": "build/release/bin/T.exe",
+            "debug_exe": "build/debug/bin/T.exe",
+            "dist_dir": "old-dist",
+            "kind": "universal",
+            "budget": 1024,
+            "tidy_target": "T",
+            "shipped": ["build/release/bin/T.exe"],
+            "surfaces": {"about": {"present": False}, "preferences": {"present": False}},
+        }
+        d1 = self.tmp / "stale-dist"
+        d1.mkdir()
+        (d1 / "conformance.json").write_text(json.dumps({"schema_version": 1, "tools": {"T": base_tool}}), encoding="utf-8")
+        with self.assertRaises(cc.ConfigError) as cm1:
+            cc.load_conformance_config(d1)
+        self.assertIn("does not cover shipped path", str(cm1.exception))
+
+        d2 = self.tmp / "pref-no-cmd"
+        d2.mkdir()
+        pref_tool = {
+            **base_tool,
+            "dist_dir": "build/release/bin",
+            "surfaces": {"about": {"present": False}, "preferences": {"present": True}},
+        }
+        (d2 / "conformance.json").write_text(json.dumps({"schema_version": 1, "tools": {"T": pref_tool}}), encoding="utf-8")
+        with self.assertRaises(cc.ConfigError) as cm2:
+            cc.load_conformance_config(d2)
+        self.assertIn("command_id is required", str(cm2.exception))
+
     def test_unsupported_version_empty_duplicate_and_unsafe_tool_names_refused(self) -> None:
         base_tool = {
             "target": "T",
@@ -380,6 +422,26 @@ class ConformanceCliTests(unittest.TestCase):
         self.assertNotEqual(r_prof.returncode, 0)
         self.assertIn("does not resolve", r_prof.stdout + r_prof.stderr)
 
+        # --check-owners detects snapshot drift when a live owner changes status.
+        drift_graph = self.tmp / "drift-graph"
+        (drift_graph / "scripts").mkdir(parents=True)
+        (drift_graph / "scripts" / "todo-graph.py").write_text(
+            "import sys\n"
+            "ref = sys.argv[-1]\n"
+            "# Report D01 T01 s1 as shipped (exit 3) while snapshot says open\n"
+            "if ref in ('D00 T01 \\u00a73', 'D07 T01 \\u00a71', 'D07 T01 \\u00a73', 'D01 T01 \\u00a71'):\n"
+            "    sys.exit(3)\n"
+            "sys.exit(0)\n",
+            encoding="utf-8",
+        )
+        r_drift = _run_py(
+            PROFILE_SCRIPT,
+            ["--check-owners", "--todo-root", str(drift_graph)],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r_drift.returncode, 0)
+        self.assertIn("owner snapshot drift", r_drift.stdout + r_drift.stderr)
+
     def test_repro_check_passes_for_identical_and_refuses_mismatch(self) -> None:
         consumer_ok = self.tmp / "repro-ok"
         builder_ok = consumer_ok / "fake_build.py"
@@ -418,6 +480,32 @@ class ConformanceCliTests(unittest.TestCase):
         r_bad = _run_py(CONFORMANCE_SCRIPT, ["--root", str(consumer_bad), "--repro-check"], cwd=self.third_cwd)
         self.assertNotEqual(r_bad.returncode, 0)
         self.assertIn("not reproducible", r_bad.stdout + r_bad.stderr)
+
+    def test_repro_check_cleans_custom_build_dirs_between_builds(self) -> None:
+        consumer = self.tmp / "repro-custom-dir"
+        builder = consumer / "custom_build.py"
+        _make_consumer_fixture(
+            consumer,
+            build_command=[sys.executable, str(builder)],
+        )
+        cfg = json.loads((consumer / "conformance.json").read_text(encoding="utf-8"))
+        cfg["build_dirs"] = ["custom_obj"]
+        (consumer / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        # If custom_obj/cached.obj survives into build 2, the builder writes DIFFERENT bytes -> fails repro!
+        builder.write_text(
+            "from pathlib import Path\n"
+            "obj = Path('custom_obj/cached.obj')\n"
+            "reused = obj.exists()\n"
+            "obj.parent.mkdir(parents=True, exist_ok=True)\n"
+            "obj.write_bytes(b'obj')\n"
+            "p = Path('build/release/bin/WidgetTool.exe')\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "p.write_bytes(b'REUSED' if reused else b'CLEAN-BUILD')\n",
+            encoding="utf-8",
+        )
+        r = _run_py(CONFORMANCE_SCRIPT, ["--root", str(consumer), "--repro-check"], cwd=self.third_cwd)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("repro identical across two clean builds", r.stdout)
 
     def test_repro_check_missing_builder_preserves_existing_builds(self) -> None:
         consumer = self.tmp / "repro-no-builder"
@@ -695,6 +783,126 @@ class SmokeCliTests(unittest.TestCase):
             self.assertEqual(rc_good, 0, good_report)
             self.assertIn("| TitleApp | about | pass |", good_report)
             self.assertIn("Suite verdict: **pass**", good_report)
+        finally:
+            smoke_mod.real_tools = saved_real_tools
+            smoke_mod.TIMEOUTS.update(saved_timeouts)
+            smoke_mod._set_root(saved_root)
+            smoke_mod.SMOKE_DIR = saved_smoke
+            smoke_mod.PREV_DIR = saved_prev
+
+    def test_menu_binding_and_preferences_surface_enforced_through_main(self) -> None:
+        smoke_mod = _load_module("sdk_smoke_run_for_menu_pref_test", SMOKE_SCRIPT)
+        menu_fixture = self.tmp / "menu_pref_fixture.py"
+        menu_fixture.write_text(
+            "import ctypes, sys\n"
+            "from ctypes import wintypes\n"
+            "user32 = ctypes.WinDLL('user32', use_last_error=True)\n"
+            "gdi32 = ctypes.WinDLL('gdi32', use_last_error=True)\n"
+            "kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)\n"
+            "WM_COMMAND, WM_CLOSE, WM_DESTROY, WM_PAINT = 0x0111, 0x0010, 0x0002, 0x000F\n"
+            "MF_STRING, MF_POPUP, MF_GRAYED = 0x0000, 0x0010, 0x0001\n"
+            "MODE = sys.argv[1]\n"
+            "WNDPROC = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM)\n"
+            "class WNDCLASSW(ctypes.Structure):\n"
+            "    _fields_ = [('style', wintypes.UINT), ('lpfnWndProc', WNDPROC), ('cbClsExtra', ctypes.c_int),\n"
+            "                ('cbWndExtra', ctypes.c_int), ('hInstance', wintypes.HINSTANCE), ('hIcon', wintypes.HANDLE),\n"
+            "                ('hCursor', wintypes.HANDLE), ('hbrBackground', wintypes.HANDLE),\n"
+            "                ('lpszMenuName', wintypes.LPCWSTR), ('lpszClassName', wintypes.LPCWSTR)]\n"
+            "class PAINTSTRUCT(ctypes.Structure):\n"
+            "    _fields_ = [('hdc', wintypes.HDC), ('fErase', wintypes.BOOL), ('rcPaint', wintypes.RECT),\n"
+            "                ('fRestore', wintypes.BOOL), ('fIncUpdate', wintypes.BOOL), ('rgbReserved', ctypes.c_byte * 32)]\n"
+            "user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]\n"
+            "user32.DefWindowProcW.restype = ctypes.c_ssize_t\n"
+            "def wndproc(hwnd, msg, wp, lp):\n"
+            "    if msg == WM_PAINT:\n"
+            "        ps = PAINTSTRUCT()\n"
+            "        hdc = user32.BeginPaint(hwnd, ctypes.byref(ps))\n"
+            "        for i in range(4):\n"
+            "            br = gdi32.CreateSolidBrush(0x00152535 * (i + 1))\n"
+            "            rc = wintypes.RECT(i * 40, 0, (i + 1) * 40, 120)\n"
+            "            user32.FillRect(hdc, ctypes.byref(rc), br)\n"
+            "            gdi32.DeleteObject(br)\n"
+            "        user32.EndPaint(hwnd, ctypes.byref(ps))\n"
+            "        return 0\n"
+            "    if msg == WM_COMMAND:\n"
+            "        cid = wp & 0xFFFF\n"
+            "        if cid == 4001:\n"
+            "            user32.MessageBoxW(hwnd, 'about', 'About MenuApp', 0); return 0\n"
+            "        if cid == 4002:\n"
+            "            if MODE == 'pref-ignore':\n"
+            "                return 0\n"
+            "            title = 'WrongPrefTitle' if MODE == 'pref-wrong-title' else 'Preferences'\n"
+            "            user32.MessageBoxW(hwnd, 'prefs', title, 0); return 0\n"
+            "    if msg == WM_CLOSE:\n"
+            "        user32.DestroyWindow(hwnd); return 0\n"
+            "    if msg == WM_DESTROY:\n"
+            "        user32.PostQuitMessage(0); return 0\n"
+            "    return user32.DefWindowProcW(hwnd, msg, wp, lp)\n"
+            "proc_cb = WNDPROC(wndproc)\n"
+            "hinst = kernel32.GetModuleHandleW(None)\n"
+            "wc = WNDCLASSW(lpfnWndProc=proc_cb, hInstance=hinst, lpszClassName='ResoluteMenuPrefTest')\n"
+            "user32.RegisterClassW(ctypes.byref(wc))\n"
+            "hmenu = user32.CreateMenu()\n"
+            "hhelp = user32.CreatePopupMenu()\n"
+            "if MODE == 'menu-disabled':\n"
+            "    user32.AppendMenuW(hhelp, MF_STRING | MF_GRAYED, 4001, '&About MenuApp')\n"
+            "elif MODE == 'menu-misbound':\n"
+            "    user32.AppendMenuW(hhelp, MF_STRING, 4999, '&About MenuApp')\n"
+            "elif MODE != 'menu-missing':\n"
+            "    user32.AppendMenuW(hhelp, MF_STRING, 4001, '&About MenuApp')\n"
+            "user32.AppendMenuW(hmenu, MF_POPUP, hhelp, '&Help')\n"
+            "hfile = user32.CreatePopupMenu()\n"
+            "user32.AppendMenuW(hfile, MF_STRING, 4002, '&Preferences')\n"
+            "user32.AppendMenuW(hmenu, MF_POPUP, hfile, '&File')\n"
+            "hwnd = user32.CreateWindowExW(0, 'ResoluteMenuPrefTest', 'Main', 0x10CF0000, 100, 100, 240, 160, 0, hmenu, hinst, 0)\n"
+            "user32.ShowWindow(hwnd, 4)\n"
+            "msg = wintypes.MSG()\n"
+            "while user32.GetMessageW(ctypes.byref(msg), 0, 0, 0) > 0:\n"
+            "    user32.TranslateMessage(ctypes.byref(msg))\n"
+            "    user32.DispatchMessageW(ctypes.byref(msg))\n",
+            encoding="utf-8",
+        )
+        consumer = self.tmp / "menu-pref-app"
+        _make_consumer_fixture(consumer, tool_name="MenuApp", about_present=True)
+        cfg = json.loads((consumer / "conformance.json").read_text(encoding="utf-8"))
+        cfg["tools"]["MenuApp"]["surfaces"]["about"] = {
+            "present": True, "command_id": 4001, "menu": ["Help", "About MenuApp"], "title_contains": "About MenuApp"
+        }
+        cfg["tools"]["MenuApp"]["surfaces"]["preferences"] = {
+            "present": True, "command_id": 4002, "menu": ["File", "Preferences"], "title_contains": "Preferences"
+        }
+        (consumer / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+        saved_root, saved_smoke, saved_prev = smoke_mod.ROOT, smoke_mod.SMOKE_DIR, smoke_mod.PREV_DIR
+        saved_real_tools = smoke_mod.real_tools
+        saved_timeouts = dict(smoke_mod.TIMEOUTS)
+        try:
+            smoke_mod.TIMEOUTS["dialog"] = 2.0
+
+            def run_mode(mode: str) -> tuple[int, str]:
+                smoke_mod.real_tools = lambda only=None, flavor="Release": [
+                    smoke_mod.ToolRun("MenuApp", Path(sys.executable), [str(menu_fixture), mode], start_timeout=10.0)
+                ]
+                rc = smoke_mod.main(["--root", str(consumer), "--visible"])
+                rep = (consumer / "build" / "smoke" / "smoke-report.md").read_text(encoding="utf-8")
+                return rc, rep
+
+            rc_ok, rep_ok = run_mode("ok")
+            self.assertEqual(rc_ok, 0, rep_ok)
+            self.assertIn("| MenuApp | about | pass |", rep_ok)
+            self.assertIn("| MenuApp | preferences | pass |", rep_ok)
+
+            for bad_mode, step, needle in (
+                ("menu-missing", "about", "missing"),
+                ("menu-disabled", "about", "is disabled"),
+                ("menu-misbound", "about", "binds to command 4999"),
+                ("pref-ignore", "preferences", "did not appear"),
+                ("pref-wrong-title", "preferences", "did not contain"),
+            ):
+                rc_b, rep_b = run_mode(bad_mode)
+                self.assertEqual(rc_b, 1, f"{bad_mode}: {rep_b}")
+                self.assertIn(f"| MenuApp | {step} | fail |", rep_b)
+                self.assertIn(needle, rep_b)
         finally:
             smoke_mod.real_tools = saved_real_tools
             smoke_mod.TIMEOUTS.update(saved_timeouts)

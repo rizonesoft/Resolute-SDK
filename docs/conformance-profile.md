@@ -147,6 +147,8 @@ Every consumer repository (the Resolute launcher or a standalone tool repository
 | `tools.<Name>.surfaces` | yes | Object with `about` and `preferences`, each `{ "present": bool, "command_id": int? }`. |
 | `cmake_lists` | no | Optional explicit list of consumer `CMakeLists.txt` files to scan. |
 | `test_artifacts` | no | Optional list of test-only executable paths excluded from shipped checks. |
+| `build_command` | no | Optional argv list run by `conformance-check.py --repro-check` to build Release. |
+| `build_dirs` | no | Optional list of build directories removed before each `--repro-check` build. |
 
 Run the checks from any working directory by pointing `--root` at the consumer repository (defaults to the current working directory):
 

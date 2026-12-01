@@ -348,15 +348,62 @@ def self_test():
     return 0
 
 
+def check_owners_freshness(todo_root: Path) -> list[str]:
+    """Compare docs/conformance-owners.json statuses and moved destinations against todo_root."""
+    import json as _json
+
+    sdk_root = Path(__file__).resolve().parent.parent
+    owners_path = sdk_root / "docs" / "conformance-owners.json"
+    if not owners_path.is_file():
+        return [f"missing {owners_path}"]
+    data = _json.loads(owners_path.read_text(encoding="utf-8"))
+    snap_owners = data.get("owners", {})
+    snap_moved = data.get("moved_to", {}) if isinstance(data.get("moved_to"), dict) else {}
+    live_moved: dict[str, str] = {}
+    live_resolve = _cc.make_owner_resolver(sdk_root, todo_root=todo_root, moved_details=live_moved)
+    drift: list[str] = []
+    for ref, expected_state in sorted(snap_owners.items()):
+        actual_state = live_resolve(ref)
+        if actual_state != expected_state:
+            drift.append(
+                f"owner snapshot drift for {ref}: snapshot has {expected_state!r}, live graph has {actual_state!r}"
+            )
+        elif actual_state == "moved":
+            exp_dest = str(snap_moved.get(ref, ""))
+            got_dest = str(live_moved.get(ref, ""))
+            if exp_dest != got_dest:
+                drift.append(
+                    f"owner snapshot moved destination drift for {ref}: snapshot has {exp_dest!r}, live graph has {got_dest!r}"
+                )
+    return drift
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description="Validate docs/conformance-profile.md.")
     parser.add_argument("--self-test", action="store_true", help="run contract self-tests")
     parser.add_argument("--todo-root", default=None, help="optional consumer root whose scripts/todo-graph.py resolves owners")
+    parser.add_argument("--check-owners", action="store_true", help="verify docs/conformance-owners.json matches --todo-root")
     parser.add_argument("--profile", default=None, help="optional path to conformance-profile.md")
     args = parser.parse_args(argv)
 
     if args.self_test:
         return self_test()
+
+    if args.check_owners:
+        if not args.todo_root:
+            print("profile-check: --check-owners requires --todo-root <path>")
+            return 2
+        try:
+            drift = check_owners_freshness(Path(args.todo_root))
+        except _cc.ConfigError as exc:
+            print(f"profile-check: {exc}")
+            return 1
+        if drift:
+            print(f"profile-check: {len(drift)} owner snapshot drift(s)")
+            for item in drift:
+                print(f"  {item}")
+            return 1
+        print("profile-check: docs/conformance-owners.json matches live graph")
 
     profile_path = Path(args.profile).resolve() if args.profile else PROFILE
     if not profile_path.exists():

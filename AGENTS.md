@@ -29,7 +29,7 @@ Rules that are this project's own:
 - **A tool never copies from here.** If a tool needs something shared, it is added here with a plan section that says so, and the tool bumps its pin.
 - **No external dependency** beyond the pinned toolchain, lunasvg (pinned by commit in `shared/lucide/CMakeLists.txt`) and Catch2. Adding one is a recorded decision.
 - **Every surface answers to `DESIGN.md`.** A control never hardcodes a colour, a size or a spacing value.
-- **Verify with:** `pwsh scripts/cpp-env.ps1` for the toolchain, `pwsh scripts/check-all.ps1` for the full 14-gate suite (Debug and Release builds, clang-tidy ratchet, 108-case Debug and Release CTest suites, plan/design/brand-assets/review/agent-tier checks, and `scripts/tests`), and after a push `python scripts/ci_status.py --commit <full-sha>` (plus `python scripts/ci_status.py` for branch status).
+- **Verify with:** `pwsh scripts/cpp-env.ps1` for the toolchain, `pwsh scripts/check-all.ps1` for the full 18-gate suite (Debug and Release builds, clang-tidy ratchet, 108-case Debug and Release CTest suites, plan/design/brand-assets/review/agent-tier/profile/conformance/smoke/elevated-smoke checks, and `scripts/tests`), and after a push `python scripts/ci_status.py --commit <full-sha>` (plus `python scripts/ci_status.py` for branch status).
 - **Licence:** MIT. The tools and the launcher are GPL v3 and may include this; the reverse is not true, so nothing GPL is copied in.
 
 ## Working rules

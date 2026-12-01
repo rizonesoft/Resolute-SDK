@@ -31,6 +31,10 @@ EXPECTED_GATES = [
     "brand assets",
     "reviewers pin",
     "agent tiers",
+    "profile self-test",
+    "conformance self-test",
+    "smoke self-test",
+    "elevated-smoke self-test",
     "scripts unit tests",
     "toolchain",
 ]
@@ -208,7 +212,7 @@ class CheckAllTests(unittest.TestCase):
             cwd=ROOT / "scripts",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("check-all: 14 gate(s) ok", proc.stdout)
+        self.assertIn("check-all: 18 gate(s) ok", proc.stdout)
         self.assertTrue((self.log_dir / "gate-results.json").is_file())
         seen = []
         for line in proc.stdout.splitlines():
@@ -234,7 +238,7 @@ class CheckAllTests(unittest.TestCase):
                     "-GateOverridesJson", str(ov),
                 ])
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-                self.assertIn("check-all: 1 of 14 gate(s) FAILED", proc.stdout)
+                self.assertIn("check-all: 1 of 18 gate(s) FAILED", proc.stdout)
                 self.assertIn(f"--- {gate}: last 25 lines of", proc.stdout)
                 self.assertIn("line-40", proc.stdout)
                 self.assertNotIn("line-1\n", proc.stdout)
@@ -251,7 +255,7 @@ class CheckAllTests(unittest.TestCase):
             "-GateOverridesJson", str(ov),
         ])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("check-all: 9 gate(s) ok, 5 skipped (-SkipBuild)", proc.stdout)
+        self.assertIn("check-all: 13 gate(s) ok, 5 skipped (-SkipBuild)", proc.stdout)
         for g in SKIP_BUILD_GATES:
             self.assertRegex(proc.stdout, rf"{re.escape(g)}\s+skipped\s+0\.0s\s+-SkipBuild")
 
@@ -470,7 +474,7 @@ class CheckAllTests(unittest.TestCase):
             "-GateOverridesJson", str(ov),
         ])
         self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
-        self.assertIn("check-all: 9 gate(s) ok, 5 skipped (-SkipBuild)", good.stdout)
+        self.assertIn("check-all: 13 gate(s) ok, 5 skipped (-SkipBuild)", good.stdout)
         self.assertRegex(good.stdout, r"brand assets\s+ok")
 
     def test_brand_check_fails_when_expected_asset_omitted_or_unexpected(self):

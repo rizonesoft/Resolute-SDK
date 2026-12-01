@@ -934,10 +934,13 @@ def repro_check(root: Path) -> int:
         # deterministic (review round 1).
         for exe in exes:
             exe.unlink(missing_ok=True)
-        trees = [root / "build" / "release", root / "build" / "debug"]
-        ext = root / "extensions"
-        if ext.is_dir():
-            trees += [d / "build" for d in ext.iterdir() if d.is_dir()]
+        if cfg.get("build_dirs"):
+            trees = [root / rel for rel in cfg["build_dirs"]]
+        else:
+            trees = [root / "build" / "release", root / "build" / "debug"]
+            ext = root / "extensions"
+            if ext.is_dir():
+                trees += [d / "build" for d in ext.iterdir() if d.is_dir()]
         import stat as _stat
         import time
 
