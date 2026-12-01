@@ -20,6 +20,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import os as _os
 import re
 import shutil
 import struct
@@ -247,9 +248,10 @@ def _eval_cmake_cond(args: list[str], cmake_vars: dict[str, str]) -> str:
 
 def _query_cmake_codemodel(
     root: Path, tools: dict, build_dirs: list[str] | None = None
-) -> tuple[dict[str, str], set[str], set[str]] | None:
-    """Read authoritative configured targets from CMake File API codemodel-v2 when a real
-    configured CMake build tree exists under root; returns None for unconfigured synthetic fixtures."""
+) -> tuple[dict[str, str], set[str], set[str], bool] | None:
+    """Read authoritative Release configured targets from CMake File API codemodel-v2 when a real
+    configured CMake build tree exists under root; returns (prod_exes, test_exes, test_dlls, exact_paths)
+    or None for unconfigured synthetic fixtures."""
     root_res = root.resolve()
     cand_dirs: list[Path] = []
     seen_bd: set[Path] = set()
@@ -281,11 +283,44 @@ def _query_cmake_codemodel(
     if not cmake_exe.is_file():
         which_cm = shutil.which("cmake")
         cmake_exe = Path(which_cm) if which_cm else None
+
+    # Filter candidate build dirs to those belonging to root_res and prefer Release over non-Release
+    # (skipping Debug-only single-config trees when selecting the Release shipping inventory).
+    release_cands: list[tuple[int, Path]] = []
     for bdir in cand_dirs:
         cache_text = (bdir / "CMakeCache.txt").read_text(errors="replace")
         home_m = re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.+)$", cache_text, re.MULTILINE)
         if not home_m or norm_cmp(str(Path(home_m.group(1).strip()).resolve())) != root_cmp:
             continue
+        bt_m = re.search(r"^CMAKE_BUILD_TYPE:[^=]*=(.*)$", cache_text, re.MULTILINE)
+        btype = bt_m.group(1).strip().lower() if bt_m else ""
+        if btype == "debug":
+            continue
+        priority = 0 if btype == "release" else 1
+        release_cands.append((priority, bdir))
+    release_cands.sort(key=lambda item: item[0])
+
+    # Compute latest mtime of any CMakeLists.txt under root_res (excluding build/vcs/external dirs)
+    # so editing a nested CMakeLists.txt triggers a fresh File API query.
+    _skip_mtime = {".git", "sdk", "reskit", "third_party", "external"}
+    newest_cmake_src_mtime = 0.0
+    cand_dir_cmps = {norm_cmp(str(d)) for d in cand_dirs}
+    for dirpath, dirnames, filenames in _os.walk(root_res):
+        dp_cmp = norm_cmp(str(Path(dirpath).resolve()))
+        if dp_cmp in cand_dir_cmps:
+            dirnames[:] = []
+            continue
+        dirnames[:] = [d for d in dirnames if d.lower() not in _skip_mtime]
+        if "CMakeLists.txt" in filenames:
+            cm_fp = Path(dirpath) / "CMakeLists.txt"
+            try:
+                mt = cm_fp.stat().st_mtime
+            except OSError as exc:
+                raise Refusal(f"could not stat CMake input {cm_fp}: {exc}") from None
+            if mt > newest_cmake_src_mtime:
+                newest_cmake_src_mtime = mt
+
+    for _prio, bdir in release_cands:
         reply_dir = bdir / ".cmake" / "api" / "v1" / "reply"
         cm_files = sorted(reply_dir.glob("codemodel-v2-*.json")) if reply_dir.is_dir() else []
         need_query = not cm_files
@@ -293,7 +328,7 @@ def _query_cmake_codemodel(
             newest_m = cm_files[-1].stat().st_mtime
             if (bdir / "CMakeCache.txt").stat().st_mtime > newest_m:
                 need_query = True
-            elif (root_res / "CMakeLists.txt").is_file() and (root_res / "CMakeLists.txt").stat().st_mtime > newest_m:
+            elif newest_cmake_src_mtime > newest_m:
                 need_query = True
         if need_query:
             if cmake_exe is None:
@@ -327,11 +362,15 @@ def _query_cmake_codemodel(
         configs = cm_data.get("configurations") or []
         if not configs:
             raise Refusal(f"CMake File API codemodel-v2 reply in {bdir} contains no configurations")
+        chosen_cfg = next(
+            (c for c in configs if str(c.get("name") or "").strip().lower() == "release"),
+            configs[0],
+        )
         prod_exes: dict[str, str] = {}
         test_exes: set[str] = set()
         test_dlls: set[str] = set()
         skip_ext = frozenset({"sdk", "third_party", "external", "_deps"})
-        for tref in configs[0].get("targets") or []:
+        for tref in chosen_cfg.get("targets") or []:
             jf = tref.get("jsonFile")
             if not jf:
                 raise Refusal(f"CMake File API codemodel-v2 target entry missing jsonFile in {bdir}")
@@ -355,16 +394,26 @@ def _query_cmake_codemodel(
                 continue
             in_test = any(p in _TEST_SUBDIRS for p in parts_low)
             cm_loc = (rel_from_root / "CMakeLists.txt").as_posix() if rel_from_root.parts else "CMakeLists.txt"
-            art_stems = {Path(str(a.get("path") or "")).stem.lower() for a in (tdata.get("artifacts") or []) if a.get("path")}
+            art_rels: set[str] = set()
+            for a in tdata.get("artifacts") or []:
+                raw_ap = str(a.get("path") or "").strip()
+                if not raw_ap:
+                    continue
+                ap = Path(raw_ap)
+                resolved_ap = ap.resolve() if ap.is_absolute() else (bdir / ap).resolve()
+                try:
+                    art_rels.add(norm_cmp(resolved_ap.relative_to(root_res).as_posix()))
+                except ValueError:
+                    continue
             if in_test:
                 if ttype == "EXECUTABLE":
-                    test_exes.update(art_stems if art_stems else {tname.lower()})
+                    test_exes.update(art_rels)
                 elif ttype in {"SHARED_LIBRARY", "MODULE_LIBRARY"}:
-                    test_dlls.update(art_stems if art_stems else {tname.lower()})
+                    test_dlls.update(art_rels)
             else:
                 if ttype == "EXECUTABLE":
                     prod_exes[tname] = cm_loc
-        return prod_exes, test_exes, test_dlls
+        return prod_exes, test_exes, test_dlls, True
     return None
 
 
@@ -492,11 +541,12 @@ def _evaluate_cmake_tree(
 
 def _discover_cmake_targets(
     root: Path, tools: dict, start_files: list[Path], build_dirs: list[str] | None = None
-) -> tuple[dict[str, str], set[str], set[str]]:
+) -> tuple[dict[str, str], set[str], set[str], bool]:
     cm_model = _query_cmake_codemodel(root, tools, build_dirs=build_dirs)
     if cm_model is not None:
         return cm_model
-    return _evaluate_cmake_tree(root, start_files)
+    prod_exes, test_exes, test_dlls = _evaluate_cmake_tree(root, start_files)
+    return prod_exes, test_exes, test_dlls, False
 CLAUSE_RE = re.compile(
     r"^\|\s*(C\d+)\s*\|\s*(universal|repair)\s*\|\s*([a-z]+)\s*\|([^|]*)\|([^|]*)\|\s*(D\d\d T\d\d \u00a7\d+)\s*\|?"
 )
@@ -618,7 +668,7 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=No
             problems.append(f"declared CMakeLists file is missing: {f.relative_to(root).as_posix()}")
             continue
         existing_cm.append(f)
-    found, _test_exes, _test_dlls = _discover_cmake_targets(root, tools, existing_cm, build_dirs=build_dirs)
+    found, _test_exes, _test_dlls, _exact = _discover_cmake_targets(root, tools, existing_cm, build_dirs=build_dirs)
     registered = {spec["target"]: name for name, spec in tools.items()}
     for target, where in sorted(found.items()):
         if target not in registered:
@@ -648,22 +698,31 @@ def shipped_set_problems(root: Path, tools: dict, test_artifacts=None, build_dir
     valid_test_artifacts: set[str] = set()
     if test_artifacts:
         root_cm = root / "CMakeLists.txt"
-        _prod, test_exe_targets, test_lib_targets = _discover_cmake_targets(
+        _prod, test_exe_targets, test_lib_targets, exact_paths = _discover_cmake_targets(
             root, tools, [root_cm] if root_cm.is_file() else [], build_dirs=build_dirs
         )
         for rel in sorted(test_artifacts):
             p = Path(rel)
-            stem = p.stem.lower()
             suffix = p.suffix.lower()
-            if suffix == ".exe":
-                matched = stem in test_exe_targets
-            elif suffix == ".dll":
-                candidates = {stem}
-                if stem.startswith("lib"):
-                    candidates.add(stem[3:])
-                matched = bool(candidates & test_lib_targets)
+            if exact_paths:
+                rel_key = norm_cmp(rel)
+                if suffix == ".exe":
+                    matched = rel_key in test_exe_targets
+                elif suffix == ".dll":
+                    matched = rel_key in test_lib_targets
+                else:
+                    matched = False
             else:
-                matched = False
+                stem = p.stem.lower()
+                if suffix == ".exe":
+                    matched = stem in test_exe_targets
+                elif suffix == ".dll":
+                    candidates = {stem}
+                    if stem.startswith("lib"):
+                        candidates.add(stem[3:])
+                    matched = bool(candidates & test_lib_targets)
+                else:
+                    matched = False
             if matched:
                 valid_test_artifacts.add(norm_cmp(rel))
             else:
