@@ -83,12 +83,8 @@ def normalize_rel_path(value: object, field: str) -> str:
     return PurePosixPath(*parts).as_posix()
 
 
-def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -> bool:
-    """Refuse any build_dir that traverses a symlink/junction or contains git-tracked files.
-
-    Returns True when an external GIT_INDEX_FILE matched ambiguously across nested repos so
-    repro_check preserves any pre-existing executable via backup and restore, or False otherwise.
-    """
+def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -> None:
+    """Refuse any build_dir that traverses a symlink/junction or contains git-tracked files."""
     norm = normalize_rel_path(rel_path, field)
     root_real = consumer_root.resolve()
     cur = root_real
@@ -121,13 +117,6 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                 f"{field}: refusing destructive cleanup while {env_k} is set in the environment; "
                 "unset it before running --repro-check"
             )
-    has_obj_override = any(
-        env_k.upper() in {
-            "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_COMMON_DIR", "GIT_NAMESPACE",
-        } and env_v
-        for env_k, env_v in os.environ.items()
-    )
     # Walk upward from the target across all enclosing Git repos and inspect staged
     # regular-file entries (mode != 160000 gitlink). Skipping 160000 gitlinks prevents
     # a superproject submodule entry from blocking untracked builds inside the submodule,
@@ -135,7 +124,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
     probe_start = resolved if resolved.is_dir() else resolved.parent
     git_roots = [p for p in (probe_start, *probe_start.parents) if (p / ".git").exists()]
     if not git_roots:
-        return False
+        return
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     norm_cmp = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
     git_env = {
@@ -163,29 +152,11 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                 continue
             seen.add(cand_res)
             # Offer every existing alternate index candidate to every enclosing repo (including
-            # temporary indexes placed inside a superproject's .git directory).
+            # temporary indexes placed inside a superproject's .git directory) and fail closed
+            # on any matching non-gitlink entry so no staged executable edit can ever be deleted.
             out.append(str(cand_res))
         return out
 
-    def _any_blob_in_repo(g_root: Path, oids: list[str], *, on_error: bool) -> bool:
-        if not oids:
-            return False
-        unique_oids = sorted(set(oids))
-        proc_chk = subprocess.run(
-            ["git", "-C", str(g_root), "cat-file", "--batch-check=%(objecttype)"],
-            input=("\n".join(unique_oids) + "\n").encode("utf-8"),
-            env=git_env,
-            capture_output=True,
-            creationflags=creationflags,
-        )
-        if proc_chk.returncode != 0:
-            return on_error
-        lines = proc_chk.stdout.decode("utf-8", errors="replace").splitlines()
-        if len(lines) != len(unique_oids):
-            return on_error
-        return any("missing" not in line for line in lines)
-
-    ambiguous_alt = False
     for git_root in git_roots:
         try:
             git_rel = resolved.relative_to(git_root).as_posix()
@@ -193,10 +164,10 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             continue
         target_c = norm_cmp(git_rel)
         target_prefix = target_c + "/"
-        q_envs: list[tuple[dict[str, str], bool]] = [(git_env, False)]
+        q_envs: list[dict[str, str]] = [git_env]
         for alt_path in _alt_indexes_for(git_root):
-            q_envs.append(({**git_env, "GIT_INDEX_FILE": alt_path}, True))
-        for q_env, is_alt in q_envs:
+            q_envs.append({**git_env, "GIT_INDEX_FILE": alt_path})
+        for q_env in q_envs:
             proc = subprocess.run(
                 ["git", "-C", str(git_root), "ls-files", "-s", "-z"],
                 env=q_env,
@@ -209,37 +180,22 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                     f"{field}: unable to verify git-tracked status for {git_rel!r} ({err or 'git ls-files failed'})"
                 )
             tracked: list[str] = []
-            matched_oids: list[str] = []
             for raw_rec in proc.stdout.decode("utf-8", errors="replace").split("\0"):
                 if not raw_rec or "\t" not in raw_rec:
                     continue
                 meta, entry = raw_rec.split("\t", 1)
-                parts = meta.split(" ")
-                mode = parts[0]
+                mode = meta.split(" ", 1)[0]
                 if mode == "160000":
                     continue
                 e_c = norm_cmp(entry)
                 if e_c == target_c or e_c.startswith(target_prefix) or target_c.startswith(e_c + "/"):
                     tracked.append(entry)
-                    if len(parts) >= 2 and parts[1]:
-                        matched_oids.append(parts[1])
             if tracked:
-                other_roots = [r for r in git_roots if r != git_root]
-                if (
-                    is_alt
-                    and other_roots
-                    and not has_obj_override
-                    and not _any_blob_in_repo(git_root, matched_oids, on_error=True)
-                    and any(_any_blob_in_repo(other, matched_oids, on_error=False) for other in other_roots)
-                ):
-                    ambiguous_alt = True
-                    continue
                 sample = ", ".join(tracked[:3])
                 more = f" (+{len(tracked) - 3} more)" if len(tracked) > 3 else ""
                 raise ConfigError(
                     f"{field}: {rel_path!r} contains git-tracked file(s) ({sample}{more}); refusing to delete tracked assets"
                 )
-    return ambiguous_alt
 
 
 def assert_inside_root(consumer_root: Path, rel_path: str, field: str) -> Path:
