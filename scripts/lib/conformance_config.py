@@ -160,7 +160,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             seen.add(cand_res)
             # Offer every existing alternate index candidate to every enclosing repo (including
             # temporary indexes placed inside a superproject's .git directory). Cross-repo
-            # disambiguation uses positive object-store + path-existence proof below.
+            # disambiguation uses matched-blob presence in enclosing object stores below.
             out.append(str(cand_res))
         return out
 
@@ -220,9 +220,8 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                     if len(parts) >= 2 and parts[1]:
                         matched_oids.append(parts[1])
             if tracked:
-                # Only skip a matching alternate-index entry when positive proof shows another
-                # enclosing repo owns both the matched blob(s) AND the matching path(s) on disk,
-                # while this repo lacks the matched blob(s). Lookup errors fail closed (on_error=True
+                # Only skip a matching alternate-index entry when another enclosing repo holds the
+                # matched blob(s) while this repo lacks them (lookup errors fail closed: on_error=True
                 # for git_root, on_error=False for other repos).
                 other_roots = [r for r in git_roots if r != git_root]
                 if (
@@ -230,11 +229,7 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                     and other_roots
                     and not has_obj_override
                     and not _any_blob_in_repo(git_root, matched_oids, on_error=True)
-                    and any(
-                        _any_blob_in_repo(other, matched_oids, on_error=False)
-                        and all((other / Path(*e.split("/"))).exists() for e in tracked)
-                        for other in other_roots
-                    )
+                    and any(_any_blob_in_repo(other, matched_oids, on_error=False) for other in other_roots)
                 ):
                     continue
                 sample = ", ".join(tracked[:3])
