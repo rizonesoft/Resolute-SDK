@@ -266,7 +266,10 @@ def _query_cmake_codemodel(
         except ValueError:
             raise Refusal(f"release_build_dir '{release_build_dir}' escapes consumer root") from None
         if not (rbd_p.is_dir() and (rbd_p / "CMakeCache.txt").is_file()):
-            return None
+            raise Refusal(
+                f"release_build_dir '{release_build_dir}' has no configured CMakeCache.txt; "
+                "configure that Release build tree or update release_build_dir in conformance.json"
+            )
         seen_bd.add(rbd_p)
         cand_dirs.append(rbd_p)
     else:
@@ -322,6 +325,11 @@ def _query_cmake_codemodel(
             if btype != "release":
                 continue
         release_cands.append(bdir)
+    if release_build_dir and not release_cands:
+        raise Refusal(
+            f"release_build_dir '{release_build_dir}' is not a Release CMake build tree for {root_res}; "
+            "configure it as Release or update release_build_dir in conformance.json"
+        )
     if len(release_cands) > 1:
         names = ", ".join(bd.relative_to(root_res).as_posix() for bd in release_cands)
         raise Refusal(

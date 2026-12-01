@@ -2416,6 +2416,17 @@ class SmokeCliTests(unittest.TestCase):
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         r_mig_ok = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertEqual(r_mig_ok.returncode, 0, r_mig_ok.stdout + r_mig_ok.stderr)
+        # Stale release_build_dir (missing CMakeCache.txt or non-Release Debug tree) MUST fail closed naming release_build_dir (#4).
+        cfg["release_build_dir"] = "out/stale_missing_release"
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r_stale_rbd = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_stale_rbd.returncode, 0, r_stale_rbd.stdout + r_stale_rbd.stderr)
+        self.assertIn("release_build_dir", r_stale_rbd.stdout + r_stale_rbd.stderr)
+        cfg["release_build_dir"] = "out/debug"
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r_dbg_rbd = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_dbg_rbd.returncode, 0, r_dbg_rbd.stdout + r_dbg_rbd.stderr)
+        self.assertIn("release_build_dir", r_dbg_rbd.stdout + r_dbg_rbd.stderr)
         shutil.rmtree(old_rel)
         shutil.rmtree(rwdi_dir)
         cfg["build_dirs"] = ["out/debug", "out/release"]
