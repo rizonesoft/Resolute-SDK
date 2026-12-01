@@ -20,7 +20,7 @@ Exit codes:
   0  every server that ran finished, with no diagnostic at or above its threshold
   1  a diagnostic at or above a server's threshold, or a server that is failed or partial
   2  bad usage, an unknown server, a git command that failed, or a table that does not load
-  3  no requested server could check anything: each is missing, skipped or failed
+  3  a requested server with matching files is missing or skipped, or no requested server could check anything
 
 With `--json` every run that gets past its arguments prints one JSON document on standard output (`servers`,
 `diagnostics`, `failing`, `exit`, `error`), a refused run (exit 2) included: its `error` is the refusal.
@@ -95,12 +95,12 @@ def named_paths(root, names):
     return paths
 
 
-def exit_code(results, failing, require_all=False):
+def exit_code(results, failing):
     """The run's exit, from its results alone (the same whatever the output form)."""
     statuses = [result["status"] for result in results]
     if statuses and all(status in ("missing", "skipped", "failed") for status in statuses):
         return 3
-    if require_all and any(status in ("missing", "skipped") for status in statuses):
+    if any(status in ("missing", "skipped") for status in statuses):
         return 3
     if failing or any(status in ("failed", "partial") for status in statuses):
         return 1
@@ -162,8 +162,6 @@ def build_parser():
                         help="seconds a server gets for the whole run (default: 240)")
     parser.add_argument("--root", default=None,
                         help="project root holding .conclave/lsp.json and input paths (default: repository root)")
-    parser.add_argument("--require-all", action="store_true",
-                        help="exit 3 if any requested server with matching files is missing or skipped")
     parser.add_argument("--json", action="store_true", help="print the report as one JSON document")
     parser.add_argument("--verbose", action="store_true", help="show the end of each server's standard error")
     return parser
@@ -205,8 +203,12 @@ def main(argv=None, root=None):
     failing = [row for row in rows
                if rank[row["severity"]] <= rank[args.severity or servers[row["server"]]["severity"]]]
     rows.sort(key=lambda row: (row["server"], rank[row["severity"]], row["file"], row["line"]))
-    code = exit_code(results, failing, require_all=args.require_all)
+    code = exit_code(results, failing)
     if args.json:
+        if args.verbose:
+            for result in results:
+                if result["stderr"].strip():
+                    print(f"{result['name']:14} standard error (its end):\n{result['stderr'].strip()}", file=sys.stderr)
         print(json.dumps(document(results, rows, len(failing), code), indent=2))
     else:
         if not paths:

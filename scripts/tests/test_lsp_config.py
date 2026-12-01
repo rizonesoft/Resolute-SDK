@@ -385,7 +385,7 @@ class LspConfigTest(unittest.TestCase):
                 self.assertIn(f"clangd version {expected_version}", combined_verbose)
                 self.assertIn("build/debug/compile_commands.json", combined_verbose)
 
-                # --require-all must fail nonzero (exit 3) when either configured server is unavailable.
+                # Combined --all invocation must fail nonzero (exit 3) when either configured server is unavailable.
                 missing_cfg = json.loads((proj / ".conclave" / "lsp.json").read_text(encoding="utf-8"))
                 for entry in missing_cfg["servers"]:
                     if entry["name"] == "basedpyright":
@@ -398,7 +398,6 @@ class LspConfigTest(unittest.TestCase):
                         "--root",
                         str(proj),
                         "--all",
-                        "--require-all",
                         "--settle",
                         "1",
                         "--json",
@@ -407,7 +406,7 @@ class LspConfigTest(unittest.TestCase):
                     ],
                     timeout=90,
                 )
-                self.assertEqual(missing_cli.returncode, 3, f"--require-all must exit 3 when basedpyright is missing:\n{missing_cli.stdout}\n{missing_cli.stderr}")
+                self.assertEqual(missing_cli.returncode, 3, f"--all must exit 3 when basedpyright is missing:\n{missing_cli.stdout}\n{missing_cli.stderr}")
                 missing_doc = json.loads(missing_cli.stdout)
                 self.assertEqual(missing_doc["servers"]["clangd"]["status"], "ok")
                 self.assertEqual(missing_doc["servers"]["basedpyright"]["status"], "missing")
@@ -431,10 +430,10 @@ class LspConfigTest(unittest.TestCase):
                 sys.executable,
                 str(SCRIPTS / "lsp-diagnostics.py"),
                 "--all",
-                "--require-all",
                 "--settle",
                 "1",
                 "--json",
+                "--verbose",
                 "shared/resolute-ui/src/theme.cpp",
                 "scripts/todo-graph.py",
             ],
@@ -448,24 +447,10 @@ class LspConfigTest(unittest.TestCase):
             self.assertEqual(doc["servers"][srv]["unanswered"], [])
         self.assertEqual(doc["failing"], 0)
 
-        verbose = run_cmd(
-            [
-                sys.executable,
-                str(SCRIPTS / "lsp-diagnostics.py"),
-                "--server",
-                "clangd",
-                "--settle",
-                "1",
-                "--verbose",
-                "shared/resolute-ui/src/theme.cpp",
-            ],
-            timeout=120,
-        )
-        self.assertEqual(verbose.returncode, 0, f"SDK verbose clangd failed:\n{verbose.stdout}\n{verbose.stderr}")
-        combined = (verbose.stdout + verbose.stderr).replace("\\", "/")
-        self.assertIn(f"clangd version {expected_version}", combined)
-        self.assertIn("build/debug/compile_commands.json", combined)
-        self.assertIn("shared/resolute-ui/src/theme.cpp", combined)
+        verbose_err = both.stderr.replace("\\", "/")
+        self.assertIn(f"clangd version {expected_version}", verbose_err)
+        self.assertIn("build/debug/compile_commands.json", verbose_err)
+        self.assertIn("shared/resolute-ui/src/theme.cpp", verbose_err)
 
 
 if __name__ == "__main__":

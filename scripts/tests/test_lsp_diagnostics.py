@@ -567,9 +567,9 @@ class CommandLineTests(CommandLine):
         self.server("refusing", behaviour={"init": "error"})
         self.server("half", behaviour={"skip": ["b.py"]})
         a, b = self.file("a.py"), self.file("b.py")
-        # One missing among two: the other's result decides.
+        # One missing among two: fail closed (exit 3) so a missing server never passes silently.
         code, _text, err, report = self.both_forms("--server", "good", "--server", "absent", a.name)
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 3)
         self.assertIn("absent         SKIPPED -- not installed. Install: npm install -g absent", err)
         self.assertEqual(report["servers"]["absent"]["status"], "missing")
         # Nothing could check anything.
