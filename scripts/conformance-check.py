@@ -390,22 +390,23 @@ def eval_layout(root: Path, tool, spec, ctx):
     """C23: no shared-layer file in a tool, no tool file in a layer."""
     problems = []
     src = root / spec["source_dir"]
-    if src.is_dir():
-        for f in sorted(p for p in src.rglob("*") if p.is_file()):
-            if "build" in f.parts or f.suffix.lower() not in SOURCE_SUFFIXES:
-                continue
-            rel_posix = f.relative_to(root).as_posix()
-            # Shared layers themselves (src/framework/, src/repair/) are allowed
-            # to hold framework-named files; tool sources directly under src/ or
-            # extensions/<Tool>/ are not.
-            if rel_posix.startswith(("src/framework/", "src/repair/")):
-                continue
-            stem = f.stem.lower()
-            if stem in SHARED_BASENAMES:
-                problems.append(
-                    f"{rel_posix} carries a shared-layer name "
-                    f"('{f.stem}') in a tool tree"
-                )
+    if not src.is_dir():
+        return ("FAIL", f"declared source_dir {spec['source_dir']!r} is missing")
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
+        if "build" in f.parts or f.suffix.lower() not in SOURCE_SUFFIXES:
+            continue
+        rel_posix = f.relative_to(root).as_posix()
+        # Shared layers themselves (src/framework/, src/repair/) are allowed
+        # to hold framework-named files; tool sources directly under src/ or
+        # extensions/<Tool>/ are not.
+        if rel_posix.startswith(("src/framework/", "src/repair/")):
+            continue
+        stem = f.stem.lower()
+        if stem in SHARED_BASENAMES:
+            problems.append(
+                f"{rel_posix} carries a shared-layer name "
+                f"('{f.stem}') in a tool tree"
+            )
     for layer in ("src/framework", "src/repair"):
         base = root / layer
         if not base.is_dir():
@@ -432,8 +433,9 @@ def eval_generated_values(root: Path, tool, spec, ctx):
     Generated inputs (.rc.in templates) are the mechanism, exempt."""
     hits = []
     src = root / spec["source_dir"]
-    if src.is_dir():
-        for f in sorted(p for p in src.rglob("*") if p.is_file()):
+    if not src.is_dir():
+        return ("FAIL", f"declared source_dir {spec['source_dir']!r} is missing")
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
             if "build" in f.parts or f.name.endswith(".in"):
                 continue
             if f.suffix.lower() not in SOURCE_SUFFIXES | {".rc", ".txt", ".md"}:
@@ -1009,7 +1011,7 @@ def repro_check(root: Path) -> int:
         if proc.returncode != 0:
             raise Refusal(f"release build failed during repro check:\n{proc.stdout[-800:]}{proc.stderr[-400:]}")
         return {
-            exe.name: hashlib.sha256(exe.read_bytes()).hexdigest() for exe in exes
+            exe.relative_to(root).as_posix(): hashlib.sha256(exe.read_bytes()).hexdigest() for exe in exes
         }
 
     first = build_and_hash()

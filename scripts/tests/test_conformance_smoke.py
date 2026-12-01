@@ -999,6 +999,23 @@ class SmokeCliTests(unittest.TestCase):
         loaded = cc.load_conformance_config(c_case)
         self.assertEqual(_CONF_MOD.shipped_set_problems(c_case, loaded["tools"]), [])
 
+        # Duplicate shipped paths (including case-only duplicates on Windows) are refused.
+        cfg_dup = json.loads((c_case / "conformance.json").read_text(encoding="utf-8"))
+        cfg_dup["tools"]["WidgetTool"]["shipped"].append("BUILD/RELEASE/BIN/WidgetTool.exe")
+        (c_case / "conformance.json").write_text(json.dumps(cfg_dup), encoding="utf-8")
+        with self.assertRaises(cc.ConfigError) as ctx_dup:
+            cc.load_conformance_config(c_case)
+        self.assertIn("duplicate shipped path", str(ctx_dup.exception))
+
+        # Missing declared source_dir fails C23 instead of passing silently.
+        c_nosrc = self.tmp / "missing-src-dir"
+        _make_consumer_fixture(c_nosrc)
+        shutil.rmtree(c_nosrc / "src")
+        spec_nosrc = cc.load_conformance_config(c_nosrc)["tools"]["WidgetTool"]
+        verdict_nosrc, detail_nosrc = _CONF_MOD.eval_layout(c_nosrc, "WidgetTool", spec_nosrc, {})
+        self.assertEqual(verdict_nosrc, "FAIL")
+        self.assertIn("is missing", detail_nosrc)
+
         # #9: bogus source_commit fails check_owners_freshness against a git todo_root.
         prof_mod = _load_module("sdk_profile_check_prov_test", PROFILE_SCRIPT)
         snap = json.loads((SDK_ROOT / "docs" / "conformance-owners.json").read_text(encoding="utf-8"))

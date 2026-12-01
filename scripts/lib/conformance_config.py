@@ -257,9 +257,15 @@ def load_conformance_config(
         if not isinstance(raw_shipped, list) or not raw_shipped:
             raise ConfigError(f"{where}.shipped: must be a non-empty list of relative paths")
         shipped: list[str] = []
+        seen_shipped: set[str] = set()
+        ship_cmp = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
         for idx, item in enumerate(raw_shipped):
             rel = normalize_rel_path(item, f"{where}.shipped[{idx}]")
             assert_inside_root(root, rel, f"{where}.shipped[{idx}]")
+            key = ship_cmp(rel)
+            if key in seen_shipped:
+                raise ConfigError(f"{where}.shipped[{idx}]: duplicate shipped path {rel!r}")
+            seen_shipped.add(key)
             shipped.append(rel)
         if exe not in shipped:
             raise ConfigError(f"{where}.shipped: must include exe {exe!r}")
