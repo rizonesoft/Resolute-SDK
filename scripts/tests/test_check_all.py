@@ -546,9 +546,13 @@ class CheckAllTests(unittest.TestCase):
         self.assertIn("CAUGHT_IMPORT_ERROR", r_lib.stdout)
         self.assertIn(expected_req, r_lib.stdout)
 
-        # 2. Running brand/build.py --check from a subdirectory (scripts/) still prints the resolved requirements.txt path.
+        # 2. Running brand/build.py --check from a subdirectory or a path containing spaces prints a
+        # properly quoted PowerShell command naming the exact interpreter and resolved requirements.txt.
+        space_fixture = self.tmp / "sdk with spaces" / "brand"
+        shutil.copytree(ROOT / "brand", space_fixture)
+        space_req = str((space_fixture / "requirements.txt").resolve())
         r_sub = subprocess.run(
-            [sys.executable, "-B", "-S", "../brand/build.py", "--check"],
+            [sys.executable, "-B", "-S", str(space_fixture / "build.py"), "--check"],
             cwd=ROOT / "scripts",
             capture_output=True,
             text=True,
@@ -558,15 +562,33 @@ class CheckAllTests(unittest.TestCase):
             creationflags=creationflags,
         )
         self.assertEqual(r_sub.returncode, 1, r_sub.stdout + r_sub.stderr)
-        self.assertIn(expected_req, r_sub.stderr)
-        self.assertIn(str(Path(sys.executable).resolve()), r_sub.stderr)
+        expected_ps_cmd = f'& "{Path(sys.executable).resolve()}" -m pip install -r "{space_req}"'
+        self.assertIn(expected_ps_cmd, r_sub.stderr)
 
-        # 3. Failing PATH python stub (like the Windows Store alias) is skipped by check-all.ps1 in favor of
-        # reskit/python/python.exe, which then emits brandkit's actionable stdlib-only diagnostic.
+        # 3. A working interpreter inside Microsoft\WindowsApps IS selected by check-all.ps1 (probed, not
+        # skipped by path), while a failing Store alias falls back to reskit/python/python.exe.
+        winapps_ok = self.tmp / "Microsoft" / "WindowsApps"
+        winapps_ok.mkdir(parents=True)
+        (winapps_ok / "python.cmd").write_text(f'@"{Path(sys.executable).resolve()}" %*\r\n', encoding="utf-8")
+        mapping_ok = self._pass_overrides()
+        del mapping_ok["brand assets"]
+        ov_ok = self._write_overrides(mapping_ok)
+        proc_ok = run_pwsh(
+            [
+                "-File", str(CHECK_ALL),
+                "-SkipBuild",
+                "-LogDir", str(self.tmp / "winapps-ok-logs"),
+                "-GateOverridesJson", str(ov_ok),
+            ],
+            env={"PATH": str(winapps_ok) + os.pathsep + r"C:\Windows\System32" + os.pathsep + r"C:\Program Files\PowerShell\7"},
+        )
+        self.assertEqual(proc_ok.returncode, 0, proc_ok.stdout + proc_ok.stderr)
+        self.assertRegex(proc_ok.stdout, r"brand assets\s+ok")
+
         reskit_py = ROOT / "reskit" / "python" / "python.exe"
         if reskit_py.is_file():
-            fake_bin = self.tmp / "fake-store-alias"
-            fake_bin.mkdir()
+            fake_bin = self.tmp / "failing-apps" / "Microsoft" / "WindowsApps"
+            fake_bin.mkdir(parents=True)
             (fake_bin / "python.cmd").write_text("@exit /b 9009\r\n", encoding="utf-8")
             (fake_bin / "python3.cmd").write_text("@exit /b 9009\r\n", encoding="utf-8")
             (fake_bin / "py.cmd").write_text("@exit /b 9009\r\n", encoding="utf-8")
@@ -587,7 +609,7 @@ class CheckAllTests(unittest.TestCase):
             self.assertIn("resvg_py", proc.stdout)
             self.assertIn("pillow", proc.stdout)
             self.assertIn("reskit", proc.stdout.lower())
-            self.assertIn(expected_req, proc.stdout)
+            self.assertIn(f'"{expected_req}"', proc.stdout)
 
     def test_workflow_triggers_and_pinned_actions(self):
         text = WORKFLOW.read_text(encoding="utf-8")

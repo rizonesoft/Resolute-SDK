@@ -44,7 +44,9 @@ class BrandDependencyError(ImportError):
             lines.append(
                 "  cause      : reskit/python/python.exe is stdlib-only (no pip). Install a package-capable Python on PATH, then run:"
             )
-        lines.append(f"  fix        : python -m pip install -r {requirements_path}")
+            lines.append(f'  fix        : python -m pip install -r "{requirements_path}"')
+        else:
+            lines.append(f'  fix        : & "{interpreter}" -m pip install -r "{requirements_path}"')
         super().__init__("\n".join(lines))
 
 

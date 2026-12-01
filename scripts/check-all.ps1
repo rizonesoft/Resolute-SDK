@@ -114,7 +114,6 @@ function Resolve-WorkingPathPython {
         foreach ($cmd in $cmds) {
             $src = $cmd.Source
             if (-not $src) { continue }
-            if ($src -like '*\Microsoft\WindowsApps\*') { continue }
             try {
                 & $src -c 'import sys; sys.exit(0)' 2>$null | Out-Null
                 if ($LASTEXITCODE -eq 0) {
