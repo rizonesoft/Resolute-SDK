@@ -920,36 +920,58 @@ def repro_check(root: Path) -> int:
     exe_rels = [spec["exe"] for spec in cfg["tools"].values()]
     exes = [root / rel for rel in exe_rels]
     if cfg["build_command"]:
+        import os as _os
+
         build_cmd = list(cfg["build_command"])
         prog = build_cmd[0]
         p_prog = Path(prog)
         has_sep = ("/" in prog) or ("\\" in prog)
+        exts = (
+            [e.strip() for e in _os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e.strip()]
+            if sys.platform == "win32"
+            else [""]
+        )
+        exts_upper = {e.upper() for e in exts}
+
+        def _probe_exec(base: Path, *, allow_literal_fallback: bool) -> Path | None:
+            has_pathext = (base.suffix.upper() in exts_upper) if sys.platform == "win32" else bool(base.suffix)
+            candidates = [base] if has_pathext else [Path(str(base) + ext) for ext in exts]
+            for cand in candidates:
+                if cand.is_file():
+                    return cand.resolve()
+            if allow_literal_fallback and base.is_file():
+                return base.resolve()
+            return None
+
         if has_sep and not p_prog.is_absolute():
             try:
                 resolved_prog = _cc.assert_inside_root(root, prog, "build_command[0]")
             except _cc.ConfigError as exc:
                 raise Refusal(f"{exc}; existing builds left untouched") from None
-            if resolved_prog.is_file():
-                build_cmd[0] = str(resolved_prog)
-                exe_probe = resolved_prog
+            cand = _probe_exec(resolved_prog, allow_literal_fallback=True)
+            if cand is not None:
+                try:
+                    cand.relative_to(root.resolve())
+                except ValueError:
+                    raise Refusal(
+                        f"build_command[0]: {prog!r} resolves outside consumer root; existing builds left untouched"
+                    ) from None
+                build_cmd[0] = str(cand)
+                exe_probe = cand
             else:
                 exe_probe = None
         elif p_prog.is_absolute():
-            exe_probe = p_prog if p_prog.is_file() else None
+            cand = _probe_exec(p_prog, allow_literal_fallback=True)
+            if cand is not None:
+                build_cmd[0] = str(cand)
+                exe_probe = cand
+            else:
+                exe_probe = None
         else:
             # Resolve bare command names strictly from PATH directories (never cwd/checkout)
             # and substitute the absolute path so Windows CreateProcess cannot resolve a
             # shadowing executable from the consumer root.
-            import os as _os
-
             exe_probe = None
-            exts = (
-                [e.strip() for e in _os.environ.get("PATHEXT", ".COM;.EXE;.BAT;.CMD").split(";") if e.strip()]
-                if sys.platform == "win32"
-                else [""]
-            )
-            exts_upper = {e.upper() for e in exts}
-            has_pathext = (p_prog.suffix.upper() in exts_upper) if sys.platform == "win32" else bool(p_prog.suffix)
             for raw_dir in _os.environ.get("PATH", "").split(_os.pathsep):
                 d_str = raw_dir.strip().strip('"')
                 if not d_str or d_str in (".", "./", ".\\"):
@@ -957,13 +979,10 @@ def repro_check(root: Path) -> int:
                 d_path = Path(d_str)
                 if not d_path.is_dir():
                     continue
-                candidates = [d_path / prog] if has_pathext else [d_path / (prog + ext) for ext in exts]
-                for cand in candidates:
-                    if cand.is_file():
-                        exe_probe = cand.resolve()
-                        build_cmd[0] = str(exe_probe)
-                        break
-                if exe_probe is not None:
+                cand = _probe_exec(d_path / prog, allow_literal_fallback=False)
+                if cand is not None:
+                    exe_probe = cand
+                    build_cmd[0] = str(exe_probe)
                     break
         if not exe_probe:
             raise Refusal(

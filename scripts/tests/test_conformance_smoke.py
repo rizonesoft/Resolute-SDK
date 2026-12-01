@@ -1144,6 +1144,20 @@ class SmokeCliTests(unittest.TestCase):
         self.assertEqual(r_rel.returncode, 0, r_rel.stdout + r_rel.stderr)
         self.assertIn("repro identical across two clean builds", r_rel.stdout)
 
+        # Explicit relative and explicit absolute Windows builder paths without PATHEXT extension still resolve .cmd/.exe.
+        cfg_rel_noext = json.loads((c_rel_cmd / "conformance.json").read_text(encoding="utf-8"))
+        cfg_rel_noext["build_command"] = ["tools/build_it"]
+        (c_rel_cmd / "conformance.json").write_text(json.dumps(cfg_rel_noext), encoding="utf-8")
+        r_rel_noext = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_rel_cmd), "--repro-check"], cwd=self.third_cwd)
+        self.assertEqual(r_rel_noext.returncode, 0, r_rel_noext.stdout + r_rel_noext.stderr)
+        self.assertIn("repro identical across two clean builds", r_rel_noext.stdout)
+
+        cfg_rel_noext["build_command"] = [str(rel_builder.with_suffix("").resolve())]
+        (c_rel_cmd / "conformance.json").write_text(json.dumps(cfg_rel_noext), encoding="utf-8")
+        r_abs_noext = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_rel_cmd), "--repro-check"], cwd=self.third_cwd)
+        self.assertEqual(r_abs_noext.returncode, 0, r_abs_noext.stdout + r_abs_noext.stderr)
+        self.assertIn("repro identical across two clean builds", r_abs_noext.stdout)
+
         # Bare command name without PATHEXT (including dotted version names like tool.1.2) prefers
         # runnable PATHEXT (.cmd) over extensionless shell scripts and ignores checkout decoys.
         c_shadow = self.tmp / "repro-bare-no-shadow"
@@ -1405,6 +1419,46 @@ class SmokeCliTests(unittest.TestCase):
             f"unrelated external parent index falsely blocked child build: {r_ext_unrel.stdout + r_ext_unrel.stderr}",
         )
         self.assertIn("repro identical across two clean builds", r_ext_unrel.stdout)
+
+        # GIT_OBJECT_DIRECTORY + GIT_INDEX_FILE in a single checkout must fail closed and preserve local edits.
+        c_objdir = self.tmp / "repro-git-objdir"
+        obj_builder = c_objdir / "noop_build.py"
+        _make_consumer_fixture(c_objdir, build_command=[sys.executable, str(obj_builder)])
+        obj_builder.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        obj_exe = c_objdir / "build" / "release" / "bin" / "WidgetTool.exe"
+        obj_exe.write_bytes(b"OBJDIR-STAGED-V1")
+        gp_oi = subprocess.run(["git", "init"], cwd=c_objdir, capture_output=True, text=True, creationflags=creationflags)
+        self.assertEqual(gp_oi.returncode, 0, gp_oi.stdout + gp_oi.stderr)
+        alt_objdir = self.tmp / "alt-git-objects"
+        alt_objdir.mkdir()
+        alt_obj_idx = self.tmp / "alt-obj-staged.index"
+        env_objdir = dict(os.environ)
+        env_objdir["GIT_OBJECT_DIRECTORY"] = str(alt_objdir.resolve())
+        env_objdir["GIT_INDEX_FILE"] = str(alt_obj_idx.resolve())
+        gp_oadd = subprocess.run(
+            ["git", "-C", str(c_objdir), "add", "build/release/bin/WidgetTool.exe"],
+            cwd=self.third_cwd,
+            env=env_objdir,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_oadd.returncode, 0, gp_oadd.stdout + gp_oadd.stderr)
+        obj_exe.write_bytes(b"OBJDIR-LOCAL-EDIT")
+        cfg_obj = json.loads((c_objdir / "conformance.json").read_text(encoding="utf-8"))
+        cfg_obj["build_dirs"] = ["scratch_obj"]
+        (c_objdir / "conformance.json").write_text(json.dumps(cfg_obj), encoding="utf-8")
+        r_objdir = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(c_objdir), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_objdir,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_objdir.returncode, 0, r_objdir.stdout + r_objdir.stderr)
+        self.assertIn("GIT_OBJECT_DIRECTORY", r_objdir.stdout + r_objdir.stderr)
+        self.assertEqual(obj_exe.read_bytes(), b"OBJDIR-LOCAL-EDIT")
 
         # Untracked output inside a consumer checked out as a registered gitlink submodule passes --repro-check.
         sup_git = self.tmp / "superproject-gitlink"

@@ -109,10 +109,14 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
             raise ConfigError(
                 f"{field}: {rel_path!r} contains nested Git checkout {rel_g!r}; refusing to delete tracked repository"
             )
-    # Fail closed before repository discovery when GIT_DIR or GIT_WORK_TREE is set:
-    # a detached Git directory has no .git entry inside the worktree to discover.
+    # Fail closed before repository discovery when any Git repository or object-store override
+    # environment variable is set: detached worktrees or external object stores cannot be
+    # safely verified across enclosing repositories without risking deletion of staged edits.
     for env_k, env_v in os.environ.items():
-        if env_k.upper() in {"GIT_DIR", "GIT_WORK_TREE"} and env_v:
+        if env_k.upper() in {
+            "GIT_DIR", "GIT_WORK_TREE", "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_COMMON_DIR", "GIT_NAMESPACE",
+        } and env_v:
             raise ConfigError(
                 f"{field}: refusing destructive cleanup while {env_k} is set in the environment; "
                 "unset it before running --repro-check"
