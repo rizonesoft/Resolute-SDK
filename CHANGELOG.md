@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-01** (`d34f804`): `brand`: emit PowerShell single-quoted literals (doubling embedded apostrophes) in `brand/brandkit.py` `BrandDependencyError` so `$` and `$(...)` in checkout paths never expand when pasted.
 - **2026-12-01** (`b11dde1`): `brand`: emit a PowerShell-quoted recovery command naming the exact interpreter and resolved `requirements.txt` path in `brand/brandkit.py` `BrandDependencyError` so paths containing spaces work in one copy-pasted command.
 - **2026-12-01** (`0990135`): `brand`: raise `BrandDependencyError(ImportError)` (preserving `ImportError` for library callers and deriving the resolved `requirements.txt` path from `brandkit.__file__`) in `brand/brandkit.py`, catching it at the CLI boundary in `brand/build.py`.
 - **2026-12-01** (`e2ac240`): `brand`: add optional `expected` asset-set verification and actionable missing-dependency/stdlib-Python diagnostics in `brand/brandkit.py`, and enforce `EXPECTED_ASSETS` (matching `DESIGN.md` section 15) in `brand/build.py`.
