@@ -1200,21 +1200,80 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("git-tracked", r_sp.stdout + r_sp.stderr)
         self.assertEqual(split_exe.read_bytes(), b"SPLIT-LOCAL-EDIT")
 
-        # Any GIT_INDEX_FILE (absent, absolute, or relative) fails closed before any deletion.
-        for idx_val in (str(self.tmp / "nonexistent-temp-index"), ".git/release.index"):
-            env_idx = dict(os.environ)
-            env_idx["GIT_INDEX_FILE"] = idx_val
-            r_idx = subprocess.run(
-                [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(split_child), "--repro-check"],
-                cwd=self.third_cwd,
-                env=env_idx,
-                capture_output=True,
-                text=True,
-                creationflags=creationflags,
-            )
-            self.assertNotEqual(r_idx.returncode, 0, r_idx.stdout + r_idx.stderr)
-            self.assertIn("GIT_INDEX_FILE", r_idx.stdout + r_idx.stderr)
-            self.assertEqual(split_exe.read_bytes(), b"SPLIT-LOCAL-EDIT")
+        # Detached GIT_DIR/GIT_WORK_TREE (no .git inside worktree) refuses destructive cleanup before unlink.
+        c_det = self.tmp / "repro-detached-gitdir"
+        det_b = c_det / "noop_build.py"
+        _make_consumer_fixture(c_det, build_command=[sys.executable, str(det_b)])
+        det_b.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        det_exe = c_det / "build" / "release" / "bin" / "WidgetTool.exe"
+        det_exe.write_bytes(b"DETACHED-LOCAL-EDIT")
+        env_det = dict(os.environ)
+        env_det["GIT_DIR"] = str(self.tmp / "external.git")
+        env_det["GIT_WORK_TREE"] = str(c_det)
+        r_det = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(c_det), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_det,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_det.returncode, 0, r_det.stdout + r_det.stderr)
+        self.assertIn("GIT_DIR", r_det.stdout + r_det.stderr)
+        self.assertEqual(det_exe.read_bytes(), b"DETACHED-LOCAL-EDIT")
+
+        # Relative GIT_INDEX_FILE (.git/release.index) protects tracked files staged there from third cwd,
+        # while untracked outputs with GIT_INDEX_FILE set still succeed.
+        c_rel_idx = self.tmp / "repro-rel-alt-index"
+        ri_b = c_rel_idx / "ok_build.py"
+        _make_consumer_fixture(c_rel_idx, build_command=[sys.executable, str(ri_b)])
+        ri_b.write_text(
+            "from pathlib import Path\n"
+            "p = Path('build/release/bin/WidgetTool.exe')\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "p.write_bytes(b'ALT-UNTRACKED-OK')\n",
+            encoding="utf-8",
+        )
+        gp_ri = subprocess.run(["git", "init"], cwd=c_rel_idx, capture_output=True, text=True, creationflags=creationflags)
+        self.assertEqual(gp_ri.returncode, 0, gp_ri.stdout + gp_ri.stderr)
+        env_ri = dict(os.environ)
+        env_ri["GIT_INDEX_FILE"] = ".git/release.index"
+        # Untracked build with GIT_INDEX_FILE set succeeds.
+        r_ri_ok = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(c_rel_idx), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_ri,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(r_ri_ok.returncode, 0, r_ri_ok.stdout + r_ri_ok.stderr)
+        # Once staged in relative .git/release.index, local edits are protected from third cwd.
+        ri_exe = c_rel_idx / "build" / "release" / "bin" / "WidgetTool.exe"
+        gp_add = subprocess.run(
+            ["git", "-C", str(c_rel_idx), "add", "build/release/bin/WidgetTool.exe"],
+            cwd=self.third_cwd,
+            env=env_ri,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp_add.returncode, 0, gp_add.stdout + gp_add.stderr)
+        ri_exe.write_bytes(b"REL-IDX-LOCAL-EDIT")
+        cfg_ri = json.loads((c_rel_idx / "conformance.json").read_text(encoding="utf-8"))
+        cfg_ri["build_dirs"] = ["scratch_obj"]
+        (c_rel_idx / "conformance.json").write_text(json.dumps(cfg_ri), encoding="utf-8")
+        r_ri_bad = subprocess.run(
+            [sys.executable, str(CONFORMANCE_SCRIPT), "--root", str(c_rel_idx), "--repro-check"],
+            cwd=self.third_cwd,
+            env=env_ri,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertNotEqual(r_ri_bad.returncode, 0, r_ri_bad.stdout + r_ri_bad.stderr)
+        self.assertIn("git-tracked", r_ri_bad.stdout + r_ri_bad.stderr)
+        self.assertEqual(ri_exe.read_bytes(), b"REL-IDX-LOCAL-EDIT")
 
         # Untracked output inside a consumer checked out as a registered gitlink submodule passes --repro-check.
         sup_git = self.tmp / "superproject-gitlink"
