@@ -22,8 +22,8 @@ TEST_CASE("Toolbar overflow button-up after widen does not write out of bounds",
     tb.Create(host.hwnd, GetModuleHandleW(nullptr), 501);
     REQUIRE(tb.Handle() != nullptr);
 
-    // Narrow enough that left items overflow without overlapping right-aligned items.
-    tb.Resize(0, 0, 220, tb.ScaledHeight());
+    // Narrow enough that left items overflow at 96 DPI as well as high DPI without overlapping right-aligned items.
+    tb.Resize(0, 0, 120, tb.ScaledHeight());
     SendMessageW(tb.Handle(), WM_PAINT, 0, 0);
     HMENU overflowBefore = tb.BuildOverflowMenu();
     REQUIRE(overflowBefore != nullptr);

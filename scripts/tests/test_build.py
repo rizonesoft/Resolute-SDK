@@ -806,7 +806,7 @@ class BuildScriptTests(unittest.TestCase):
 
                     excerpt1, cfg_log1 = _extract_console_excerpt_and_log(combined1, "ResoluteSDK-Debug-configure")
                     self.assertTrue(cfg_log1.is_file(), f"missing configure log at {cfg_log1}")
-                    self.assertEqual(cfg_log1.parent.parent, logs, "log must live in a unique run subdirectory under -LogDir")
+                    self.assertEqual(cfg_log1.parent.parent.resolve(), logs.resolve(), "log must live in a unique run subdirectory under -LogDir")
                     self.assertFalse((cfg_log1.parent / "ResoluteSDK-Debug-build.log").exists(), "build must not run after configure fails")
 
                     full_lines1 = cfg_log1.read_text(encoding="utf-8").splitlines()

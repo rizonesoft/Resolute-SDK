@@ -91,7 +91,7 @@ def run_pwsh(
 
 class CheckAllTests(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp(prefix="check-all-test-"))
+        self.tmp = Path(tempfile.mkdtemp(prefix="check-all-test-")).resolve()
         self.log_dir = self.tmp / "logs"
 
     def tearDown(self):

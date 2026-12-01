@@ -57,7 +57,7 @@ def _chmod_and_retry(func, path, _exc):
 @contextlib.contextmanager
 def _tempdir():
     base = _scratch_base()
-    path = pathlib.Path(tempfile.mkdtemp(prefix="resolute-cmake-test-", dir=base))
+    path = pathlib.Path(tempfile.mkdtemp(prefix="resolute-cmake-test-", dir=base)).resolve()
     try:
         yield path
     finally:
