@@ -6,10 +6,9 @@
     Reads the structured gate-results.json written by scripts/check-all.ps1
     inside -LogDir (never parsing untrusted child stdout for filenames),
     validates that every log filename is a plain basename whose resolved path
-    stays strictly inside -LogDir, extracts any failing diagnostic blocks
-    occurring before the trailing -Lines window (so early failing Catch2 or
-    unittest diagnostics are never lost above the tail), and prints the gate
-    table plus diagnostics and trailing log lines for each failed gate.
+    stays strictly inside -LogDir, and streams each failed gate's log in
+    bounded O(1) memory to capture up to 80 lines of early failing diagnostic
+    blocks (above the tail) plus the final -Lines lines.
 
 .PARAMETER Output
     Optional path to captured check-all console output.
@@ -31,32 +30,52 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-function Get-EarlyFailureExcerpts {
-    param([string[]]$AllLines, [int]$TailLines)
-    $cutoff = $AllLines.Count - $TailLines
-    if ($cutoff -le 0) {
-        return @()
-    }
-    $excerpts = [System.Collections.ArrayList]::new()
-    $i = 0
-    while ($i -lt $cutoff -and $excerpts.Count -lt 80) {
-        $line = $AllLines[$i]
-        if ($line -match '\*\*\*Failed' -or $line -match '^(FAIL|ERROR):\s' -or $line -match ':\d+:\s+FAILED:') {
-            $start = [math]::Max(0, $i)
-            $end = [math]::Min($cutoff - 1, $i + 24)
-            for ($j = $start; $j -le $end; $j++) {
-                [void]$excerpts.Add($AllLines[$j])
-                if ($AllLines[$j] -match '^assertions:\s+\d+') {
-                    $end = $j
-                    break
+function Read-BoundedFailureLog {
+    param([string]$Path, [int]$TailLimit, [int]$EarlyBudget = 80)
+
+    $tail = [System.Collections.Generic.Queue[string]]::new()
+    $early = [System.Collections.ArrayList]::new()
+    $capturing = 0
+    $lineNo = 0
+
+    $reader = [System.IO.StreamReader]::new($Path, [System.Text.Encoding]::UTF8, $true)
+    try {
+        while ($null -ne ($line = $reader.ReadLine())) {
+            $lineNo++
+            if ($TailLimit -gt 0) {
+                $tail.Enqueue($line)
+                if ($tail.Count -gt $TailLimit) {
+                    [void]$tail.Dequeue()
                 }
             }
-            $i = $end + 1
-            continue
+            if ($early.Count -lt $EarlyBudget) {
+                if ($capturing -eq 0 -and (
+                    $line -match '\*\*\*Failed' -or
+                    $line -match '^(FAIL|ERROR):\s' -or
+                    $line -match ':\d+:\s+FAILED:'
+                )) {
+                    $capturing = 25
+                }
+                if ($capturing -gt 0) {
+                    [void]$early.Add([pscustomobject]@{ LineNo = $lineNo; Text = $line })
+                    $capturing--
+                    if ($line -match '^assertions:\s+\d+') {
+                        $capturing = 0
+                    }
+                }
+            }
         }
-        $i++
     }
-    return @($excerpts)
+    finally {
+        $reader.Dispose()
+    }
+
+    $tailStartLine = [math]::Max(1, $lineNo - $tail.Count + 1)
+    $aboveTail = @($early | Where-Object { $_.LineNo -lt $tailStartLine } | ForEach-Object { $_.Text })
+    return [pscustomobject]@{
+        Early = $aboveTail
+        Tail  = @($tail.ToArray())
+    }
 }
 
 $fullLogDir = [IO.Path]::GetFullPath($LogDir).TrimEnd('\')
@@ -96,20 +115,19 @@ foreach ($gate in $failed) {
         continue
     }
     if (Test-Path -LiteralPath $candidate) {
-        $allLines = @(Get-Content -LiteralPath $candidate)
-        $early = @(Get-EarlyFailureExcerpts -AllLines $allLines -TailLines $Lines)
-        if ($early.Count -gt 0) {
-            "Failing diagnostics above tail in ``$leaf``:"
+        $parsed = Read-BoundedFailureLog -Path $candidate -TailLimit $Lines
+        if ($parsed.Early.Count -gt 0) {
+            "Failing diagnostics above tail in ``$leaf`` (bounded excerpt):"
             ''
             '```'
-            $early
+            $parsed.Early
             '```'
             ''
         }
         "Last $Lines lines of ``$leaf``:"
         ''
         '```'
-        $allLines | Select-Object -Last $Lines
+        $parsed.Tail
         '```'
     } else {
         "``$leaf`` was not found in ``$fullLogDir``."

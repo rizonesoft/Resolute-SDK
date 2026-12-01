@@ -102,18 +102,27 @@ def extract_catch2_failure_block(log_text: str, case_name: str) -> str | None:
 
 
 def assert_golden_pixel_mismatch_in_case_block(log_text: str, case_name: str, golden_stem: str) -> None:
-    """Verify `golden_stem` failed pixel comparison (not LoadPng or another case) inside `case_name`'s block."""
+    """Verify a single Catch2 assertion report inside `case_name` failed pixel comparison for `golden_stem`."""
     block = extract_catch2_failure_block(log_text, case_name)
     if block is None:
         raise AssertionError(f"missing Catch2 failure block for {case_name!r}")
-    if f'name := "{golden_stem}"' not in block:
-        raise AssertionError(f"golden name {golden_stem!r} not captured in {case_name!r} failure block")
-    if "LoadPng(" in block:
-        raise AssertionError(f"{case_name!r} failed on LoadPng instead of pixel comparison")
-    if not re.search(r"differing pixels:\s*[1-9]\d*", block):
-        raise AssertionError(f"no positive differing-pixel count in {case_name!r} failure block")
-    if "differing == 0" not in block:
-        raise AssertionError(f"missing CHECK(differing == 0) failure in {case_name!r} failure block")
+    # Split into per-assertion reports (each starts with `<file>:<line>: FAILED:`).
+    assertions = re.split(r"(?m)(?=^\S.*?:\d+:\s+FAILED:)", block)
+    matched = False
+    for report in assertions:
+        if ": FAILED:" not in report:
+            continue
+        if f'name := "{golden_stem}"' not in report:
+            continue
+        if "LoadPng(" in report:
+            continue
+        if re.search(r"differing pixels:\s*[1-9]\d*", report) and "differing == 0" in report:
+            matched = True
+            break
+    if not matched:
+        raise AssertionError(
+            f"no single Catch2 assertion in {case_name!r} proved pixel mismatch (differing == 0 with differing pixels > 0) for {golden_stem!r}"
+        )
 
 
 class CheckAllTests(unittest.TestCase):
@@ -274,26 +283,51 @@ class CheckAllTests(unittest.TestCase):
             "Content view renders its states as the goldens",
             "contentview-empty-dark-144",
         )
-        self.assertIn("1 tests failed out of 108", gate_log)
+        self.assertRegex(gate_log, r"1 tests failed out of \d+")
         after_sha = hashlib.sha256(target_golden.read_bytes()).hexdigest()
         self.assertEqual(after_sha, mut_sha, "RESOLUTE_UPDATE_GOLDENS=1 overwrote the golden during check-all")
 
-    def test_golden_block_parser_rejects_loadpng_plus_unrelated_pixel_diff(self):
-        synthetic = (
+    def test_golden_block_parser_rejects_same_case_and_cross_case_decoys(self):
+        # Cross-case decoy: selected golden fails LoadPng; another case prints pixel diff.
+        cross_case = (
             'Filters: "Content view renders its states as the goldens"\n'
-            '  name := "contentview-empty-dark-144"\n'
-            '  golden missing or unreadable: x.png\n'
+            'tests\\ui_render_test.cpp:211: FAILED:\n'
             '  REQUIRE( LoadPng(golden, want) )\n'
+            'with message:\n'
+            '  name := "contentview-empty-dark-144"\n'
             '===============================================================================\n'
             'Filters: "Toolbar renders full and overflowed as the goldens"\n'
+            'tests\\ui_render_test.cpp:226: FAILED:\n'
+            '  CHECK( differing == 0 )\n'
+            'with message:\n'
             '  name := "toolbar-dark-144"\n'
             '  differing pixels: 42 (tolerance 2 per channel)\n'
-            '  CHECK( differing == 0 )\n'
             '===============================================================================\n'
         )
         with self.assertRaises(AssertionError):
             assert_golden_pixel_mismatch_in_case_block(
-                synthetic,
+                cross_case,
+                "Content view renders its states as the goldens",
+                "contentview-empty-dark-144",
+            )
+        # Same-case decoy: selected golden fails LoadPng; a sibling golden in the SAME case fails pixel diff.
+        same_case = (
+            'Filters: "Content view renders its states as the goldens"\n'
+            'tests\\ui_render_test.cpp:211: FAILED:\n'
+            '  REQUIRE( LoadPng(golden, want) )\n'
+            'with message:\n'
+            '  name := "contentview-empty-dark-144"\n'
+            '\n'
+            'tests\\ui_render_test.cpp:226: FAILED:\n'
+            '  CHECK( differing == 0 )\n'
+            'with message:\n'
+            '  name := "contentview-empty-light-144"\n'
+            '  differing pixels: 42 (tolerance 2 per channel)\n'
+            '===============================================================================\n'
+        )
+        with self.assertRaises(AssertionError):
+            assert_golden_pixel_mismatch_in_case_block(
+                same_case,
                 "Content view renders its states as the goldens",
                 "contentview-empty-dark-144",
             )
