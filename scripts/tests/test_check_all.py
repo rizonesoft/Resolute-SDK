@@ -546,13 +546,13 @@ class CheckAllTests(unittest.TestCase):
         self.assertIn("CAUGHT_IMPORT_ERROR", r_lib.stdout)
         self.assertIn(expected_req, r_lib.stdout)
 
-        # 2. Running brand/build.py --check from a subdirectory or a path containing spaces prints a
-        # properly quoted PowerShell command naming the exact interpreter and resolved requirements.txt.
-        space_fixture = self.tmp / "sdk with spaces" / "brand"
-        shutil.copytree(ROOT / "brand", space_fixture)
-        space_req = str((space_fixture / "requirements.txt").resolve())
+        # 2. Running brand/build.py --check from a path containing spaces, literal $, and apostrophe prints
+        # a single-quoted PowerShell command that preserves every argument verbatim without $ expansion.
+        tricky_fixture = self.tmp / "sdk $sdk's space" / "brand"
+        shutil.copytree(ROOT / "brand", tricky_fixture)
+        tricky_req = str((tricky_fixture / "requirements.txt").resolve())
         r_sub = subprocess.run(
-            [sys.executable, "-B", "-S", str(space_fixture / "build.py"), "--check"],
+            [sys.executable, "-B", "-S", str(tricky_fixture / "build.py"), "--check"],
             cwd=ROOT / "scripts",
             capture_output=True,
             text=True,
@@ -562,8 +562,21 @@ class CheckAllTests(unittest.TestCase):
             creationflags=creationflags,
         )
         self.assertEqual(r_sub.returncode, 1, r_sub.stdout + r_sub.stderr)
-        expected_ps_cmd = f'& "{Path(sys.executable).resolve()}" -m pip install -r "{space_req}"'
-        self.assertIn(expected_ps_cmd, r_sub.stderr)
+        fix_match = re.search(r"(?m)^\s*fix\s*:\s*(.+)$", r_sub.stderr)
+        self.assertIsNotNone(fix_match, f"missing fix line in stderr:\n{r_sub.stderr}")
+        fix_cmd = fix_match.group(1).strip()
+        # Execute the printed command in PowerShell with $sdk defined and the interpreter swapped for a
+        # harmless argument recorder, proving PowerShell parses the exact literal path with zero expansion.
+        interp_lit = "'" + str(Path(sys.executable).resolve()).replace("'", "''") + "'"
+        self.assertIn(f"& {interp_lit} -m pip install -r ", fix_cmd)
+        recorder = self.tmp / "record_args.ps1"
+        recorder.write_text("$args | ConvertTo-Json -Compress\n", encoding="utf-8")
+        recorder_lit = "'" + str(recorder).replace("'", "''") + "'"
+        parsed_cmd = fix_cmd.replace(f"& {interp_lit}", f"& {recorder_lit}", 1)
+        ps_eval = run_pwsh(["-Command", f"$sdk = 'EXPANDED'; {parsed_cmd}"])
+        self.assertEqual(ps_eval.returncode, 0, ps_eval.stdout + ps_eval.stderr)
+        recorded_args = json.loads(ps_eval.stdout.strip())
+        self.assertEqual(recorded_args, ["-m", "pip", "install", "-r", tricky_req])
 
         # 3. A working interpreter inside Microsoft\WindowsApps IS selected by check-all.ps1 (probed, not
         # skipped by path), while a failing Store alias falls back to reskit/python/python.exe.
@@ -609,7 +622,7 @@ class CheckAllTests(unittest.TestCase):
             self.assertIn("resvg_py", proc.stdout)
             self.assertIn("pillow", proc.stdout)
             self.assertIn("reskit", proc.stdout.lower())
-            self.assertIn(f'"{expected_req}"', proc.stdout)
+            self.assertIn("'" + expected_req.replace("'", "''") + "'", proc.stdout)
 
     def test_workflow_triggers_and_pinned_actions(self):
         text = WORKFLOW.read_text(encoding="utf-8")

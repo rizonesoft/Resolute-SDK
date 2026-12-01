@@ -27,6 +27,11 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+def _ps_quote(path: Path) -> str:
+    """Quote a filesystem path as a PowerShell single-quoted literal (no $ or subexpression expansion)."""
+    return "'" + str(path).replace("'", "''") + "'"
+
+
 class BrandDependencyError(ImportError):
     """Raised when resvg_py or Pillow is unavailable; preserves ImportError for library callers."""
 
@@ -44,9 +49,9 @@ class BrandDependencyError(ImportError):
             lines.append(
                 "  cause      : reskit/python/python.exe is stdlib-only (no pip). Install a package-capable Python on PATH, then run:"
             )
-            lines.append(f'  fix        : python -m pip install -r "{requirements_path}"')
+            lines.append(f"  fix        : python -m pip install -r {_ps_quote(requirements_path)}")
         else:
-            lines.append(f'  fix        : & "{interpreter}" -m pip install -r "{requirements_path}"')
+            lines.append(f"  fix        : & {_ps_quote(interpreter)} -m pip install -r {_ps_quote(requirements_path)}")
         super().__init__("\n".join(lines))
 
 
