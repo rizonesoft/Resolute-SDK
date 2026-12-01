@@ -229,25 +229,66 @@ def assert_untracked_build_dir(consumer_root: Path, rel_path: str, field: str) -
                 )
 
 
+def _assert_not_resolved_git_metadata(resolved: Path, rel_path: str, field: str) -> None:
+    """Refuse any resolved path inside a .git directory or an enclosing repo's gitdir: target."""
+    if any(part.lower() == ".git" for part in resolved.parts):
+        raise ConfigError(
+            f"{field}: resolved path for {rel_path!r} points inside Git metadata (.git)"
+        )
+    norm_cmp = (lambda s: s.lower()) if os.name == "nt" else (lambda s: s)
+    probe_start = resolved if resolved.is_dir() else resolved.parent
+    git_roots = [p for p in (probe_start, *probe_start.parents) if (p / ".git").exists()]
+    res_cmp = norm_cmp(str(resolved))
+    for git_root in git_roots:
+        dot_git = git_root / ".git"
+        git_dirs_to_protect = [dot_git.resolve()]
+        if dot_git.is_file():
+            try:
+                lines = dot_git.read_text(encoding="utf-8", errors="replace").splitlines()
+            except OSError as exc:
+                raise ConfigError(
+                    f"{field}: could not read Git metadata pointer {dot_git} ({exc}); refusing access"
+                ) from None
+            first_line = lines[0].strip() if lines else ""
+            if first_line.lower().startswith("gitdir:"):
+                gd_raw = first_line.split(":", 1)[1].strip()
+                gd_path = Path(gd_raw)
+                if not gd_path.is_absolute():
+                    gd_path = (git_root / gd_path).resolve()
+                else:
+                    gd_path = gd_path.resolve()
+                git_dirs_to_protect.append(gd_path)
+        for gd in git_dirs_to_protect:
+            gd_cmp = norm_cmp(str(gd))
+            if res_cmp == gd_cmp or res_cmp.startswith(gd_cmp + os.sep):
+                raise ConfigError(
+                    f"{field}: {rel_path!r} overlaps Git metadata directory {gd}"
+                )
+
+
 def assert_inside_root(consumer_root: Path, rel_path: str, field: str) -> Path:
-    """Resolve `rel_path` under `consumer_root` and refuse if any existing component escapes via junction/symlink."""
+    """Resolve `rel_path` under `consumer_root` and refuse if any existing component escapes via junction/symlink or enters Git metadata."""
     norm = normalize_rel_path(rel_path, field)
     root_real = consumer_root.resolve()
     candidate = root_real / Path(*norm.split("/"))
-    # Walk from root down through every segment so an intermediate junction pointing outside root is caught
-    # even when the final file does not yet exist.
+    # Walk from root down through every segment so an intermediate junction pointing outside root
+    # or into Git metadata is caught even when the final file does not yet exist.
     cur = root_real
     for seg in norm.split("/"):
         cur = cur / seg
         if cur.exists() or cur.is_symlink():
+            cur_res = cur.resolve()
             try:
-                cur.resolve().relative_to(root_real)
+                cur_res.relative_to(root_real)
             except ValueError:
                 raise ConfigError(f"{field}: path {rel_path!r} escapes consumer root {root_real} via link/junction") from None
+            _assert_not_resolved_git_metadata(cur_res, rel_path, field)
+    cand_res = candidate.resolve()
     try:
-        candidate.resolve().relative_to(root_real)
+        cand_res.relative_to(root_real)
     except ValueError:
         raise ConfigError(f"{field}: resolved path for {rel_path!r} escapes consumer root {root_real}") from None
+    _assert_not_resolved_git_metadata(cand_res, rel_path, field)
     return candidate
 
 

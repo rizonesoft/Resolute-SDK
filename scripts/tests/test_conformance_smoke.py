@@ -1819,9 +1819,49 @@ class SmokeCliTests(unittest.TestCase):
         self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
         self.assertIn("repro identical across two clean builds", r_ok.stdout)
 
+        # Case D (Round 1 #1): cached.obj in out/release while exe is staged in build/release/bin -> refused!
+        c_stage = self.tmp / "repro-staged-outside-interm"
+        b_stage = c_stage / "build_staged.py"
+        _make_consumer_fixture(c_stage, build_command=[sys.executable, "-B", str(b_stage)])
+        b_stage.write_text(
+            "from pathlib import Path\n"
+            "cache = Path('out/release/cached.obj')\n"
+            "cache.parent.mkdir(parents=True, exist_ok=True)\n"
+            "if not cache.exists():\n"
+            "    cache.write_bytes(b'STAGED-OBJ-V1')\n"
+            "exe = Path('build/release/bin/WidgetTool.exe')\n"
+            "exe.parent.mkdir(parents=True, exist_ok=True)\n"
+            "exe.write_bytes(cache.read_bytes())\n",
+            encoding="utf-8",
+        )
+        r_stage = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_stage), "--repro-check"], cwd=self.third_cwd)
+        self.assertNotEqual(r_stage.returncode, 0, f"outside cached.obj accepted: {r_stage.stdout + r_stage.stderr}")
+        self.assertIn("cached.obj", r_stage.stdout + r_stage.stderr)
+
+        # Case E (Round 1 #7 & #8): python -B is not parsed as CMake -B, and explicit
+        # build_dirs: ["build/release", "build/debug"] succeeds on a Release-only build.
+        cfg_s = json.loads((c_stage / "conformance.json").read_text(encoding="utf-8"))
+        cfg_s["build_dirs"] = ["build/release", "build/debug"]
+        (c_stage / "conformance.json").write_text(json.dumps(cfg_s), encoding="utf-8")
+        # Remove out/release and build inside build/release instead.
+        shutil.rmtree(c_stage / "out", ignore_errors=True)
+        b_stage.write_text(
+            "from pathlib import Path\n"
+            "obj = Path('build/release/main.obj')\n"
+            "obj.parent.mkdir(parents=True, exist_ok=True)\n"
+            "obj.write_bytes(b'OBJ')\n"
+            "exe = Path('build/release/bin/WidgetTool.exe')\n"
+            "exe.parent.mkdir(parents=True, exist_ok=True)\n"
+            "exe.write_bytes(b'REL-ONLY-OK')\n",
+            encoding="utf-8",
+        )
+        r_rel_only = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c_stage), "--repro-check"], cwd=self.third_cwd)
+        self.assertEqual(r_rel_only.returncode, 0, r_rel_only.stdout + r_rel_only.stderr)
+        self.assertIn("repro identical across two clean builds", r_rel_only.stdout)
+
     def test_git_metadata_paths_refused_on_exe_and_shipped_before_cleanup(self) -> None:
-        # Chain 3 plan review #2: malformed manifest pointing exe/shipped inside .git is refused
-        # before any cleanup, preserving both .git metadata and any existing build.
+        # Chain 3 plan review #2 + Round 1 #3: malformed manifest pointing exe/shipped inside .git
+        # or debug_exe into a separate-git-dir is refused during ordinary config loading before any cleanup.
         creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
         c = self.tmp / "git-meta-exe"
         builder = c / "noop.py"
@@ -1843,6 +1883,25 @@ class SmokeCliTests(unittest.TestCase):
         self.assertEqual((c / ".git" / "HEAD").read_bytes(), head_before)
         self.assertEqual(existing_build.read_bytes(), b"EXISTING-BUILD-KEEP")
 
+        # Round 1 #3: separate-git-dir inside consumer root targeted by debug_exe is refused by load_conformance_config.
+        c_sep = self.tmp / "sep-git-dir-debug"
+        _make_consumer_fixture(c_sep)
+        sep_dir = c_sep / "repo_meta"
+        gp2 = subprocess.run(
+            ["git", "init", f"--separate-git-dir={sep_dir}"],
+            cwd=c_sep,
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        self.assertEqual(gp2.returncode, 0, gp2.stdout + gp2.stderr)
+        cfg2 = json.loads((c_sep / "conformance.json").read_text(encoding="utf-8"))
+        cfg2["tools"]["WidgetTool"]["debug_exe"] = "repo_meta/HEAD"
+        (c_sep / "conformance.json").write_text(json.dumps(cfg2), encoding="utf-8")
+        with self.assertRaises(cc.ConfigError) as ctx:
+            cc.load_conformance_config(c_sep)
+        self.assertIn("Git metadata", str(ctx.exception))
+
     def test_cmake_inventory_follows_add_subdirectory_and_ignores_comments(self) -> None:
         # Chain 3 plan review #3: nested add_subdirectory target must fail by name when unregistered,
         # and a commented-out add_executable must not satisfy inventory even if a stale binary exists.
@@ -1860,7 +1919,7 @@ class SmokeCliTests(unittest.TestCase):
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
             "add_executable(WidgetTool WIN32 src/main.cpp)\n"
-            "add_subdirectory(extra_tool)\n",
+            'add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/extra_tool")\n',
             encoding="utf-8",
         )
         (c_sub / "extra_tool").mkdir(parents=True, exist_ok=True)
@@ -1877,13 +1936,16 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(r_sub.returncode, 0, r_sub.stdout + r_sub.stderr)
         self.assertIn("HiddenHelper", r_sub.stdout + r_sub.stderr)
 
-        # Commented-out add_executable with stale binary must fail by target name.
+        # Commented-out add_executable and if(FALSE) block with stale binary must fail by target name.
         c_cmt = self.tmp / "cmake-commented-target"
         cmt_log, cmt_res = _make_consumer_fixture(c_cmt)
         (c_cmt / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
-            "# add_executable(WidgetTool WIN32 src/main.cpp)\n",
+            "# add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "if(FALSE)\n"
+            "  add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "endif()\n",
             encoding="utf-8",
         )
         _refresh_inputs(c_cmt, cmt_res)
@@ -1928,7 +1990,7 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("runtime_helper.dll", r_dll.stdout + r_dll.stderr)
         self.assertIn("declared CMake test target", r_dll.stdout + r_dll.stderr)
 
-        # Case C: real CMake test targets in tests/CMakeLists.txt -> accepted!
+        # Case C: unreferenced tests/CMakeLists.txt (not included via add_subdirectory) is NOT trusted (Round 1 #9).
         (dist / "runtime_helper.dll").unlink()
         (dist / "widget_tests.exe").write_bytes(b"TEST-EXE")
         (dist / "widget_hook.dll").write_bytes(b"TEST-HOOK-DLL")
@@ -1949,12 +2011,48 @@ class SmokeCliTests(unittest.TestCase):
         res_data["inputs_sha256"] = h
         res_data["build_inputs_sha256"] = h
         ta_res.write_text(json.dumps(res_data), encoding="utf-8")
+        r_unref = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c), "--tidy-log", str(ta_log), "--tidy-result", str(ta_res)],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r_unref.returncode, 0, r_unref.stdout + r_unref.stderr)
+        self.assertIn("widget_tests.exe", r_unref.stdout + r_unref.stderr)
+
+        # Case D: configured add_subdirectory(tests) accepts matching kinds and rejects swapped extensions (Round 1 #2).
+        (c / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(WidgetTool)\n"
+            "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "add_subdirectory(tests)\n",
+            encoding="utf-8",
+        )
+        h = ratchet.input_manifest(c)
+        res_data["inputs_sha256"] = h
+        res_data["build_inputs_sha256"] = h
+        ta_res.write_text(json.dumps(res_data), encoding="utf-8")
         r_ok = _run_py(
             CONFORMANCE_SCRIPT,
             ["--root", str(c), "--tidy-log", str(ta_log), "--tidy-result", str(ta_res)],
             cwd=self.third_cwd,
         )
         self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+
+        # Swapped extensions (.dll for test exe, .exe for test lib) must fail!
+        (dist / "widget_tests.dll").write_bytes(b"SWAPPED-DLL")
+        (dist / "widget_hook.exe").write_bytes(b"SWAPPED-EXE")
+        cfg["test_artifacts"] = [
+            "build/release/bin/widget_tests.dll",
+            "build/release/bin/widget_hook.exe",
+        ]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r_swap = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c), "--tidy-log", str(ta_log), "--tidy-result", str(ta_res)],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r_swap.returncode, 0, r_swap.stdout + r_swap.stderr)
+        self.assertIn("matching kind", r_swap.stdout + r_swap.stderr)
 
     def test_elevated_smoke_readback_public_cli_absent(self) -> None:
         # Chain 3 plan review #5: public CLI -Readback exits 2 and names the absent consumer-scoped task.

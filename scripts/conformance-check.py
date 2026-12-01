@@ -114,11 +114,61 @@ def _strip_cmake_comments(text: str) -> str:
     return "".join(out)
 
 
+def _strip_cmake_disabled_blocks(text: str) -> str:
+    """Drop statically disabled if(FALSE|0|OFF|NO) ... endif() blocks while preserving else() branches."""
+    out: list[str] = []
+    # Stack entries: (parent_active, branch_active, is_static_false)
+    stack: list[tuple[bool, bool, bool]] = []
+    if_re = re.compile(r"^\s*if\s*\(([^)]*)\)", re.IGNORECASE)
+    elseif_re = re.compile(r"^\s*elseif\s*\(", re.IGNORECASE)
+    else_re = re.compile(r"^\s*else\s*\(", re.IGNORECASE)
+    endif_re = re.compile(r"^\s*endif\s*\(", re.IGNORECASE)
+    for line in text.splitlines():
+        parent_active = all(b for _, b, _ in stack)
+        m_if = if_re.match(line)
+        if m_if:
+            cond = m_if.group(1).strip().upper()
+            is_false = cond in {"FALSE", "0", "OFF", "NO"}
+            stack.append((parent_active, parent_active and not is_false, is_false))
+            continue
+        if elseif_re.match(line) and stack:
+            p_act, _b_act, _was_false = stack[-1]
+            stack[-1] = (p_act, p_act, False)
+            continue
+        if else_re.match(line) and stack:
+            p_act, _b_act, was_false = stack[-1]
+            stack[-1] = (p_act, p_act and was_false, False)
+            continue
+        if endif_re.match(line) and stack:
+            stack.pop()
+            continue
+        if parent_active:
+            out.append(line)
+    return "\n".join(out)
+
+
+def _preprocess_cmake(text: str) -> str:
+    return _strip_cmake_disabled_blocks(_strip_cmake_comments(text))
+
+
 def _resolve_cmake_subdir(root: Path, parent_dir: Path, raw_sub: str) -> Path | None:
-    if "${" in raw_sub or "$<" in raw_sub or not raw_sub.strip():
-        return None
-    cand = (parent_dir / raw_sub / "CMakeLists.txt").resolve()
     root_res = root.resolve()
+    sub = raw_sub.strip()
+    if not sub:
+        return None
+    replacements = {
+        "${CMAKE_CURRENT_SOURCE_DIR}": parent_dir.as_posix(),
+        "${CMAKE_CURRENT_LIST_DIR}": parent_dir.as_posix(),
+        "${CMAKE_SOURCE_DIR}": root_res.as_posix(),
+        "${PROJECT_SOURCE_DIR}": root_res.as_posix(),
+    }
+    for tok, val in replacements.items():
+        if tok in sub:
+            sub = sub.replace(tok, val)
+    if "${" in sub or "$<" in sub:
+        return None
+    sub_path = Path(sub)
+    cand = (sub_path / "CMakeLists.txt").resolve() if sub_path.is_absolute() else (parent_dir / sub_path / "CMakeLists.txt").resolve()
     try:
         cand.relative_to(root_res)
     except ValueError:
@@ -126,45 +176,42 @@ def _resolve_cmake_subdir(root: Path, parent_dir: Path, raw_sub: str) -> Path | 
     return cand if cand.is_file() else None
 
 
-def _scan_cmake_test_targets(root: Path) -> set[str]:
-    """Return lowercase names of CMake executable/library targets declared under test directories."""
+def _scan_cmake_test_targets(root: Path) -> tuple[set[str], set[str]]:
+    """Return (exe_targets, lib_targets) lowercase names declared under configured test directories."""
     root_res = root.resolve()
-    queue: list[Path] = []
-    seen: set[Path] = set()
-    # Discover test subdirs from root CMakeLists.txt plus direct tests/ or test/ directories.
     root_cm = root_res / "CMakeLists.txt"
-    if root_cm.is_file():
-        stripped = _strip_cmake_comments(root_cm.read_text(errors="replace"))
-        for m in ADD_SUBDIRECTORY_RE.finditer(stripped):
-            sub = (m.group(1) or m.group(2) or "").strip()
-            first = re.split(r"[\\/]+", sub)[0].lower() if sub else ""
-            if first in _TEST_SUBDIRS:
-                cand = _resolve_cmake_subdir(root_res, root_cm.parent, sub)
-                if cand and cand not in seen:
-                    seen.add(cand)
-                    queue.append(cand)
-    for tdir in ("tests", "test"):
-        cand = (root_res / tdir / "CMakeLists.txt").resolve()
-        if cand.is_file() and cand not in seen:
-            seen.add(cand)
-            queue.append(cand)
-    targets: set[str] = set()
+    if not root_cm.is_file():
+        return set(), set()
+    queue: list[Path] = [root_cm]
+    seen: set[Path] = {root_cm}
+    exe_targets: set[str] = set()
+    lib_targets: set[str] = set()
+    skip_external = frozenset({"sdk", "third_party", "external"})
     while queue:
         cm = queue.pop(0)
-        stripped = _strip_cmake_comments(cm.read_text(errors="replace"))
-        for regex in (ADD_EXECUTABLE_RE, ADD_LIBRARY_RE):
-            for m in regex.finditer(stripped):
+        rel_parts = [p.lower() for p in cm.parent.relative_to(root_res).parts]
+        in_test_dir = any(p in _TEST_SUBDIRS for p in rel_parts)
+        stripped = _preprocess_cmake(cm.read_text(errors="replace"))
+        if in_test_dir:
+            for m in ADD_EXECUTABLE_RE.finditer(stripped):
                 kw = (m.group(2) or "").upper()
-                if kw in {"IMPORTED", "ALIAS", "INTERFACE"}:
-                    continue
-                targets.add(m.group(1).lower())
+                if kw not in {"IMPORTED", "ALIAS"}:
+                    exe_targets.add(m.group(1).lower())
+            for m in ADD_LIBRARY_RE.finditer(stripped):
+                kw = (m.group(2) or "").upper()
+                if kw not in {"IMPORTED", "ALIAS", "INTERFACE"}:
+                    lib_targets.add(m.group(1).lower())
         for m in ADD_SUBDIRECTORY_RE.finditer(stripped):
             sub = (m.group(1) or m.group(2) or "").strip()
             cand = _resolve_cmake_subdir(root_res, cm.parent, sub)
-            if cand and cand not in seen:
-                seen.add(cand)
-                queue.append(cand)
-    return targets
+            if not cand or cand in seen:
+                continue
+            cand_parts = [p.lower() for p in cand.parent.relative_to(root_res).parts]
+            if any(p in skip_external for p in cand_parts):
+                continue
+            seen.add(cand)
+            queue.append(cand)
+    return exe_targets, lib_targets
 CLAUSE_RE = re.compile(
     r"^\|\s*(C\d+)\s*\|\s*(universal|repair)\s*\|\s*([a-z]+)\s*\|([^|]*)\|([^|]*)\|\s*(D\d\d T\d\d \u00a7\d+)\s*\|?"
 )
@@ -293,7 +340,7 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None):
             queue.append(f_res)
     while queue:
         f_res = queue.pop(0)
-        stripped = _strip_cmake_comments(f_res.read_text(errors="replace"))
+        stripped = _preprocess_cmake(f_res.read_text(errors="replace"))
         rel_f = f_res.relative_to(root_res).as_posix()
         for m in ADD_EXECUTABLE_RE.finditer(stripped):
             kw = (m.group(2) or "").upper()
@@ -302,13 +349,14 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None):
             found[m.group(1)] = rel_f
         for m in ADD_SUBDIRECTORY_RE.finditer(stripped):
             sub = (m.group(1) or m.group(2) or "").strip()
-            first = re.split(r"[\\/]+", sub)[0].lower() if sub else ""
-            if first in _SKIP_PROD_SUBDIRS:
-                continue
             cand = _resolve_cmake_subdir(root_res, f_res.parent, sub)
-            if cand and cand not in seen_res:
-                seen_res.add(cand)
-                queue.append(cand)
+            if not cand or cand in seen_res:
+                continue
+            cand_parts = [p.lower() for p in cand.parent.relative_to(root_res).parts]
+            if any(p in _SKIP_PROD_SUBDIRS for p in cand_parts):
+                continue
+            seen_res.add(cand)
+            queue.append(cand)
     registered = {spec["target"]: name for name, spec in tools.items()}
     for target, where in sorted(found.items()):
         if target not in registered:
@@ -337,19 +385,26 @@ def shipped_set_problems(root: Path, tools: dict, test_artifacts=None):
     problems = []
     valid_test_artifacts: set[str] = set()
     if test_artifacts:
-        test_targets = _scan_cmake_test_targets(root)
+        test_exe_targets, test_lib_targets = _scan_cmake_test_targets(root)
         for rel in sorted(test_artifacts):
             p = Path(rel)
             stem = p.stem.lower()
-            candidates = {stem}
-            if p.suffix.lower() == ".dll" and stem.startswith("lib"):
-                candidates.add(stem[3:])
-            if candidates & test_targets:
+            suffix = p.suffix.lower()
+            if suffix == ".exe":
+                matched = stem in test_exe_targets
+            elif suffix == ".dll":
+                candidates = {stem}
+                if stem.startswith("lib"):
+                    candidates.add(stem[3:])
+                matched = bool(candidates & test_lib_targets)
+            else:
+                matched = False
+            if matched:
                 valid_test_artifacts.add(norm_cmp(rel))
             else:
                 problems.append(
-                    f"test_artifacts entry '{rel}' does not match any declared CMake test target; "
-                    "only test executables and test support libraries declared under tests/ may be exempted"
+                    f"test_artifacts entry '{rel}' does not match any declared CMake test target of matching kind; "
+                    "only test executables (.exe) and test support libraries (.dll) declared under configured test directories may be exempted"
                 )
     declared = set(valid_test_artifacts)
     dist_dirs: list[str] = []
@@ -1181,24 +1236,25 @@ def repro_check(root: Path) -> int:
                     _cc.assert_untracked_build_dir(root, rel, f"repro {rel}")
                 except _cc.ConfigError as exc:
                     raise Refusal(f"{exc}; existing builds left untouched") from None
-        # Refuse before deleting anything if build_command explicitly targets a
-        # CMake build directory (-B / --build) inside consumer_root not covered by build_dirs.
+        # Refuse before deleting anything if a cmake build_command explicitly targets a
+        # build directory (-B / --build) inside consumer_root not covered by build_dirs.
         norm_cmp = (lambda s: s.lower()) if sys.platform == "win32" else (lambda s: s)
         root_res = root.resolve()
         tree_res_cmps = [norm_cmp(str(t.resolve())) for t in trees]
         cmd_build_args: list[str] = []
-        i_arg = 1
-        while i_arg < len(build_cmd):
-            tok = build_cmd[i_arg]
-            if tok in ("-B", "--build") and i_arg + 1 < len(build_cmd):
-                cmd_build_args.append(build_cmd[i_arg + 1])
-                i_arg += 2
-                continue
-            if tok.startswith("-B") and len(tok) > 2:
-                cmd_build_args.append(tok[2:])
-            elif tok.startswith("--build="):
-                cmd_build_args.append(tok.split("=", 1)[1])
-            i_arg += 1
+        if build_cmd and Path(build_cmd[0]).stem.lower() == "cmake":
+            i_arg = 1
+            while i_arg < len(build_cmd):
+                tok = build_cmd[i_arg]
+                if tok in ("-B", "--build") and i_arg + 1 < len(build_cmd):
+                    cmd_build_args.append(build_cmd[i_arg + 1])
+                    i_arg += 2
+                    continue
+                if tok.startswith("-B") and len(tok) > 2:
+                    cmd_build_args.append(tok[2:])
+                elif tok.startswith("--build="):
+                    cmd_build_args.append(tok.split("=", 1)[1])
+                i_arg += 1
         for raw_bdir in cmd_build_args:
             bpath = Path(raw_bdir)
             b_res = bpath.resolve() if bpath.is_absolute() else (root_res / bpath).resolve()
@@ -1208,7 +1264,7 @@ def repro_check(root: Path) -> int:
                 continue
             b_cmp = norm_cmp(str(b_res))
             covered = any(
-                b_cmp == tc or b_cmp.startswith(tc + os.sep)
+                b_cmp == tc or b_cmp.startswith(tc + _os.sep)
                 for tc in tree_res_cmps
             )
             if not covered:
@@ -1258,29 +1314,72 @@ def repro_check(root: Path) -> int:
                     f"repro check could not remove build tree {tree}; "
                     "a reused product must not certify a clean build"
                 )
+        _interm_names = {"cmakecache.txt", "build.ninja"}
+        _interm_exts = {".obj", ".o"}
+        _skip_walk = {".git", "sdk", "reskit"}
+
+        def _is_interm(name: str) -> bool:
+            low = name.lower()
+            return low in _interm_names or any(low.endswith(ext) for ext in _interm_exts)
+
+        def _scan_outside_interms() -> dict[str, tuple[int, int]]:
+            found_out: dict[str, tuple[int, int]] = {}
+            for dirpath, dirnames, filenames in _os.walk(root_res):
+                dp_cmp = norm_cmp(str(Path(dirpath).resolve()))
+                if any(dp_cmp == tc or dp_cmp.startswith(tc + _os.sep) for tc in tree_res_cmps):
+                    dirnames[:] = []
+                    continue
+                dirnames[:] = [d for d in dirnames if d.lower() not in _skip_walk]
+                for fn in filenames:
+                    if _is_interm(fn):
+                        fp = Path(dirpath) / fn
+                        try:
+                            st = fp.stat()
+                        except OSError:
+                            continue
+                        rel_p = fp.relative_to(root_res).as_posix()
+                        found_out[rel_p] = (st.st_mtime_ns, st.st_size)
+            return found_out
+
+        before_interms = _scan_outside_interms()
         proc = subprocess.run(
             build_cmd,
             cwd=root, capture_output=True, text=True, errors="replace",
         )
         if proc.returncode != 0:
             raise Refusal(f"release build failed during repro check:\n{proc.stdout[-800:]}{proc.stderr[-400:]}")
-        # Verify the cleaned build_dirs were actually populated by the Release build;
-        # otherwise build_command may be relinking cached intermediates in an uncleaned tree.
+        # Verify the cleaned build_dirs were actually populated by the Release build and
+        # no uncleaned build intermediates were created or reused outside build_dirs.
+        after_interms = _scan_outside_interms()
+        changed_outside = sorted(p for p, sig in after_interms.items() if before_interms.get(p) != sig)
+        if changed_outside:
+            raise Refusal(
+                f"repro check: Release build wrote build intermediates outside build_dirs ({', '.join(changed_outside[:3])}); "
+                "update build_dirs in conformance.json so --repro-check cleans the active build tree"
+            )
         populated = [
             rel for rel, t in zip(tree_rels, trees)
             if t.is_dir() and any(p.is_file() for p in t.rglob("*"))
         ]
-        if explicit_build_dirs:
-            unused = [rel for rel in tree_rels if rel not in populated]
-            if unused:
-                raise Refusal(
-                    f"repro check: declared build_dirs not populated by Release build ({', '.join(unused)}); "
-                    "update build_dirs in conformance.json to match the active build tree"
-                )
-        elif not populated:
+        if not populated:
             raise Refusal(
-                f"repro check: Release build did not populate any default build_dirs ({', '.join(tree_rels)}); "
-                "declare build_dirs in conformance.json so --repro-check cleans the active build tree"
+                f"repro check: Release build did not populate any cleaned build_dirs ({', '.join(tree_rels)}); "
+                "update build_dirs in conformance.json so --repro-check cleans the active build tree"
+            )
+        exe_cmps = {norm_cmp(str(e.resolve())) for e in exes}
+        has_tree_interm = any(
+            t.is_dir()
+            and any(
+                p.is_file() and norm_cmp(str(p.resolve())) not in exe_cmps
+                for p in t.rglob("*")
+            )
+            for t in trees
+        )
+        if after_interms and not has_tree_interm:
+            sample = ", ".join(sorted(after_interms)[:3])
+            raise Refusal(
+                f"repro check: cleaned build_dirs ({', '.join(tree_rels)}) contain no build intermediates while "
+                f"uncleaned intermediates exist outside them ({sample}); update build_dirs in conformance.json"
             )
         return {
             exe.relative_to(root).as_posix(): hashlib.sha256(exe.read_bytes()).hexdigest() for exe in exes

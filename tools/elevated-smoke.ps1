@@ -56,7 +56,7 @@ if ($ConsumerRoot) {
     $Root = (Get-Location).Path
 }
 
-function Get-ConsumerScope([string]$ConsumerPath) {
+function Get-ConsumerScope([string]$ConsumerPath, [string]$ProgramDataBase = 'C:\ProgramData\Resolute\ElevatedSmoke') {
     $norm = [IO.Path]::GetFullPath($ConsumerPath).TrimEnd('\', '/').ToLowerInvariant()
     $leaf = Split-Path -Leaf $norm
     $safe = [regex]::Replace($leaf, '[^a-zA-Z0-9._-]', '-')
@@ -70,7 +70,7 @@ function Get-ConsumerScope([string]$ConsumerPath) {
         $sha.Dispose()
     }
     $slug = "$safe-$shortHash"
-    $hashDir = "C:\ProgramData\Resolute\ElevatedSmoke\$slug"
+    $hashDir = Join-Path $ProgramDataBase $slug
     return [pscustomobject]@{
         Slug = $slug
         TaskPath = '\Resolute\'
@@ -89,24 +89,31 @@ function Get-ConsumerScope([string]$ConsumerPath) {
     }
 }
 
-$ConsumerScope = Get-ConsumerScope $Root
-$TaskPath = $ConsumerScope.TaskPath
-$TaskName = $ConsumerScope.TaskName
+function Use-ConsumerScope([string]$ConsumerPath, [string]$ProgramDataBase = 'C:\ProgramData\Resolute\ElevatedSmoke') {
+    $scope = Get-ConsumerScope $ConsumerPath $ProgramDataBase
+    $script:Root = $ConsumerPath
+    $script:ConsumerScope = $scope
+    $script:TaskPath = $scope.TaskPath
+    $script:TaskName = $scope.TaskName
+    $script:HashDir = $scope.HashDir
+    $script:HashFile = $scope.HashFile
+    $script:SnapshotDir = $scope.SnapshotDir
+    $script:StageBinDir = $scope.StageBinDir
+    $script:PythonDir = $scope.PythonDir
+    $script:EnvFile = $scope.EnvFile
+    $script:ManifestKey = $scope.ManifestKey
+    $script:ManifestName = $scope.ManifestName
+    $script:RegisterLog = $scope.RegisterLog
+    $script:JournalFile = $scope.JournalFile
+    $script:RegistrationLockName = $scope.RegistrationLockName
+    return $scope
+}
+
 $LegacyTaskName = 'ElevatedSmoke'
-$HashDir = $ConsumerScope.HashDir
-$HashFile = $ConsumerScope.HashFile
-$SnapshotDir = $ConsumerScope.SnapshotDir
-$StageBinDir = $ConsumerScope.StageBinDir
-$PythonDir = $ConsumerScope.PythonDir
-$EnvFile = $ConsumerScope.EnvFile
-$ManifestKey = $ConsumerScope.ManifestKey
-$ManifestName = $ConsumerScope.ManifestName   # as the driver's winreg reads it
 $KnownEntries = @('trusted-hashes.txt', 'trusted-hashes.txt.new', 'trusted-hashes.txt.old', 'python', 'python.new', 'python.old', 'run', 'register-log.txt', 'registration.journal')
-$RegisterLog = $ConsumerScope.RegisterLog
-$JournalFile = $ConsumerScope.JournalFile
+[void](Use-ConsumerScope $Root)
 # One registration or recovery at a time per consumer. A mutex and not a file: the system releases it when its
 # holder dies, which is exactly when the journal it leaves is abandoned and may be recovered.
-$RegistrationLockName = $ConsumerScope.RegistrationLockName
 # The refusals the elevated registration copy can give before its directory
 # exists, each with its own exit code: that copy's console closes when it
 # exits, the log it keeps lives in the directory, and a file the operator's
@@ -833,79 +840,110 @@ function Invoke-SelfTest {
         Set-Content -Path $pinnedFileB -Value $linesB
         Check 'second consumer pin remains valid when first consumer changes' ((Test-PinnedHashes $hashConsumerB $pinnedFileB $hashSdk).Count -eq 0)
 
-        # -Readback outcomes (absent, trusted, changed registration) and second-consumer scoping.
-        $rbScopeA = Get-ConsumerScope $hashConsumer
-        $rbScopeB = Get-ConsumerScope $hashConsumerB
-        $rbFakeTask = [pscustomobject]@{
-            Principal = [pscustomobject]@{ UserId = (Get-CurrentSid); RunLevel = 'Highest'; LogonType = 'Interactive' }
-            Actions   = @([pscustomobject]@{ Execute = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'; WorkingDirectory = $td })
-        }
-        # Absent state
-        $rbAbsentOut = ''
-        $rbAbsentCode = & {
-            $TaskName = $rbScopeA.TaskName
-            function Get-LegacyTaskNotice { '' }
-            function Get-TaskOrNull { $null }
-            Invoke-Readback 6>&1 | ForEach-Object {
-                if ($_ -is [int]) { $_ } else { $script:rbAbsentOut += "$_`n" }
+        # -Readback outcomes (absent, trusted, changed registration) and second-consumer scoping
+        # driven through Use-ConsumerScope (the same binding path as -ConsumerRoot) and per-task lookup.
+        $rbProgBase = Join-Path $td 'programdata-readback'
+        $rbScopeA = Get-ConsumerScope $hashConsumer $rbProgBase
+        $rbScopeB = Get-ConsumerScope $hashConsumerB $rbProgBase
+        New-Item -ItemType Directory -Path $rbScopeA.HashDir, $rbScopeB.HashDir -Force | Out-Null
+        Copy-Item -LiteralPath $pinnedFile -Destination $rbScopeA.HashFile -Force
+        Copy-Item -LiteralPath $pinnedFileB -Destination $rbScopeB.HashFile -Force
+        $rbTaskMap = @{
+            $rbScopeA.TaskName = [pscustomobject]@{
+                Principal = [pscustomobject]@{ UserId = (Get-CurrentSid); RunLevel = 'Highest'; LogonType = 'Interactive' }
+                Actions   = @([pscustomobject]@{ Execute = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'; WorkingDirectory = $rbScopeA.HashDir })
+            }
+            $rbScopeB.TaskName = [pscustomobject]@{
+                Principal = [pscustomobject]@{ UserId = (Get-CurrentSid); RunLevel = 'Highest'; LogonType = 'Interactive' }
+                Actions   = @([pscustomobject]@{ Execute = 'C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe'; WorkingDirectory = $rbScopeB.HashDir })
             }
         }
-        $rbAbsentText = ($rbAbsentCode | Where-Object { $_ -isnot [int] }) -join "`n"
-        $rbAbsentInt = @($rbAbsentCode | Where-Object { $_ -is [int] })[-1]
-        Check '-Readback reports absent task with exit 2' (
-            $rbAbsentInt -eq 2 -and ("$rbAbsentOut$rbAbsentText" -match ("no " + [regex]::Escape($rbScopeA.TaskName) + " task is registered")))
-
-        # Trusted state on Consumer B (unmodified)
-        $rbTrustCap = [Collections.Generic.List[string]]::new()
-        $rbTrustCode = & {
-            $Root = $hashConsumerB
-            $SdkRoot = $hashSdk
-            $TaskName = $rbScopeB.TaskName
-            $HashDir = $td
-            $HashFile = $pinnedFileB
-            function Get-LegacyTaskNotice { '' }
-            function Get-TaskOrNull { $rbFakeTask }
-            function Get-TaskSddl { 'D:(A;;FA;;;SY)' }
-            function Get-DriverWriters([string]$Base) { @() }
-            function Get-TaskSecurityRefusals { @() }
-            function Get-DirectoryRefusals { @() }
-            function Test-DefinitionMatch($t, $r) { @() }
-            $res = Invoke-Readback 6>&1
-            foreach ($item in $res) {
-                if ($item -is [int]) { $item } else { $rbTrustCap.Add("$item") }
+        $savedRootForRb = $script:Root
+        $savedSdkForRb = $script:SdkRoot
+        $savedScopeForRb = $script:ConsumerScope
+        try {
+            $script:SdkRoot = $hashSdk
+            # Absent state (unregistered third consumer)
+            $rbConsumerC = Join-Path $td 'checkout-consumer-c'
+            New-Item -ItemType Directory -Path $rbConsumerC -Force | Out-Null
+            $rbScopeC = Use-ConsumerScope $rbConsumerC $rbProgBase
+            $rbAbsentCap = [Collections.Generic.List[string]]::new()
+            $rbAbsentCode = & {
+                $Root = $script:Root
+                function Get-LegacyTaskNotice { '' }
+                function Get-TaskOrNull { if ($rbTaskMap.ContainsKey($script:TaskName)) { $rbTaskMap[$script:TaskName] } else { $null } }
+                $res = Invoke-Readback 6>&1
+                foreach ($item in $res) {
+                    if ($item -is [int]) { $item } else { $rbAbsentCap.Add("$item") }
+                }
             }
-        }
-        $rbTrustInt = @($rbTrustCode | Where-Object { $_ -is [int] })[-1]
-        Check '-Readback reports trusted registration with exit 0' (
-            $rbTrustInt -eq 0 -and (($rbTrustCap -join "`n") -match 'trusted: the task, its directory and its pinned drivers are as registered'))
+            $rbAbsentInt = @($rbAbsentCode | Where-Object { $_ -is [int] })[-1]
+            Check '-Readback reports absent task with exit 2' (
+                $rbAbsentInt -eq 2 -and (($rbAbsentCap -join "`n") -match ("no " + [regex]::Escape($rbScopeC.TaskName) + " task is registered")))
 
-        # Changed registration on Consumer A (its conformance.json was mutated above)
-        $rbChangedCap = [Collections.Generic.List[string]]::new()
-        $rbChangedCode = & {
-            $Root = $hashConsumer
-            $SdkRoot = $hashSdk
-            $TaskName = $rbScopeA.TaskName
-            $HashDir = $td
-            $HashFile = $pinnedFile
-            function Get-LegacyTaskNotice { '' }
-            function Get-TaskOrNull { $rbFakeTask }
-            function Get-TaskSddl { 'D:(A;;FA;;;SY)' }
-            function Get-DriverWriters([string]$Base) { @() }
-            function Get-TaskSecurityRefusals { @() }
-            function Get-DirectoryRefusals { @() }
-            function Test-DefinitionMatch($t, $r) { @() }
-            $res = Invoke-Readback 6>&1
-            foreach ($item in $res) {
-                if ($item -is [int]) { $item } else { $rbChangedCap.Add("$item") }
+            # Trusted state on Consumer B via Use-ConsumerScope
+            [void](Use-ConsumerScope $hashConsumerB $rbProgBase)
+            $rbTrustCap = [Collections.Generic.List[string]]::new()
+            $rbTrustCode = & {
+                $Root = $script:Root
+                function Get-LegacyTaskNotice { '' }
+                function Get-TaskOrNull { if ($rbTaskMap.ContainsKey($script:TaskName)) { $rbTaskMap[$script:TaskName] } else { $null } }
+                function Get-TaskSddl { 'D:(A;;FA;;;SY)' }
+                function Get-DriverWriters([string]$Base) { @() }
+                function Get-TaskSecurityRefusals { @() }
+                function Get-DirectoryRefusals { @() }
+                function Test-DefinitionMatch($t, $r) { @() }
+                $res = Invoke-Readback 6>&1
+                foreach ($item in $res) {
+                    if ($item -is [int]) { $item } else { $rbTrustCap.Add("$item") }
+                }
             }
-        }
-        $rbChangedInt = @($rbChangedCode | Where-Object { $_ -is [int] })[-1]
-        Check '-Readback reports changed registration with exit 2 and not trusted' (
-            $rbChangedInt -eq 2 -and (($rbChangedCap -join "`n") -match 'not trusted:.*conformance\.json'))
+            $rbTrustInt = @($rbTrustCode | Where-Object { $_ -is [int] })[-1]
+            Check '-Readback reports trusted registration with exit 0' (
+                $rbTrustInt -eq 0 -and (($rbTrustCap -join "`n") -match 'trusted: the task, its directory and its pinned drivers are as registered') -and (($rbTrustCap -join "`n") -match [regex]::Escape($rbScopeB.HashDir)))
 
-        # Second consumer isolation via -Readback: Consumer B still reads trusted while Consumer A is untrusted.
-        Check '-Readback scopes per consumer: Consumer B remains trusted while Consumer A is untrusted' (
-            $rbScopeA.TaskName -ne $rbScopeB.TaskName -and $rbChangedInt -eq 2 -and $rbTrustInt -eq 0)
+            # Changed registration on Consumer A via Use-ConsumerScope (its conformance.json was mutated above)
+            [void](Use-ConsumerScope $hashConsumer $rbProgBase)
+            $rbChangedCap = [Collections.Generic.List[string]]::new()
+            $rbChangedCode = & {
+                $Root = $script:Root
+                function Get-LegacyTaskNotice { '' }
+                function Get-TaskOrNull { if ($rbTaskMap.ContainsKey($script:TaskName)) { $rbTaskMap[$script:TaskName] } else { $null } }
+                function Get-TaskSddl { 'D:(A;;FA;;;SY)' }
+                function Get-DriverWriters([string]$Base) { @() }
+                function Get-TaskSecurityRefusals { @() }
+                function Get-DirectoryRefusals { @() }
+                function Test-DefinitionMatch($t, $r) { @() }
+                $res = Invoke-Readback 6>&1
+                foreach ($item in $res) {
+                    if ($item -is [int]) { $item } else { $rbChangedCap.Add("$item") }
+                }
+            }
+            $rbChangedInt = @($rbChangedCode | Where-Object { $_ -is [int] })[-1]
+            Check '-Readback reports changed registration with exit 2 and not trusted' (
+                $rbChangedInt -eq 2 -and (($rbChangedCap -join "`n") -match 'not trusted:.*conformance\.json') -and (($rbChangedCap -join "`n") -match [regex]::Escape($rbScopeA.HashDir)))
+
+            # Second consumer isolation via -Readback: Consumer B still reads trusted while Consumer A is untrusted.
+            Check '-Readback scopes per consumer: Consumer B remains trusted while Consumer A is untrusted' (
+                $rbScopeA.TaskName -ne $rbScopeB.TaskName -and $rbChangedInt -eq 2 -and $rbTrustInt -eq 0)
+        } finally {
+            $script:SdkRoot = $savedSdkForRb
+            $script:Root = $savedRootForRb
+            $script:ConsumerScope = $savedScopeForRb
+            $script:TaskPath = $savedScopeForRb.TaskPath
+            $script:TaskName = $savedScopeForRb.TaskName
+            $script:HashDir = $savedScopeForRb.HashDir
+            $script:HashFile = $savedScopeForRb.HashFile
+            $script:SnapshotDir = $savedScopeForRb.SnapshotDir
+            $script:StageBinDir = $savedScopeForRb.StageBinDir
+            $script:PythonDir = $savedScopeForRb.PythonDir
+            $script:EnvFile = $savedScopeForRb.EnvFile
+            $script:ManifestKey = $savedScopeForRb.ManifestKey
+            $script:ManifestName = $savedScopeForRb.ManifestName
+            $script:RegisterLog = $savedScopeForRb.RegisterLog
+            $script:JournalFile = $savedScopeForRb.JournalFile
+            $script:RegistrationLockName = $savedScopeForRb.RegistrationLockName
+        }
 
         # Process-inventory verdicts: absence must be proven, never assumed, and another consumer's smoke driver does not block this consumer.
         $fakeDriver = 'C:\ProgramData\Resolute\ElevatedSmoke\consa-11111111\run\scripts\smoke-run.py'
