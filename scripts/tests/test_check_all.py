@@ -671,6 +671,29 @@ class CheckAllTests(unittest.TestCase):
                 if reskit_junc.exists():
                     os.rmdir(reskit_junc)
 
+        # 4. Invoking check-all.ps1 in-process preserves caller PYTHONIOENCODING on both -PrintPlanJson
+        # and full gate runs.
+        preserve_ov = self._write_overrides(self._pass_overrides())
+        preserve_script = (
+            "$env:PYTHONIOENCODING = 'cp1252'; "
+            "& $env:CHECK_ALL_PATH -PrintPlanJson | Out-Null; "
+            "$afterPlan = $env:PYTHONIOENCODING; "
+            "& $env:CHECK_ALL_PATH -SkipBuild -LogDir $env:PRESERVE_LOGS -GateOverridesJson $env:PRESERVE_OV | Out-Null; "
+            "$afterRun = $env:PYTHONIOENCODING; "
+            "Write-Output ($afterPlan + '|' + $afterRun)"
+        )
+        preserve_proc = run_pwsh(
+            ["-Command", preserve_script],
+            env={
+                "CHECK_ALL_PATH": str(CHECK_ALL),
+                "PRESERVE_LOGS": str(self.tmp / "preserve-logs"),
+                "PRESERVE_OV": str(preserve_ov),
+            },
+        )
+        self.assertEqual(preserve_proc.returncode, 0, preserve_proc.stdout + preserve_proc.stderr)
+        last_line = preserve_proc.stdout.strip().splitlines()[-1].strip()
+        self.assertEqual(last_line, "cp1252|cp1252")
+
     def test_workflow_triggers_and_pinned_actions(self):
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertRegex(text, r"(?m)^  push:\s*\n  pull_request:")

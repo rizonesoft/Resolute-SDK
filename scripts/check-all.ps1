@@ -52,14 +52,6 @@ Set-StrictMode -Version Latest
 if ($PSVersionTable.PSVersion -ge [version]'7.3') {
     $PSNativeCommandUseErrorActionPreference = $false
 }
-$Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
-$OutputEncoding = $Utf8NoBom
-try {
-    [Console]::OutputEncoding = $Utf8NoBom
-} catch {
-    # Non-console host (e.g., redirected/headless host without a console handle)
-}
-$env:PYTHONIOENCODING = 'utf-8'
 
 function Resolve-PhysicalPath {
     param([string]$Path)
@@ -330,8 +322,24 @@ function Invoke-CommandArray {
 
 $results = [System.Collections.ArrayList]::new()
 
+$prevOutputEncoding = $OutputEncoding
+$prevConsoleEncoding = $null
+try {
+    $prevConsoleEncoding = [Console]::OutputEncoding
+} catch {
+    $prevConsoleEncoding = $null
+}
+$hadPyIoEnc = Test-Path -LiteralPath 'Env:PYTHONIOENCODING'
+$prevPyIoEnc = if ($hadPyIoEnc) { $env:PYTHONIOENCODING } else { $null }
+
 Push-Location $RepoRoot
 try {
+    $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+    $OutputEncoding = $utf8NoBom
+    if ($null -ne $prevConsoleEncoding) {
+        try { [Console]::OutputEncoding = $utf8NoBom } catch [System.IO.IOException] { $prevConsoleEncoding = $null }
+    }
+    $env:PYTHONIOENCODING = 'utf-8'
     Write-Host ''
     Write-Host 'check-all: running every gate' -ForegroundColor Cyan
     Write-Host ''
@@ -461,5 +469,14 @@ try {
     exit 0
 }
 finally {
+    $OutputEncoding = $prevOutputEncoding
+    if ($null -ne $prevConsoleEncoding) {
+        try { [Console]::OutputEncoding = $prevConsoleEncoding } catch [System.IO.IOException] { $null = $_ }
+    }
+    if ($hadPyIoEnc) {
+        $env:PYTHONIOENCODING = $prevPyIoEnc
+    } elseif (Test-Path -LiteralPath 'Env:PYTHONIOENCODING') {
+        Remove-Item -LiteralPath 'Env:PYTHONIOENCODING'
+    }
     Pop-Location
 }
