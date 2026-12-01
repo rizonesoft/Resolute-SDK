@@ -114,3 +114,28 @@ LENS plan-delivery: findings
 LENS record: findings
 HIGHEST: P1
 RECONCILIATION: gaps
+
+## Reconciliation review: astra (`gpt-6.2-astra` via `codex`)
+
+- Writer: agy
+- Run: 2026-12-01T07:42:24Z
+- Candidate: 7625df6d01ece27084205b36c418e403034af457
+- Effort: low
+- Lenses: adversarial, integration, plan-delivery, record
+- Lines: 14
+- Digest: 8d58430188f94e78
+
+1. **open (P1).** Path: A maintainer accepts §9 using the checked RegStudio item at `todo/00-workspace/TODO-01-standalone-sdk.md:272`. Evidence: ran `rg -n 'Suite verdict|RegStudio' ../Resolute_Bin/RegStudio/build/smoke/smoke-report.md`. The suite verdict is `blocked` at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:14`. The writer filed the run at `docs/reviews/00-workspace/D00-T01-s9.md:74`. The passing real run required at `todo/00-workspace/TODO-01-standalone-sdk.md:275` remains outstanding.
+2. **closed.** At RegStudio commit `6074ed8`, `../Resolute_Bin/RegStudio/conformance.json:20` requires `About RegStudio`. The driver applies that title check at `scripts/smoke-run.py:1243`, and the writer records the implementation at `docs/reviews/00-workspace/D00-T01-s9.md:62`.
+3. **closed.** The writer’s entry at `docs/reviews/00-workspace/D00-T01-s9.md:63` and the acceptance record at `todo/00-workspace/TODO-01-standalone-sdk.md:271` identify both supplied successful runs for Resolute commit `5148c8eb`, `gates` run `46598271431` and `plan-gates` run `46598268001`.
+4. **open (P1).** Path: An operator runs standalone smoke against the shipped executable, which requires elevation. Evidence: the report inspection in #1 returned `blocked` for start, main, About and exit at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:8`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:9`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10` and `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:12`. The elevated run remains unchecked at `todo/00-workspace/TODO-01-standalone-sdk.md:376`. All four rows and the suite must pass under `docs/reviews/d00-t01-s9.json:77`.
+5. **open (P1).** Path: A maintainer uses the smoke result to verify Help > About in shipped RegStudio. Evidence: traced the two-part target at `docs/reviews/d00-t01-s9.json:78`. The writer’s repair at `docs/reviews/00-workspace/D00-T01-s9.md:72` now exercises the public entry point and checks exit 1 for the wrong title and exit 0 for the matching fixture at `scripts/tests/test_conformance_smoke.py:680` and `scripts/tests/test_conformance_smoke.py:694`. That closes the wrong-title regression. The actual RegStudio About row still reads `blocked` at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10`.
+6. **closed.** Ran the stamp’s `section_contract` comparison for §9 at `86fa9dd` and `7625df6`. The original contract was nonempty and equality returned `True`. The stamp enforces that comparison at `scripts/lib/todo_graph.py:1103`, and the writer records the repair at `docs/reviews/00-workspace/D00-T01-s9.md:73`.
+7. **New finding (P2).** Path: An operator with UAC consent uses the TODO runner to perform the outstanding proof. Evidence: ran `python -B scripts/todo-graph.py resolve 'D00 T01 §14'`. It returned exit 4 with §9 as an unmet dependency. The repair makes §14 depend on §9 at `todo/00-workspace/TODO-01-standalone-sdk.md:51`, while §9 requires the proof assigned to §14 before it can close at `todo/00-workspace/TODO-01-standalone-sdk.md:275`. This blocks the scheduled route to collecting the evidence even when an operator is available.
+
+LENS adversarial: clean  
+LENS integration: findings  
+LENS plan-delivery: findings  
+LENS record: findings  
+HIGHEST: P1  
+RECONCILIATION: gaps
