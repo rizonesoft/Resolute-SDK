@@ -126,6 +126,16 @@ def assert_golden_pixel_mismatch_in_case_block(log_text: str, case_name: str, go
         )
 
 
+def _make_junction(link: Path, target: Path) -> None:
+    """Create a Windows directory junction passing both paths via environment data (no cmd.exe metacharacter parsing)."""
+    proc = run_pwsh(
+        ["-Command", "New-Item -ItemType Junction -Path $env:JUNC_LINK -Target $env:JUNC_TARGET | Out-Null"],
+        env={"JUNC_LINK": str(link), "JUNC_TARGET": str(target)},
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"New-Item -ItemType Junction failed:\n{proc.stdout}\n{proc.stderr}")
+
+
 class CheckAllTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="check-all-test-")).resolve()
@@ -558,12 +568,7 @@ class CheckAllTests(unittest.TestCase):
         tricky_req = str((tricky_fixture / "requirements.txt").resolve())
         py_junc = self.tmp / "py-venv-link"
         cur_exe = Path(os.path.abspath(sys.executable))
-        subprocess.run(
-            ["cmd", "/c", "mklink", "/J", str(py_junc), str(cur_exe.parent)],
-            check=True,
-            capture_output=True,
-            creationflags=creationflags,
-        )
+        _make_junction(py_junc, cur_exe.parent)
         junc_exe = py_junc / cur_exe.name
         try:
             self.assertNotEqual(os.path.abspath(str(junc_exe)).lower(), str(junc_exe.resolve()).lower())
@@ -640,12 +645,7 @@ class CheckAllTests(unittest.TestCase):
             shutil.copytree(ROOT / "brand", unicode_repo / "brand")
             (unicode_repo / "reskit").mkdir()
             reskit_junc = unicode_repo / "reskit" / "python"
-            subprocess.run(
-                ["cmd", "/c", "mklink", "/J", str(reskit_junc), str((ROOT / "reskit" / "python").resolve())],
-                check=True,
-                capture_output=True,
-                creationflags=creationflags,
-            )
+            _make_junction(reskit_junc, (ROOT / "reskit" / "python").resolve())
             unicode_req = str((unicode_repo / "brand" / "requirements.txt").resolve())
             try:
                 fake_bin = self.tmp / "failing-apps" / "Microsoft" / "WindowsApps"
