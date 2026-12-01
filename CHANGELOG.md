@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-01** (`a9a0a0d`): `toolchain` and `cpp-env`: verify declared `companions` (including `bin/clangd.exe`) in `scripts/cpp-env.ps1` so partial `reskit/` installations fail by name instead of reporting healthy.
 - **2026-12-01** (`4dc8c7b`): `toolchain`: add `bin/clangd.exe` to `llvm-mingw.companions` in `toolchain.json` so `scripts/bootstrap.ps1` detects partial installations missing `clangd.exe` and repairs them with `-Replace`.
 - **2026-11-30** (`15deba7`): `tests`: isolate live `RegistryFixture` and `FileTreeFixture` instances per-process (`p<pid>` sub-root under `HKCU\Software\ResoluteTestFixtures` and `StoreRoot`) in `tests/fixtures/fixtures.cpp` so concurrent Debug and Release CTest runs under the same Windows account never collide or delete each other's live fixtures.
 - **2026-11-30** (`5bb2516`): `tests`: scope the `tests/fixtures/suite_teardown.cpp` coordination lock to the user account (`FOLDERID_LocalAppData\ResoluteTestFixtures.lock`) matching `HKCU\Software\ResoluteTestFixtures` and fail fast with `FixtureError` if lock resolution, opening, or acquisition fails; read referrer files line-by-line via `std::getline` in `tests/icon_manifest_audit.h` requiring clean EOF before accepting text (and explicit `static_cast<void*>` in `tests/headful_helpers.h` from `1a12e62`).
