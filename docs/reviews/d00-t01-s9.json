@@ -139,3 +139,38 @@ LENS plan-delivery: findings
 LENS record: findings  
 HIGHEST: P1  
 RECONCILIATION: gaps
+
+## Plan review: astra (`gpt-6.2-astra` via `codex`)
+
+- Writer: agy
+- Run: 2026-12-01T07:59:29Z
+- Candidate: dbb36557559729a49c910fc869c61aaf470a7230
+- Effort: medium
+- Lenses: plan
+- Lines: 24
+- Digest: 811e76dda6a86588
+
+1. **P1, §9 lines 267, 274 and 277.** The required `47/47 PASS` cannot be a RegStudio conformance result at this commit. **Path:** A maintainer signs off the standalone migration using the published SDK profile. **Evidence:** Traced `docs/conformance-profile.md:28`, `docs/conformance-owners.json:4` and `scripts/conformance-check.py:775`. The profile has 33 clauses. For RegStudio, 22 universal clauses have open owners, nine repair clauses do not apply, and only two universal clauses have shipped owners. The checker can exit zero with clauses marked `NYE`. Replace `47/47 PASS` with assertions on the actual matrix, the applicable shipped clauses and the process exit code. Record any self-test count separately.
+
+2. **P1, §9 lines 258, 270 and 272.** The distribution check can pass while an undeclared file sits beside the executable. **Path:** A consumer moves its Release output and updates `exe` and `shipped`, but leaves `dist_dir` pointing at an existing old output directory. **Evidence:** Traced `scripts/lib/conformance_config.py:201` and `scripts/conformance-check.py:203`. The loader validates the paths independently, and the scanner examines only `dist_dir`. Require the distribution root to cover the shipped executable and payload, and test a stale but valid directory with an undeclared sibling in the actual output.
+
+3. **P1, §9 lines 270, 272 and 277.** The reproducibility checkpoint can certify two relinks of the same cached objects as two clean builds. **Path:** A standalone consumer supplies a build command with an intermediate directory outside the launcher's `build/release` and `build/debug` layout. **Evidence:** Traced `scripts/conformance-check.py:934` and `scripts/tests/test_conformance_smoke.py:383`. Cleanup uses fixed directory names, while the positive fixture writes constant bytes directly to the executable. Require two independent clean Release build trees and a test that fails if the second build reuses the first compilation.
+
+4. **P1, §9 lines 258, 271, 272 and 277.** Smoke can pass Help > About when the user cannot reach it from Help. **Path:** A consumer removes, disables or miswires the menu item while retaining its command handler. **Evidence:** Traced `scripts/lib/conformance_config.py:118`, `scripts/smoke-run.py:1228` and `scripts/tests/test_conformance_smoke.py:641`. The loader accepts a menu declaration, the driver posts the command ID directly, and the passing Win32 fixture has a handler without a menu. Require a check of the declared menu path, enabled state and command binding before driving the dialog. Removing or misbinding the fixture item must produce a failed row and nonzero exit.
+
+5. **P2, §9 lines 267, 270 and 274.** The named standalone consumer cannot run the advertised `--repro-check`. **Path:** A RegStudio release maintainer invokes the SDK command against the migrated repository. **Evidence:** Ran `python -B scripts/conformance-check.py --root D:/GitHub/Resolute_Bin/RegStudio --repro-check`. It exited 1 because RegStudio has neither `build_command` nor `scripts/build.ps1`. Wire its real Release build command into the manifest, document that field, and exercise it through the consumer’s SDK pin.
+
+6. **P2, §9 lines 271, 272 and 277.** The checkpoint never establishes that a declared Preferences surface works. **Path:** A consumer sets `surfaces.preferences.present` to true. **Evidence:** Traced `scripts/tests/test_conformance_smoke.py:127`, `scripts/tests/test_conformance_smoke.py:612` and `scripts/smoke-run.py:1265`. The fixture declares Preferences absent, and the title and dismissal test exercises only About. Require a Preferences fixture that proves the configured command opens the expected dialog, dismissal closes it, and an ignored command, wrong title or failed dismissal yields a failed Preferences row and nonzero exit. Validate a missing required command ID before launching the tool.
+
+7. **P2, §9 lines 266, 272 and 277.** Passing the self-tests once does not put them under the SDK’s one-command regression gate. **Path:** A later SDK change breaks the elevated registration self-test or one of the three CLI self-tests before a consumer bumps its pin. **Evidence:** Traced `todo/00-workspace/TODO-01-standalone-sdk.md:27` and `scripts/check-all.ps1:191` and `:284`. The SDK gate runs the ratchet self-test and discovers Python unit tests, but does not invoke the four §9 self-test entry points. Wire them into the SDK gate on a suitable Windows runner and verify a failure propagates to the gate result.
+
+8. **P2, §9 lines 269, 270 and 277.** The standalone owner-status snapshot has no freshness check against the suite graph. **Path:** A suite owner ships before the next SDK release, but its snapshot entry remains `open`. Standalone consumers continue treating its failure as advisory. **Evidence:** Traced `scripts/lib/conformance_config.py:320` and `:358`, `scripts/conformance-check.py:785`, and `scripts/tests/test_conformance_smoke.py:346`. The test proves independence from an unrelated consumer graph. It does not compare the published snapshot with its source. Record the source revision and verify the statuses and moved destinations against that revision when publishing the profile.
+
+9. **P2, §9 lines 269 and 270.** A malformed manifest encoding escapes the promised named configuration refusal. **Path:** A Windows consumer saves its user-edited `conformance.json` as UTF-16. **Evidence:** Traced `scripts/lib/conformance_config.py:154` and `scripts/conformance-check.py:1494`. UTF-8 decoding happens before JSON parsing, the read handler catches only `OSError`, and the CLI handles `Refusal`. Require a diagnostic naming the manifest and expected encoding, a nonzero exit without a traceback, and a test through both public consumers of the loader.
+
+10. **P2, §9 lines 267, 274 and 277.** The final checkpoint omits the real unelevated RegStudio smoke run that line 274 requires. Its operator-facing refusal also points to a different owner from the one named by the plan. **Path:** A developer runs RegStudio smoke without elevation and follows the report to the deferred elevated proof. **Evidence:** Ran `Get-Content D:/GitHub/Resolute_Bin/RegStudio/build/smoke/smoke-report.md -TotalCount 15`. The saved report has four `blocked` rows and Preferences `absent`, but directs the reader to `D07 T01 S5`. Require a fresh report from the pinned driver, verify its verdict and rows, and identify `D00 T01 §14` in the RegStudio handoff. The consented run can remain in §14.
+
+LENS plan: findings  
+HIGHEST: P1  
+PLAN: gaps  
+OVERALL: needs-attention
