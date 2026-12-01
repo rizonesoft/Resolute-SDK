@@ -1958,6 +1958,54 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("WidgetTool", r_cmt.stdout + r_cmt.stderr)
         self.assertIn("no CMake file declares", r_cmt.stdout + r_cmt.stderr)
 
+        # Completion Gap 1: variable add_subdirectory(${tool_dir}) AND active else() of dynamic option.
+        c_var = self.tmp / "cmake-var-subdir-and-else"
+        var_log, var_res = _make_consumer_fixture(c_var)
+        (c_var / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(WidgetTool LANGUAGES CXX)\n"
+            "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "set(tool_dir var_tool)\n"
+            "add_subdirectory(${tool_dir})\n",
+            encoding="utf-8",
+        )
+        (c_var / "var_tool").mkdir(parents=True, exist_ok=True)
+        (c_var / "var_tool" / "CMakeLists.txt").write_text(
+            "add_executable(VarTool WIN32 v.cpp)\n",
+            encoding="utf-8",
+        )
+        _refresh_inputs(c_var, var_res)
+        r_var = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c_var), "--tidy-log", str(var_log), "--tidy-result", str(var_res)],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r_var.returncode, 0, r_var.stdout + r_var.stderr)
+        self.assertIn("VarTool", r_var.stdout + r_var.stderr)
+
+        c_else = self.tmp / "cmake-dynamic-else"
+        else_log, else_res = _make_consumer_fixture(c_else)
+        (c_else / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(WidgetTool LANGUAGES CXX)\n"
+            "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "option(USE_ALT OFF)\n"
+            "if(USE_ALT)\n"
+            "  # primary branch\n"
+            "else()\n"
+            "  add_executable(ElseHelper WIN32 e.cpp)\n"
+            "endif()\n",
+            encoding="utf-8",
+        )
+        _refresh_inputs(c_else, else_res)
+        r_else = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c_else), "--tidy-log", str(else_log), "--tidy-result", str(else_res)],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r_else.returncode, 0, r_else.stdout + r_else.stderr)
+        self.assertIn("ElseHelper", r_else.stdout + r_else.stderr)
+
     def test_test_artifacts_must_match_declared_cmake_test_targets(self) -> None:
         # Chain 3 plan review #4: ordinary runtime/distribution files cannot hide in test_artifacts.
         c = self.tmp / "test-artifacts-scope"
@@ -2053,6 +2101,31 @@ class SmokeCliTests(unittest.TestCase):
         )
         self.assertNotEqual(r_swap.returncode, 0, r_swap.stdout + r_swap.stderr)
         self.assertIn("matching kind", r_swap.stdout + r_swap.stderr)
+
+        # Completion Gap 2: changing add_library from SHARED to STATIC while leaving stale .dll must fail!
+        (dist / "widget_tests.dll").unlink()
+        (dist / "widget_hook.exe").unlink()
+        (c / "tests" / "CMakeLists.txt").write_text(
+            "add_executable(widget_tests main.cpp)\n"
+            "add_library(widget_hook STATIC hook.cpp)\n",
+            encoding="utf-8",
+        )
+        cfg["test_artifacts"] = [
+            "build/release/bin/widget_tests.exe",
+            "build/release/bin/widget_hook.dll",
+        ]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        h = ratchet.input_manifest(c)
+        res_data["inputs_sha256"] = h
+        res_data["build_inputs_sha256"] = h
+        ta_res.write_text(json.dumps(res_data), encoding="utf-8")
+        r_static = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c), "--tidy-log", str(ta_log), "--tidy-result", str(ta_res)],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r_static.returncode, 0, r_static.stdout + r_static.stderr)
+        self.assertIn("widget_hook.dll", r_static.stdout + r_static.stderr)
 
     def test_elevated_smoke_readback_public_cli_absent(self) -> None:
         # Chain 3 plan review #5: public CLI -Readback exits 2 and names the absent consumer-scoped task.

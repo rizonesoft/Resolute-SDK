@@ -114,13 +114,17 @@ def _strip_cmake_comments(text: str) -> str:
     return "".join(out)
 
 
+SET_VAR_RE = re.compile(r'\bset\s*\(\s*([A-Za-z0-9_]+)\s+(?:"([^"]*)"|([^\s)#]+))', re.IGNORECASE)
+
+
 def _strip_cmake_disabled_blocks(text: str) -> str:
-    """Drop statically disabled if(FALSE|0|OFF|NO) ... endif() blocks while preserving else() branches."""
+    """Drop only statically false branches (if(FALSE|0|OFF|NO) and else() of if(TRUE|1|ON|YES));
+    for dynamic/unknown conditions, keep both if() and else() branches so no active target escapes."""
     out: list[str] = []
-    # Stack entries: (parent_active, branch_active, is_static_false)
-    stack: list[tuple[bool, bool, bool]] = []
+    # Stack entries: (parent_active, branch_active, cond_state: 'true'|'false'|'unknown')
+    stack: list[tuple[bool, bool, str]] = []
     if_re = re.compile(r"^\s*if\s*\(([^)]*)\)", re.IGNORECASE)
-    elseif_re = re.compile(r"^\s*elseif\s*\(", re.IGNORECASE)
+    elseif_re = re.compile(r"^\s*elseif\s*\(([^)]*)\)", re.IGNORECASE)
     else_re = re.compile(r"^\s*else\s*\(", re.IGNORECASE)
     endif_re = re.compile(r"^\s*endif\s*\(", re.IGNORECASE)
     for line in text.splitlines():
@@ -128,16 +132,29 @@ def _strip_cmake_disabled_blocks(text: str) -> str:
         m_if = if_re.match(line)
         if m_if:
             cond = m_if.group(1).strip().upper()
-            is_false = cond in {"FALSE", "0", "OFF", "NO"}
-            stack.append((parent_active, parent_active and not is_false, is_false))
+            if cond in {"FALSE", "0", "OFF", "NO"}:
+                stack.append((parent_active, False, "false"))
+            elif cond in {"TRUE", "1", "ON", "YES"}:
+                stack.append((parent_active, parent_active, "true"))
+            else:
+                stack.append((parent_active, parent_active, "unknown"))
             continue
-        if elseif_re.match(line) and stack:
-            p_act, _b_act, _was_false = stack[-1]
-            stack[-1] = (p_act, p_act, False)
+        m_elif = elseif_re.match(line)
+        if m_elif and stack:
+            p_act, _b_act, cstate = stack[-1]
+            econd = m_elif.group(1).strip().upper()
+            if cstate == "true":
+                stack[-1] = (p_act, False, "true")
+            elif econd in {"FALSE", "0", "OFF", "NO"}:
+                stack[-1] = (p_act, False, cstate)
+            elif econd in {"TRUE", "1", "ON", "YES"}:
+                stack[-1] = (p_act, p_act, "true")
+            else:
+                stack[-1] = (p_act, p_act, "unknown")
             continue
         if else_re.match(line) and stack:
-            p_act, _b_act, was_false = stack[-1]
-            stack[-1] = (p_act, p_act and was_false, False)
+            p_act, _b_act, cstate = stack[-1]
+            stack[-1] = (p_act, p_act and cstate != "true", cstate)
             continue
         if endif_re.match(line) and stack:
             stack.pop()
@@ -151,47 +168,76 @@ def _preprocess_cmake(text: str) -> str:
     return _strip_cmake_disabled_blocks(_strip_cmake_comments(text))
 
 
-def _resolve_cmake_subdir(root: Path, parent_dir: Path, raw_sub: str) -> Path | None:
+def _collect_cmake_vars(stripped: str, inherited: dict[str, str] | None = None) -> dict[str, str]:
+    cmake_vars = dict(inherited or {})
+    for m in SET_VAR_RE.finditer(stripped):
+        val = m.group(2) if m.group(2) is not None else (m.group(3) or "")
+        cmake_vars[m.group(1)] = val
+    return cmake_vars
+
+
+def _resolve_cmake_subdirs(
+    root: Path, parent_dir: Path, raw_sub: str, cmake_vars: dict[str, str] | None = None
+) -> list[Path]:
+    """Resolve an add_subdirectory argument inside root. Expands built-in source-dir variables and
+    simple set() variables; if an unresolved ${...} remains, conservatively discovers nested
+    CMakeLists.txt files under parent_dir (excluding build/vcs/external dirs) so no target escapes."""
     root_res = root.resolve()
     sub = raw_sub.strip()
     if not sub:
-        return None
+        return []
     replacements = {
         "${CMAKE_CURRENT_SOURCE_DIR}": parent_dir.as_posix(),
         "${CMAKE_CURRENT_LIST_DIR}": parent_dir.as_posix(),
         "${CMAKE_SOURCE_DIR}": root_res.as_posix(),
         "${PROJECT_SOURCE_DIR}": root_res.as_posix(),
     }
+    for k, v in (cmake_vars or {}).items():
+        replacements[f"${{{k}}}"] = v
     for tok, val in replacements.items():
         if tok in sub:
             sub = sub.replace(tok, val)
     if "${" in sub or "$<" in sub:
-        return None
+        skip_dyn = {".git", "sdk", "reskit", "third_party", "external", "build"}
+        discovered: list[Path] = []
+        for cand in sorted(parent_dir.rglob("CMakeLists.txt")):
+            if cand.resolve() == (parent_dir / "CMakeLists.txt").resolve():
+                continue
+            cand_res = cand.resolve()
+            try:
+                rel_parts = [p.lower() for p in cand_res.parent.relative_to(root_res).parts]
+            except ValueError:
+                continue
+            if any(p in skip_dyn or p.startswith("build") for p in rel_parts):
+                continue
+            discovered.append(cand_res)
+        return discovered
     sub_path = Path(sub)
     cand = (sub_path / "CMakeLists.txt").resolve() if sub_path.is_absolute() else (parent_dir / sub_path / "CMakeLists.txt").resolve()
     try:
         cand.relative_to(root_res)
     except ValueError:
-        return None
-    return cand if cand.is_file() else None
+        return []
+    return [cand] if cand.is_file() else []
 
 
 def _scan_cmake_test_targets(root: Path) -> tuple[set[str], set[str]]:
-    """Return (exe_targets, lib_targets) lowercase names declared under configured test directories."""
+    """Return (exe_targets, shared_lib_targets) lowercase names declared under configured test directories."""
     root_res = root.resolve()
     root_cm = root_res / "CMakeLists.txt"
     if not root_cm.is_file():
         return set(), set()
-    queue: list[Path] = [root_cm]
+    queue: list[tuple[Path, dict[str, str]]] = [(root_cm, {})]
     seen: set[Path] = {root_cm}
     exe_targets: set[str] = set()
     lib_targets: set[str] = set()
     skip_external = frozenset({"sdk", "third_party", "external"})
     while queue:
-        cm = queue.pop(0)
+        cm, inherited_vars = queue.pop(0)
         rel_parts = [p.lower() for p in cm.parent.relative_to(root_res).parts]
         in_test_dir = any(p in _TEST_SUBDIRS for p in rel_parts)
         stripped = _preprocess_cmake(cm.read_text(errors="replace"))
+        cmake_vars = _collect_cmake_vars(stripped, inherited_vars)
         if in_test_dir:
             for m in ADD_EXECUTABLE_RE.finditer(stripped):
                 kw = (m.group(2) or "").upper()
@@ -199,18 +245,18 @@ def _scan_cmake_test_targets(root: Path) -> tuple[set[str], set[str]]:
                     exe_targets.add(m.group(1).lower())
             for m in ADD_LIBRARY_RE.finditer(stripped):
                 kw = (m.group(2) or "").upper()
-                if kw not in {"IMPORTED", "ALIAS", "INTERFACE"}:
+                if kw in {"SHARED", "MODULE"}:
                     lib_targets.add(m.group(1).lower())
         for m in ADD_SUBDIRECTORY_RE.finditer(stripped):
             sub = (m.group(1) or m.group(2) or "").strip()
-            cand = _resolve_cmake_subdir(root_res, cm.parent, sub)
-            if not cand or cand in seen:
-                continue
-            cand_parts = [p.lower() for p in cand.parent.relative_to(root_res).parts]
-            if any(p in skip_external for p in cand_parts):
-                continue
-            seen.add(cand)
-            queue.append(cand)
+            for cand in _resolve_cmake_subdirs(root_res, cm.parent, sub, cmake_vars):
+                if cand in seen:
+                    continue
+                cand_parts = [p.lower() for p in cand.parent.relative_to(root_res).parts]
+                if any(p in skip_external for p in cand_parts):
+                    continue
+                seen.add(cand)
+                queue.append((cand, cmake_vars))
     return exe_targets, lib_targets
 CLAUSE_RE = re.compile(
     r"^\|\s*(C\d+)\s*\|\s*(universal|repair)\s*\|\s*([a-z]+)\s*\|([^|]*)\|([^|]*)\|\s*(D\d\d T\d\d \u00a7\d+)\s*\|?"
@@ -328,7 +374,7 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None):
                 seen_cm.add(p)
                 cmake_files.append(p)
     root_res = root.resolve()
-    queue: list[Path] = []
+    queue: list[tuple[Path, dict[str, str]]] = []
     seen_res: set[Path] = set()
     for f in cmake_files:
         if not f.is_file():
@@ -337,10 +383,11 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None):
         f_res = f.resolve()
         if f_res not in seen_res:
             seen_res.add(f_res)
-            queue.append(f_res)
+            queue.append((f_res, {}))
     while queue:
-        f_res = queue.pop(0)
+        f_res, inherited_vars = queue.pop(0)
         stripped = _preprocess_cmake(f_res.read_text(errors="replace"))
+        cmake_vars = _collect_cmake_vars(stripped, inherited_vars)
         rel_f = f_res.relative_to(root_res).as_posix()
         for m in ADD_EXECUTABLE_RE.finditer(stripped):
             kw = (m.group(2) or "").upper()
@@ -349,14 +396,14 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None):
             found[m.group(1)] = rel_f
         for m in ADD_SUBDIRECTORY_RE.finditer(stripped):
             sub = (m.group(1) or m.group(2) or "").strip()
-            cand = _resolve_cmake_subdir(root_res, f_res.parent, sub)
-            if not cand or cand in seen_res:
-                continue
-            cand_parts = [p.lower() for p in cand.parent.relative_to(root_res).parts]
-            if any(p in _SKIP_PROD_SUBDIRS for p in cand_parts):
-                continue
-            seen_res.add(cand)
-            queue.append(cand)
+            for cand in _resolve_cmake_subdirs(root_res, f_res.parent, sub, cmake_vars):
+                if cand in seen_res:
+                    continue
+                cand_parts = [p.lower() for p in cand.parent.relative_to(root_res).parts]
+                if any(p in _SKIP_PROD_SUBDIRS for p in cand_parts):
+                    continue
+                seen_res.add(cand)
+                queue.append((cand, cmake_vars))
     registered = {spec["target"]: name for name, spec in tools.items()}
     for target, where in sorted(found.items()):
         if target not in registered:
