@@ -957,8 +957,6 @@ def repro_check(root: Path) -> int:
                 if not d_path.is_dir():
                     continue
                 candidates = [d_path / prog] if has_ext else [d_path / (prog + ext) for ext in exts]
-                if not has_ext and sys.platform == "win32":
-                    candidates.insert(0, d_path / prog)
                 for cand in candidates:
                     if cand.is_file():
                         exe_probe = cand.resolve()

@@ -1144,13 +1144,16 @@ class SmokeCliTests(unittest.TestCase):
         self.assertEqual(r_rel.returncode, 0, r_rel.stdout + r_rel.stderr)
         self.assertIn("repro identical across two clean builds", r_rel.stdout)
 
-        # Bare command name in build_command[0] resolves from PATH (not checkout cwd), even with a decoy in consumer root.
+        # Bare command name without extension prefers runnable PATHEXT (.cmd) over extensionless shell script,
+        # and ignores a checkout decoy even when invoked from the consumer root.
         c_shadow = self.tmp / "repro-bare-no-shadow"
         path_bin = self.tmp / "fake-path-bin"
         path_bin.mkdir()
-        _make_consumer_fixture(c_shadow, build_command=["resolute_path_builder.cmd"])
+        _make_consumer_fixture(c_shadow, build_command=["resolute_path_builder"])
         # Decoy in consumer root would fail with exit 99 if executed.
         (c_shadow / "resolute_path_builder.cmd").write_text("@echo off\r\nexit /b 99\r\n", encoding="utf-8")
+        # Extensionless shell script beside .cmd on PATH must be skipped in favor of .cmd on Windows.
+        (path_bin / "resolute_path_builder").write_text("#!/bin/sh\nexit 88\n", encoding="utf-8")
         # Real builder on PATH produces deterministic exe.
         (path_bin / "resolute_path_builder.cmd").write_text(
             f'@echo off\r\n"{sys.executable}" -c "from pathlib import Path; '
@@ -1168,8 +1171,37 @@ class SmokeCliTests(unittest.TestCase):
             text=True,
             creationflags=creationflags,
         )
-        self.assertEqual(r_sh.returncode, 0, f"checkout decoy shadowed PATH builder: {r_sh.stdout + r_sh.stderr}")
+        self.assertEqual(r_sh.returncode, 0, f"checkout decoy or extensionless file broke PATH lookup: {r_sh.stdout + r_sh.stderr}")
         self.assertIn("repro identical across two clean builds", r_sh.stdout)
+
+        # Untracked output inside a consumer checked out as a registered gitlink submodule passes --repro-check.
+        sup_git = self.tmp / "superproject-gitlink"
+        sub_cons = sup_git / "sub_consumer"
+        sub_b = sub_cons / "ok_build.py"
+        _make_consumer_fixture(sub_cons, build_command=[sys.executable, str(sub_b)])
+        sub_b.write_text(
+            "from pathlib import Path\n"
+            "p = Path('build/release/bin/WidgetTool.exe')\n"
+            "p.parent.mkdir(parents=True, exist_ok=True)\n"
+            "p.write_bytes(b'SUBMOD-UNTRACKED-OK')\n",
+            encoding="utf-8",
+        )
+        for cwd_i, cmd in (
+            (sup_git, ["git", "init"]),
+            (sup_git, ["git", "config", "user.email", "test@example.com"]),
+            (sup_git, ["git", "config", "user.name", "Test"]),
+            (sub_cons, ["git", "init"]),
+            (sub_cons, ["git", "config", "user.email", "test@example.com"]),
+            (sub_cons, ["git", "config", "user.name", "Test"]),
+            (sub_cons, ["git", "add", "conformance.json"]),
+            (sub_cons, ["git", "commit", "-m", "sub init"]),
+            (sup_git, ["git", "add", "sub_consumer"]),
+        ):
+            gp = subprocess.run(cmd, cwd=cwd_i, capture_output=True, text=True, creationflags=creationflags)
+            self.assertEqual(gp.returncode, 0, gp.stdout + gp.stderr)
+        r_gl = _run_py(CONFORMANCE_SCRIPT, ["--root", str(sub_cons), "--repro-check"], cwd=self.third_cwd)
+        self.assertEqual(r_gl.returncode, 0, f"gitlink parent falsely blocked untracked submodule build: {r_gl.stdout + r_gl.stderr}")
+        self.assertIn("repro identical across two clean builds", r_gl.stdout)
 
         # Case-variant tracked executable on Windows: index has WidgetTool.exe, disk/manifest has WIDGETTOOL.EXE.
         c_icase = self.tmp / "repro-tracked-icase"
