@@ -546,9 +546,10 @@ class CheckAllTests(unittest.TestCase):
         self.assertIn("CAUGHT_IMPORT_ERROR", r_lib.stdout)
         self.assertIn(expected_req, r_lib.stdout)
 
-        # 2. Running brand/build.py --check from a path containing spaces, literal $, and apostrophe prints
-        # a single-quoted PowerShell command that preserves every argument verbatim without $ expansion.
-        tricky_fixture = self.tmp / "sdk $sdk's space" / "brand"
+        # 2. Running brand/build.py --check from a path containing spaces, literal $, ASCII apostrophe,
+        # and all four Unicode PowerShell single-quote delimiters (U+2018..U+201B) prints a single-quoted
+        # PowerShell command that preserves every argument verbatim without expansion or lexer breakage.
+        tricky_fixture = self.tmp / "sdk $sdk's \u2018\u2019\u201a\u201b space" / "brand"
         shutil.copytree(ROOT / "brand", tricky_fixture)
         tricky_req = str((tricky_fixture / "requirements.txt").resolve())
         r_sub = subprocess.run(
@@ -573,7 +574,7 @@ class CheckAllTests(unittest.TestCase):
         recorder.write_text("$args | ConvertTo-Json -Compress\n", encoding="utf-8")
         recorder_lit = "'" + str(recorder).replace("'", "''") + "'"
         parsed_cmd = fix_cmd.replace(f"& {interp_lit}", f"& {recorder_lit}", 1)
-        ps_eval = run_pwsh(["-Command", f"$sdk = 'EXPANDED'; {parsed_cmd}"])
+        ps_eval = run_pwsh(["-Command", f"[Console]::OutputEncoding = [Text.Encoding]::UTF8; $sdk = 'EXPANDED'; {parsed_cmd}"])
         self.assertEqual(ps_eval.returncode, 0, ps_eval.stdout + ps_eval.stderr)
         recorded_args = json.loads(ps_eval.stdout.strip())
         self.assertEqual(recorded_args, ["-m", "pip", "install", "-r", tricky_req])

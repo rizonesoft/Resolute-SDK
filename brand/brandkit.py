@@ -27,9 +27,17 @@ import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+# Complete set of PowerShell single-quote delimiters (System.Management.Automation.Language.CharTraits.IsSingleQuote).
+_PS_SINGLE_QUOTES = ("'", "\u2018", "\u2019", "\u201a", "\u201b")
+
+
 def _ps_quote(path: Path) -> str:
-    """Quote a filesystem path as a PowerShell single-quoted literal (no $ or subexpression expansion)."""
-    return "'" + str(path).replace("'", "''") + "'"
+    """Quote a filesystem path as a PowerShell single-quoted literal (no $ expansion, all 5 quote delimiters doubled)."""
+    text = str(path)
+    for ch in _PS_SINGLE_QUOTES:
+        if ch in text:
+            text = text.replace(ch, ch + ch)
+    return "'" + text + "'"
 
 
 class BrandDependencyError(ImportError):
