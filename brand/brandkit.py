@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import io
 import math
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -76,7 +77,7 @@ except ImportError:
 if _missing_pkgs:
     raise BrandDependencyError(
         _missing_pkgs,
-        Path(sys.executable).resolve(),
+        Path(os.path.abspath(sys.executable)),
         (Path(__file__).resolve().parent / "requirements.txt").resolve(),
     )
 

@@ -592,7 +592,7 @@ class CheckAllTests(unittest.TestCase):
         parsed_vals = json.loads(ps_eval.stdout.strip())
         self.assertEqual(
             parsed_vals,
-            [str(Path(sys.executable).resolve()), "-m", "pip", "install", "-r", tricky_req],
+            [os.path.abspath(sys.executable), "-m", "pip", "install", "-r", tricky_req],
         )
 
         # 3. A working interpreter inside Microsoft\WindowsApps IS selected by check-all.ps1 (probed, not
