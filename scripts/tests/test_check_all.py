@@ -530,7 +530,7 @@ class CheckAllTests(unittest.TestCase):
                 "    import brandkit\n"
                 "except ImportError as exc:\n"
                 "    print('CAUGHT_IMPORT_ERROR')\n"
-                "    print(exc)\n"
+                "    print(getattr(exc, 'requirements_path', ''))\n"
                 "    sys.exit(0)\n"
                 "sys.exit(2)\n",
             ],
@@ -543,8 +543,8 @@ class CheckAllTests(unittest.TestCase):
             creationflags=creationflags,
         )
         self.assertEqual(r_lib.returncode, 0, r_lib.stdout + r_lib.stderr)
-        self.assertIn("CAUGHT_IMPORT_ERROR", r_lib.stdout)
-        self.assertIn(expected_req, r_lib.stdout)
+        lines = [line.strip() for line in r_lib.stdout.splitlines() if line.strip()]
+        self.assertEqual(lines, ["CAUGHT_IMPORT_ERROR", expected_req])
 
         # 2. Running brand/build.py --check from a path containing spaces, literal $, ASCII apostrophe,
         # and all four Unicode PowerShell single-quote delimiters (U+2018..U+201B) prints a single-quoted
@@ -574,7 +574,12 @@ class CheckAllTests(unittest.TestCase):
             "$tok = $null; $err = $null; "
             "$ast = [System.Management.Automation.Language.Parser]::ParseInput($env:FIX_CMD, [ref]$tok, [ref]$err); "
             "if ($err.Count -gt 0) { throw ('Parse errors: ' + ($err -join '; ')) }; "
-            "$cmdAst = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true); "
+            "$stmts = @($ast.EndBlock.Statements); "
+            "if ($stmts.Count -ne 1) { throw ('Expected 1 top-level statement, got ' + $stmts.Count) }; "
+            "$pipe = $stmts[0] -as [System.Management.Automation.Language.PipelineAst]; "
+            "if (-not $pipe -or $pipe.PipelineElements.Count -ne 1) { throw 'Expected single top-level pipeline command' }; "
+            "$cmdAst = $pipe.PipelineElements[0] -as [System.Management.Automation.Language.CommandAst]; "
+            "if (-not $cmdAst) { throw 'Expected top-level CommandAst' }; "
             "$vals = @($cmdAst.CommandElements | ForEach-Object { if ($_ -is [System.Management.Automation.Language.CommandParameterAst]) { $_.Extent.Text } else { $_.SafeGetValue() } }); "
             "$vals | ConvertTo-Json -Compress"
         )
