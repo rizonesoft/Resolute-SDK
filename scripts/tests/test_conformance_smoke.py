@@ -669,29 +669,34 @@ class SmokeCliTests(unittest.TestCase):
         (consumer / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
 
         saved_root, saved_smoke, saved_prev = smoke_mod.ROOT, smoke_mod.SMOKE_DIR, smoke_mod.PREV_DIR
+        saved_real_tools = smoke_mod.real_tools
         saved_timeouts = dict(smoke_mod.TIMEOUTS)
         try:
-            smoke_mod._set_root(consumer)
             smoke_mod.TIMEOUTS["dialog"] = 4.0
-            # Wrong dialog title ("Error") must FAIL the about row even though it dismisses.
-            bad_run = smoke_mod.ToolRun(
-                "TitleApp", Path(sys.executable), [str(dialog_fixture), "Error"], start_timeout=10.0
-            )
-            smoke_mod.drive_tool(bad_run, consumer / "build" / "smoke", consumer / "build" / "smoke" / "prev", False, 0.0)
-            bad_about = [r for r in bad_run.rows if r[1] == "about"]
-            self.assertEqual(len(bad_about), 1, bad_run.rows)
-            self.assertEqual(bad_about[0][2], "fail", bad_about)
-            self.assertIn("did not contain", bad_about[0][3])
+            # Wrong dialog title ("Error") must FAIL the about row AND exit nonzero (1) through main().
+            smoke_mod.real_tools = lambda only=None, flavor="Release": [
+                smoke_mod.ToolRun("TitleApp", Path(sys.executable), [str(dialog_fixture), "Error"], start_timeout=10.0)
+            ]
+            rc_bad = smoke_mod.main(["--root", str(consumer), "--visible"])
+            bad_report = (consumer / "build" / "smoke" / "smoke-report.md").read_text(encoding="utf-8")
+            self.assertEqual(rc_bad, 1, bad_report)
+            self.assertIn("| TitleApp | about | fail |", bad_report)
+            self.assertIn("did not contain", bad_report)
+            self.assertIn("Suite verdict: **fail**", bad_report)
 
-            # Matching dialog title ("About TitleApp") must PASS the about row.
-            good_run = smoke_mod.ToolRun(
-                "TitleApp", Path(sys.executable), [str(dialog_fixture), "About TitleApp"], start_timeout=10.0
-            )
-            smoke_mod.drive_tool(good_run, consumer / "build" / "smoke", consumer / "build" / "smoke" / "prev", False, 0.0)
-            good_about = [r for r in good_run.rows if r[1] == "about"]
-            self.assertEqual(len(good_about), 1, good_run.rows)
-            self.assertEqual(good_about[0][2], "pass", good_about)
+            # Matching dialog title ("About TitleApp") must PASS the about row AND exit 0 through main().
+            smoke_mod.real_tools = lambda only=None, flavor="Release": [
+                smoke_mod.ToolRun(
+                    "TitleApp", Path(sys.executable), [str(dialog_fixture), "About TitleApp"], start_timeout=10.0
+                )
+            ]
+            rc_good = smoke_mod.main(["--root", str(consumer), "--visible"])
+            good_report = (consumer / "build" / "smoke" / "smoke-report.md").read_text(encoding="utf-8")
+            self.assertEqual(rc_good, 0, good_report)
+            self.assertIn("| TitleApp | about | pass |", good_report)
+            self.assertIn("Suite verdict: **pass**", good_report)
         finally:
+            smoke_mod.real_tools = saved_real_tools
             smoke_mod.TIMEOUTS.update(saved_timeouts)
             smoke_mod._set_root(saved_root)
             smoke_mod.SMOKE_DIR = saved_smoke
