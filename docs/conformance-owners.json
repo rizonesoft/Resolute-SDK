@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "source": "rizonesoft/Resolute",
+  "owners": {
+    "D00 T01 §3": "shipped",
+    "D01 T01 §1": "open",
+    "D01 T01 §10": "open",
+    "D01 T01 §11": "open",
+    "D01 T01 §2": "open",
+    "D01 T01 §3": "open",
+    "D01 T01 §4": "open",
+    "D01 T01 §6": "open",
+    "D01 T01 §7": "open",
+    "D01 T01 §9": "open",
+    "D01 T02 §1": "open",
+    "D01 T02 §5": "open",
+    "D02 T01 §1": "open",
+    "D02 T01 §2": "open",
+    "D02 T01 §4": "open",
+    "D02 T01 §5": "open",
+    "D02 T01 §6": "open",
+    "D06 T01 §1": "open",
+    "D06 T01 §3": "open",
+    "D06 T01 §5": "open",
+    "D07 T01 §1": "shipped",
+    "D07 T01 §3": "shipped",
+    "D08 T01 §1": "open",
+    "D08 T01 §3": "open"
+  }
+}
