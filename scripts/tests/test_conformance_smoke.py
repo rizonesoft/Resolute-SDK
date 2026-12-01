@@ -2353,7 +2353,7 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(r8.returncode, 0, r8.stdout + r8.stderr)
         self.assertIn("widget_hook.dll", r8.stdout + r8.stderr)
 
-        # #10: editing a nested CMakeLists.txt newer than codemodel-v2 triggers refresh (failing closed on synthetic cache)!
+        # #10: editing a nested CMakeLists.txt OR a .cmake module newer than codemodel-v2 triggers refresh!
         nested_cm = c / "tests" / "CMakeLists.txt"
         future_t = (reply / "codemodel-v2-test.json").stat().st_mtime + 10.0
         os.utime(nested_cm, (future_t, future_t))
@@ -2361,17 +2361,79 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(r10.returncode, 0, r10.stdout + r10.stderr)
         self.assertIn("CMake File API refresh failed", r10.stdout + r10.stderr)
 
+        past_t = (reply / "codemodel-v2-test.json").stat().st_mtime - 10.0
+        os.utime(nested_cm, (past_t, past_t))
+        cmake_mod = c / "cmake" / "extra.cmake"
+        cmake_mod.parent.mkdir(parents=True, exist_ok=True)
+        cmake_mod.write_text("# module\n", encoding="utf-8")
+        os.utime(cmake_mod, (future_t, future_t))
+        ratchet = _CONF_MOD.load_ratchet(c)
+        h = ratchet.input_manifest(c)
+        rd = json.loads(res_p.read_text(encoding="utf-8"))
+        rd["inputs_sha256"] = h
+        rd["build_inputs_sha256"] = h
+        res_p.write_text(json.dumps(rd), encoding="utf-8")
+        r10_mod = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r10_mod.returncode, 0, r10_mod.stdout + r10_mod.stderr)
+        self.assertIn("CMake File API refresh failed", r10_mod.stdout + r10_mod.stderr)
+        os.utime(cmake_mod, (past_t, past_t))
+
+        # #11: multi-config tree with CMAKE_CONFIGURATION_TYPES=Debug only is skipped in favor of Release!
+        (dbg_dir / "CMakeCache.txt").write_text(
+            f"CMAKE_HOME_DIRECTORY:INTERNAL={c.resolve().as_posix()}\n"
+            "CMAKE_CONFIGURATION_TYPES:STRING=Debug\n",
+            encoding="utf-8",
+        )
+        _write_codemodel([
+            base_tool,
+            {"name": "widget_hook", "type": "SHARED_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "../../dist/widget_hook.dll"}]},
+        ])
+        r11 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertEqual(r11.returncode, 0, r11.stdout + r11.stderr)
+
+        # #1/#2/#4/#6 (Reconcile 4): two Release-capable build trees fail closed instead of guessing!
+        old_rel = c / "out" / "release_old"
+        old_rel.mkdir(parents=True, exist_ok=True)
+        (old_rel / "CMakeCache.txt").write_text(
+            f"CMAKE_HOME_DIRECTORY:INTERNAL={c.resolve().as_posix()}\n"
+            "CMAKE_BUILD_TYPE:STRING=Release\n",
+            encoding="utf-8",
+        )
+        cfg["build_dirs"] = ["out/release_old", "out/release"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r_ambig = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_ambig.returncode, 0, r_ambig.stdout + r_ambig.stderr)
+        self.assertIn("multiple configured Release CMake build trees found", r_ambig.stdout + r_ambig.stderr)
+        shutil.rmtree(old_rel)
+        cfg["build_dirs"] = ["out/debug", "out/release"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+
         # #7: missing referenced target JSON in codemodel reply fails closed!
         _write_codemodel([
             base_tool,
             {"name": "widget_hook", "type": "SHARED_LIBRARY", "paths": {"source": "tests"}, "artifacts": [{"path": "../../dist/widget_hook.dll"}]},
         ])
-        past_t = (reply / "codemodel-v2-test.json").stat().st_mtime - 10.0
-        os.utime(nested_cm, (past_t, past_t))
         (reply / "target-widget_hook-1.json").unlink()
         r7 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r7.returncode, 0, r7.stdout + r7.stderr)
         self.assertIn("target reply missing", r7.stdout + r7.stderr)
+
+        # #8 (Reconcile 4): even with NO configured CMake build tree, lib-prefix stripping is off
+        # and OUTPUT_NAME rename invalidates stale widget_hook.dll!
+        shutil.rmtree(c / "out")
+        (c / "tests" / "CMakeLists.txt").write_text(
+            "add_library(widget_hook SHARED hook.cpp)\n"
+            "set_target_properties(widget_hook PROPERTIES OUTPUT_NAME renamed_hook)\n",
+            encoding="utf-8",
+        )
+        h = ratchet.input_manifest(c)
+        rd = json.loads(res_p.read_text(encoding="utf-8"))
+        rd["inputs_sha256"] = h
+        rd["build_inputs_sha256"] = h
+        res_p.write_text(json.dumps(rd), encoding="utf-8")
+        r8_nobuild = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r8_nobuild.returncode, 0, r8_nobuild.stdout + r8_nobuild.stderr)
+        self.assertIn("widget_hook.dll", r8_nobuild.stdout + r8_nobuild.stderr)
 
     def test_elevated_smoke_readback_public_cli_absent(self) -> None:
         # Chain 3 plan review #5: public CLI -Readback exits 2 and names the absent consumer-scoped task.
