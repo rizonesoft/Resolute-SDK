@@ -89,6 +89,33 @@ def run_pwsh(
     return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
 
+def extract_catch2_failure_block(log_text: str, case_name: str) -> str | None:
+    """Return the single Catch2 failure report block for `case_name`, or None if absent."""
+    marker = f"Filters: \"{case_name}\""
+    start = log_text.find(marker)
+    if start == -1:
+        return None
+    end = log_text.find("===============================================================================", start)
+    if end == -1:
+        return log_text[start:]
+    return log_text[start:end]
+
+
+def assert_golden_pixel_mismatch_in_case_block(log_text: str, case_name: str, golden_stem: str) -> None:
+    """Verify `golden_stem` failed pixel comparison (not LoadPng or another case) inside `case_name`'s block."""
+    block = extract_catch2_failure_block(log_text, case_name)
+    if block is None:
+        raise AssertionError(f"missing Catch2 failure block for {case_name!r}")
+    if f'name := "{golden_stem}"' not in block:
+        raise AssertionError(f"golden name {golden_stem!r} not captured in {case_name!r} failure block")
+    if "LoadPng(" in block:
+        raise AssertionError(f"{case_name!r} failed on LoadPng instead of pixel comparison")
+    if not re.search(r"differing pixels:\s*[1-9]\d*", block):
+        raise AssertionError(f"no positive differing-pixel count in {case_name!r} failure block")
+    if "differing == 0" not in block:
+        raise AssertionError(f"missing CHECK(differing == 0) failure in {case_name!r} failure block")
+
+
 class CheckAllTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="check-all-test-")).resolve()
@@ -242,12 +269,65 @@ class CheckAllTests(unittest.TestCase):
         self.assertIn("tests debug", proc.stdout)
         self.assertIn("FAILED", proc.stdout)
         gate_log = (log_dir / "gate-tests-debug.log").read_text(encoding="utf-8", errors="replace")
-        self.assertIn("Content view renders its states as the goldens", gate_log)
-        self.assertIn("contentview-empty-dark-144", gate_log)
-        self.assertIn("differing pixels:", gate_log)
-        self.assertIn("differing == 0", gate_log)
+        assert_golden_pixel_mismatch_in_case_block(
+            gate_log,
+            "Content view renders its states as the goldens",
+            "contentview-empty-dark-144",
+        )
+        self.assertIn("1 tests failed out of 108", gate_log)
         after_sha = hashlib.sha256(target_golden.read_bytes()).hexdigest()
         self.assertEqual(after_sha, mut_sha, "RESOLUTE_UPDATE_GOLDENS=1 overwrote the golden during check-all")
+
+    def test_golden_block_parser_rejects_loadpng_plus_unrelated_pixel_diff(self):
+        synthetic = (
+            'Filters: "Content view renders its states as the goldens"\n'
+            '  name := "contentview-empty-dark-144"\n'
+            '  golden missing or unreadable: x.png\n'
+            '  REQUIRE( LoadPng(golden, want) )\n'
+            '===============================================================================\n'
+            'Filters: "Toolbar renders full and overflowed as the goldens"\n'
+            '  name := "toolbar-dark-144"\n'
+            '  differing pixels: 42 (tolerance 2 per channel)\n'
+            '  CHECK( differing == 0 )\n'
+            '===============================================================================\n'
+        )
+        with self.assertRaises(AssertionError):
+            assert_golden_pixel_mismatch_in_case_block(
+                synthetic,
+                "Content view renders its states as the goldens",
+                "contentview-empty-dark-144",
+            )
+
+    def test_ci_gate_summary_surfaces_early_diagnostic_above_tail(self):
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        # Put a failing Catch2 case 150 lines before the end (well above the 80-line tail).
+        early_block = [
+            " 31/109 Test  #32: CI red proof: fails on purpose ...***Failed    0.12 sec",
+            "tests\\dpi_test.cpp:71: FAILED:",
+            "  REQUIRE( 1 == 2 )",
+            "assertions: 1 | 1 failed",
+        ]
+        filler = [f" {i}/109 Test #{i}: passing case ... Passed 0.1s" for i in range(40, 190)]
+        (self.log_dir / "gate-tests-debug.log").write_text("\n".join(early_block + filler) + "\n", encoding="utf-8")
+        (self.log_dir / "gate-results.json").write_text(
+            json.dumps([
+                {
+                    "Name": "tests debug",
+                    "Status": "FAILED",
+                    "Seconds": 10.0,
+                    "LogFile": "gate-tests-debug.log",
+                    "Log": str(self.log_dir / "gate-tests-debug.log"),
+                    "Detail": "",
+                    "Failed": True,
+                }
+            ]),
+            encoding="utf-8",
+        )
+        sum_proc = run_pwsh(["-File", str(SUMMARY), "-LogDir", str(self.log_dir)])
+        self.assertEqual(sum_proc.returncode, 0, sum_proc.stdout + sum_proc.stderr)
+        self.assertIn("Failing diagnostics above tail", sum_proc.stdout)
+        self.assertIn("CI red proof: fails on purpose", sum_proc.stdout)
+        self.assertIn("REQUIRE( 1 == 2 )", sum_proc.stdout)
 
     def test_advisory_toolchain_exit_mappings_offline(self):
         cases = [

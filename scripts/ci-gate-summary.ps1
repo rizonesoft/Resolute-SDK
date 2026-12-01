@@ -6,12 +6,13 @@
     Reads the structured gate-results.json written by scripts/check-all.ps1
     inside -LogDir (never parsing untrusted child stdout for filenames),
     validates that every log filename is a plain basename whose resolved path
-    stays strictly inside -LogDir, and prints the gate table plus the last
-    -Lines lines of each failed gate's log.
+    stays strictly inside -LogDir, extracts any failing diagnostic blocks
+    occurring before the trailing -Lines window (so early failing Catch2 or
+    unittest diagnostics are never lost above the tail), and prints the gate
+    table plus diagnostics and trailing log lines for each failed gate.
 
 .PARAMETER Output
-    Optional path to captured check-all console output (used only as fallback
-    status message when gate-results.json was not written).
+    Optional path to captured check-all console output.
 
 .PARAMETER LogDir
     Directory containing gate-results.json and per-gate logs.
@@ -29,6 +30,34 @@ param(
 
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
+
+function Get-EarlyFailureExcerpts {
+    param([string[]]$AllLines, [int]$TailLines)
+    $cutoff = $AllLines.Count - $TailLines
+    if ($cutoff -le 0) {
+        return @()
+    }
+    $excerpts = [System.Collections.ArrayList]::new()
+    $i = 0
+    while ($i -lt $cutoff -and $excerpts.Count -lt 80) {
+        $line = $AllLines[$i]
+        if ($line -match '\*\*\*Failed' -or $line -match '^(FAIL|ERROR):\s' -or $line -match ':\d+:\s+FAILED:') {
+            $start = [math]::Max(0, $i)
+            $end = [math]::Min($cutoff - 1, $i + 24)
+            for ($j = $start; $j -le $end; $j++) {
+                [void]$excerpts.Add($AllLines[$j])
+                if ($AllLines[$j] -match '^assertions:\s+\d+') {
+                    $end = $j
+                    break
+                }
+            }
+            $i = $end + 1
+            continue
+        }
+        $i++
+    }
+    return @($excerpts)
+}
 
 $fullLogDir = [IO.Path]::GetFullPath($LogDir).TrimEnd('\')
 $resultsPath = Join-Path $fullLogDir 'gate-results.json'
@@ -67,10 +96,20 @@ foreach ($gate in $failed) {
         continue
     }
     if (Test-Path -LiteralPath $candidate) {
+        $allLines = @(Get-Content -LiteralPath $candidate)
+        $early = @(Get-EarlyFailureExcerpts -AllLines $allLines -TailLines $Lines)
+        if ($early.Count -gt 0) {
+            "Failing diagnostics above tail in ``$leaf``:"
+            ''
+            '```'
+            $early
+            '```'
+            ''
+        }
         "Last $Lines lines of ``$leaf``:"
         ''
         '```'
-        Get-Content -LiteralPath $candidate -Tail $Lines
+        $allLines | Select-Object -Last $Lines
         '```'
     } else {
         "``$leaf`` was not found in ``$fullLogDir``."
