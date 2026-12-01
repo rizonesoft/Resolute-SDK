@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-01** (`c504a69`): `gates`: fail closed in `scripts/conformance-check.py` `_query_cmake_codemodel` whenever an explicit `release_build_dir` in `conformance.json` lacks `CMakeCache.txt` or is not a Release build tree for the consumer (never silently falling back to source traversal).
 - **2026-12-01** (`1e718ba`): `gates`: unconditionally refresh CMake File API `codemodel-v2` via `cmake <bdir>` on every qualifying Release build tree in `scripts/conformance-check.py` `_query_cmake_codemodel` (removing mtime and `CMakeFiles/` heuristics so partially cleaned or archive-restored build trees can never serve stale replies).
 - **2026-12-01** (`77e5503`): `gates`: require an explicit `CMAKE_BUILD_TYPE=Release` cache entry and a named `"Release"` configuration in `codemodel-v2` in `scripts/conformance-check.py` `_query_cmake_codemodel` (never accepting unnamed single-config trees).
 - **2026-12-01** (`3f20538`): `gates`: require a configured Release CMake build tree (`codemodel-v2`) to verify exact produced Release artifact paths for any `test_artifacts` entry in `scripts/conformance-check.py` (removing static text-parsing `test_artifacts` exemptions, documented in `docs/conformance-profile.md`), and handle concurrent `FileExistsError` on File API query marker creation by re-validating the existing empty single-link marker.
