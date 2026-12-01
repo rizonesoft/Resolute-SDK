@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-01** (`df4b73a`): `gates`: attribute external and non-`.git` `GIT_INDEX_FILE` entries to their owning repository via Git object-store verification (`git cat-file --batch-check`) in `scripts/lib/conformance_config.py` `assert_untracked_build_dir`, protecting parent-staged executables across nested child checkouts while preventing unrelated external parent indexes from falsely blocking untracked child builds.
 - **2026-12-01** (`d672a9e`): `gates`: probe `consumer_root` in addition to the enclosing Git root and caller cwd when resolving a relative `GIT_INDEX_FILE` in `scripts/lib/conformance_config.py` `assert_untracked_build_dir` so subdirectory consumers under a larger worktree find consumer-relative alternate indexes.
 - **2026-12-01** (`4573244`): `gates`: check `GIT_DIR` and `GIT_WORK_TREE` before `.git` parent discovery in `scripts/lib/conformance_config.py` `assert_untracked_build_dir` (refusing detached worktrees before unlinking), and resolve relative/absolute `GIT_INDEX_FILE` per owning repository so untracked builds succeed while files staged in an alternate index remain protected.
 - **2026-12-01** (`fd08668`): `gates`: fail closed in `scripts/lib/conformance_config.py` `assert_untracked_build_dir` whenever `GIT_INDEX_FILE`, `GIT_DIR`, or `GIT_WORK_TREE` is set in the environment so destructive `--repro-check` cleanup never guesses which repository or staging index owns a path.
