@@ -65,7 +65,7 @@ reskit\cmake\bin\ctest.exe --preset debug           # runs the SDK Catch2 suite 
 
 `scripts/build.ps1` validates every pinned executable under `reskit/` against `toolchain.json` before touching `build/`, builds both `ResoluteUI_static` and `Lucide_static` (plus the Catch2 suite under `tests/`) under the same policies a consumer inherits, cleans only stale build trees, and writes full logs to scratch (`R:\scratch\resolute-sdk-build-logs` when `R:\scratch` exists, else `%TEMP%\resolute-sdk-build-logs`), printing the final 25 lines and exact log path on failure.
 
-For language-server diagnostics (`python scripts/lsp-diagnostics.py --all ...`), `clangd` comes from the bootstrapped `reskit/llvm-mingw/bin/clangd.exe` and reads `build/debug/compile_commands.json` after a Debug build. On a fresh clone, install the Python language server once with `python -m pip install basedpyright==1.40.2` (and `python -m pip install -r brand/requirements.txt` for the brand asset tests). To verify integration against the [Resolute](https://github.com/rizonesoft/Resolute) launcher checkout with `sdk/` linked to this checkout:
+For language-server diagnostics (`python scripts/lsp-diagnostics.py --all --require-all ...`), `clangd` comes from the bootstrapped `reskit/llvm-mingw/bin/clangd.exe` and reads `build/debug/compile_commands.json` after a Debug build. On a fresh clone, install the Python language server once with `python -m pip install basedpyright==1.40.2` (and `python -m pip install -r brand/requirements.txt` for the brand asset tests). To verify integration against the [Resolute](https://github.com/rizonesoft/Resolute) launcher checkout with `sdk/` linked to this checkout:
 
 ```powershell
 $ErrorActionPreference = 'Stop'

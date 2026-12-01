@@ -95,10 +95,12 @@ def named_paths(root, names):
     return paths
 
 
-def exit_code(results, failing):
+def exit_code(results, failing, require_all=False):
     """The run's exit, from its results alone (the same whatever the output form)."""
     statuses = [result["status"] for result in results]
     if statuses and all(status in ("missing", "skipped", "failed") for status in statuses):
+        return 3
+    if require_all and any(status in ("missing", "skipped") for status in statuses):
         return 3
     if failing or any(status in ("failed", "partial") for status in statuses):
         return 1
@@ -160,6 +162,8 @@ def build_parser():
                         help="seconds a server gets for the whole run (default: 240)")
     parser.add_argument("--root", default=None,
                         help="project root holding .conclave/lsp.json and input paths (default: repository root)")
+    parser.add_argument("--require-all", action="store_true",
+                        help="exit 3 if any requested server with matching files is missing or skipped")
     parser.add_argument("--json", action="store_true", help="print the report as one JSON document")
     parser.add_argument("--verbose", action="store_true", help="show the end of each server's standard error")
     return parser
@@ -201,7 +205,7 @@ def main(argv=None, root=None):
     failing = [row for row in rows
                if rank[row["severity"]] <= rank[args.severity or servers[row["server"]]["severity"]]]
     rows.sort(key=lambda row: (row["server"], rank[row["severity"]], row["file"], row["line"]))
-    code = exit_code(results, failing)
+    code = exit_code(results, failing, require_all=args.require_all)
     if args.json:
         print(json.dumps(document(results, rows, len(failing), code), indent=2))
     else:

@@ -384,9 +384,88 @@ class LspConfigTest(unittest.TestCase):
                 combined_verbose = (verbose_cli.stdout + verbose_cli.stderr).replace("\\", "/")
                 self.assertIn(f"clangd version {expected_version}", combined_verbose)
                 self.assertIn("build/debug/compile_commands.json", combined_verbose)
+
+                # --require-all must fail nonzero (exit 3) when either configured server is unavailable.
+                missing_cfg = json.loads((proj / ".conclave" / "lsp.json").read_text(encoding="utf-8"))
+                for entry in missing_cfg["servers"]:
+                    if entry["name"] == "basedpyright":
+                        entry["command"] = ["no-such-basedpyright-server", "--stdio"]
+                (proj / ".conclave" / "lsp.json").write_text(json.dumps(missing_cfg, indent=2), encoding="utf-8")
+                missing_cli = run_cmd(
+                    [
+                        sys.executable,
+                        str(SCRIPTS / "lsp-diagnostics.py"),
+                        "--root",
+                        str(proj),
+                        "--all",
+                        "--require-all",
+                        "--settle",
+                        "1",
+                        "--json",
+                        "probe.cpp",
+                        "probe.py",
+                    ],
+                    timeout=90,
+                )
+                self.assertEqual(missing_cli.returncode, 3, f"--require-all must exit 3 when basedpyright is missing:\n{missing_cli.stdout}\n{missing_cli.stderr}")
+                missing_doc = json.loads(missing_cli.stdout)
+                self.assertEqual(missing_doc["servers"]["clangd"]["status"], "ok")
+                self.assertEqual(missing_doc["servers"]["basedpyright"]["status"], "missing")
             finally:
                 if junction.exists():
                     os.rmdir(junction)
+
+    def test_sdk_named_files_checkpoint_and_verbose_compdb(self) -> None:
+        compdb = ROOT / "build" / "debug" / "compile_commands.json"
+        if not compdb.is_file():
+            self.skipTest("build/debug/compile_commands.json not present")
+        clangd_exe = (ROOT / "reskit" / "llvm-mingw" / "bin" / "clangd.exe").resolve()
+        ver = run_cmd([str(clangd_exe), "--version"])
+        self.assertEqual(ver.returncode, 0)
+        m = re.search(r"clangd version ([0-9]+(?:\.[0-9]+)*)", ver.stdout)
+        self.assertIsNotNone(m)
+        expected_version = m.group(1)
+
+        both = run_cmd(
+            [
+                sys.executable,
+                str(SCRIPTS / "lsp-diagnostics.py"),
+                "--all",
+                "--require-all",
+                "--settle",
+                "1",
+                "--json",
+                "shared/resolute-ui/src/theme.cpp",
+                "scripts/todo-graph.py",
+            ],
+            timeout=120,
+        )
+        self.assertEqual(both.returncode, 0, f"SDK combined checkpoint failed:\n{both.stdout}\n{both.stderr}")
+        doc = json.loads(both.stdout)
+        for srv in ("clangd", "basedpyright"):
+            self.assertEqual(doc["servers"][srv]["status"], "ok", f"{srv} not ok: {doc['servers']}")
+            self.assertEqual(doc["servers"][srv]["files"], 1)
+            self.assertEqual(doc["servers"][srv]["unanswered"], [])
+        self.assertEqual(doc["failing"], 0)
+
+        verbose = run_cmd(
+            [
+                sys.executable,
+                str(SCRIPTS / "lsp-diagnostics.py"),
+                "--server",
+                "clangd",
+                "--settle",
+                "1",
+                "--verbose",
+                "shared/resolute-ui/src/theme.cpp",
+            ],
+            timeout=120,
+        )
+        self.assertEqual(verbose.returncode, 0, f"SDK verbose clangd failed:\n{verbose.stdout}\n{verbose.stderr}")
+        combined = (verbose.stdout + verbose.stderr).replace("\\", "/")
+        self.assertIn(f"clangd version {expected_version}", combined)
+        self.assertIn("build/debug/compile_commands.json", combined)
+        self.assertIn("shared/resolute-ui/src/theme.cpp", combined)
 
 
 if __name__ == "__main__":
