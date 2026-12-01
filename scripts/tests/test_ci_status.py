@@ -29,8 +29,11 @@ class CommitStatusTests(unittest.TestCase):
         import shutil
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def _run(self, runs_by_cmd):
+    def _run(self, runs_by_cmd, extra_args=None, root=None):
+        seen_cmds = []
+
         def fake_runner(args):
+            seen_cmds.append(list(args))
             if args[:2] == ["run", "list"]:
                 return 0, json.dumps(runs_by_cmd.get("list", [])), ""
             if args[:2] == ["run", "view"]:
@@ -38,9 +41,45 @@ class CommitStatusTests(unittest.TestCase):
             return 1, "", f"unexpected args: {args}"
 
         buf = io.StringIO()
+        argv = ["--commit", CANDIDATE] + (extra_args or [])
         with redirect_stdout(buf):
-            code = ci_status.main(["--commit", CANDIDATE], runner=fake_runner, root=self.tmp)
+            code = ci_status.main(argv, runner=fake_runner, root=root or self.tmp)
+        self.last_cmds = seen_cmds
         return code, buf.getvalue()
+
+    def test_workflow_dispatch_only_does_not_certify_commit(self):
+        code, out = self._run({
+            "list": [
+                {
+                    "databaseId": 1004,
+                    "headSha": CANDIDATE,
+                    "status": "completed",
+                    "conclusion": "success",
+                    "url": "https://example.invalid/1004",
+                    "createdAt": "2026-12-01T00:10:00Z",
+                    "event": "workflow_dispatch",
+                    "attempt": 1,
+                }
+            ]
+        })
+        self.assertEqual(code, 1, out)
+        self.assertIn("missing", out)
+        self.assertTrue(self.last_cmds)
+        cmd = self.last_cmds[0]
+        self.assertIn("--branch", cmd)
+        self.assertIn("main", cmd)
+        self.assertIn("--event", cmd)
+        self.assertIn("push", cmd)
+
+    def test_zero_workflows_fails_strict_commit_mode(self):
+        empty = Path(tempfile.mkdtemp(prefix="ci-status-empty-"))
+        try:
+            code, out = self._run({}, root=empty)
+            self.assertEqual(code, 1, out)
+            self.assertIn("no CI workflow", out)
+        finally:
+            import shutil
+            shutil.rmtree(empty, ignore_errors=True)
 
     def test_matching_success_push_passes_and_prints_url(self):
         url = "https://github.com/rizonesoft/Resolute-SDK/actions/runs/1001"

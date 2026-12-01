@@ -410,27 +410,34 @@ def rerun(runner, workflows, branch, commit, infrastructure=False):
 
 
 def commit_status(runner, workflows, branch, commit):
-    """Require each watched workflow to have a completed push/matching run for exact `commit` with conclusion=='success'.
+    """Require each watched workflow to have a completed push run on `branch` for exact `commit` with conclusion=='success'.
 
-    Rejects queued/in-progress runs, missing runs, skipped/neutral conclusions, and older commits' green runs.
+    Rejects queued/in-progress runs, missing runs, non-push events, other branches, skipped/neutral conclusions,
+    and older commits' green runs.
     """
     entries = []
     ok = True
     for workflow in workflows:
         runs = gh_json(
             runner,
-            ["run", "list", "--workflow", workflow, "--commit", commit, "--limit", "20", "--json", FIELDS],
+            [
+                "run", "list",
+                "--branch", branch,
+                "--event", "push",
+                "--workflow", workflow,
+                "--commit", commit,
+                "--limit", "20",
+                "--json", FIELDS,
+            ],
         )
         if not isinstance(runs, list) or not all(isinstance(r, dict) for r in runs):
             raise Unavailable(f"gh run list for {workflow} did not return a list of runs")
         matching = sorted(
-            (r for r in runs if r.get("headSha") == commit),
+            (r for r in runs if r.get("headSha") == commit and (r.get("event") or "") == "push"),
             key=lambda r: str(r.get("createdAt") or ""),
             reverse=True,
         )
-        push_runs = [r for r in matching if (r.get("event") or "") == "push"]
-        candidates = push_runs or matching
-        if not candidates:
+        if not matching:
             ok = False
             entries.append({
                 "workflow": workflow,
@@ -439,7 +446,7 @@ def commit_status(runner, workflows, branch, commit):
                 "run": None,
             })
             continue
-        run = candidates[0]
+        run = matching[0]
         status = (run.get("status") or "").lower()
         conclusion = (run.get("conclusion") or "").lower()
         if status != "completed":
@@ -512,6 +519,11 @@ def main(argv=None, runner=run_gh, root=ROOT):
     if args.commit is not None and not (len(args.commit) == 40 and all(c in "0123456789abcdef" for c in args.commit)):
         parser.error("--commit takes a full 40-character commit")
     if not workflows:
+        if args.commit is not None:
+            note = f"no CI workflow to verify commit {args.commit[:12]} (.conclave/ci.json, .github/workflows/)"
+            print(json.dumps({"branch": args.branch, "commit": args.commit, "workflows": [], "note": note, "exit": 1}, indent=2)
+                  if args.json else f"ci-status: {note}")
+            return 1
         # A repository without CI (no ci.json list, no workflow file): nothing is watched, so nothing is red.
         note = "no CI workflow in this repository (.conclave/ci.json, .github/workflows/); nothing to watch"
         print(json.dumps({"branch": args.branch, "workflows": [], "note": note, "exit": 0}, indent=2) if args.json

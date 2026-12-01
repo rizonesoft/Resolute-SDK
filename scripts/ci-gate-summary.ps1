@@ -1,12 +1,20 @@
 <#
 .SYNOPSIS
-    Render a Markdown failure summary for GitHub Actions from check-all output (MIT-original, D00 T01 s4).
+    Render a Markdown failure summary for GitHub Actions from gate-results.json (MIT-original, D00 T01 s4).
+
+.DESCRIPTION
+    Reads the structured gate-results.json written by scripts/check-all.ps1
+    inside -LogDir (never parsing untrusted child stdout for filenames),
+    validates that every log filename is a plain basename whose resolved path
+    stays strictly inside -LogDir, and prints the gate table plus the last
+    -Lines lines of each failed gate's log.
 
 .PARAMETER Output
-    Path to the captured check-all console output file.
+    Optional path to captured check-all console output (used only as fallback
+    status message when gate-results.json was not written).
 
 .PARAMETER LogDir
-    Directory containing the per-gate log files.
+    Directory containing gate-results.json and per-gate logs.
 
 .PARAMETER Lines
     Number of trailing lines to show per failed gate (default 80).
@@ -14,7 +22,7 @@
 
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][string]$Output,
+    [string]$Output = '',
     [Parameter(Mandatory)][string]$LogDir,
     [int]$Lines = 80
 )
@@ -22,44 +30,54 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
 
-if (-not (Test-Path -LiteralPath $Output)) {
-    'The run failed before check-all produced output; see the failed workflow step.'
+$fullLogDir = [IO.Path]::GetFullPath($LogDir).TrimEnd('\')
+$resultsPath = Join-Path $fullLogDir 'gate-results.json'
+
+if (-not (Test-Path -LiteralPath $resultsPath)) {
+    'The run failed before check-all wrote gate-results.json; see the failed workflow step.'
     exit 0
 }
 
-$text = @(Get-Content -LiteralPath $Output)
-$rows = @($text | Where-Object {
-    $_ -match '^\s{2}\S.*?\s(ok|FAILED|skipped|behind|unknown)\s+[0-9.]+s'
-})
-$failed = @($text | ForEach-Object {
-    if ($_ -match '^\s*--- (.+): last \d+ lines of (\S+) ---\s*$') {
-        [pscustomobject]@{ Gate = $Matches[1]; Log = $Matches[2] }
-    }
-})
+$entries = @(Get-Content -LiteralPath $resultsPath -Raw | ConvertFrom-Json)
 
 '### check-all: gate summary'
 ''
 '```'
-if ($rows) { $rows } else { 'check-all stopped before printing the gate table.' }
+foreach ($r in $entries) {
+    $secs = ([double]$r.Seconds).ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)
+    $line = '  {0,-20} {1,-12} {2,6}s' -f $r.Name, $r.Status, $secs
+    if ($r.Detail) { $line += "  $($r.Detail)" }
+    $line
+}
 '```'
 
+$failed = @($entries | Where-Object { $_.Failed })
 foreach ($gate in $failed) {
     ''
-    "### Failed gate: $($gate.Gate)"
+    "### Failed gate: $($gate.Name)"
     ''
-    $logPath = Join-Path $LogDir $gate.Log
-    if (Test-Path -LiteralPath $logPath) {
-        "Last $Lines lines of ``$($gate.Log)``:"
+    $leaf = [string]$gate.LogFile
+    if (-not $leaf -or $leaf -match '[\\/]' -or $leaf -eq '.' -or $leaf -eq '..' -or $leaf.Contains('..')) {
+        "Refused unsafe log filename ``$leaf``."
+        continue
+    }
+    $candidate = [IO.Path]::GetFullPath((Join-Path $fullLogDir $leaf))
+    if (-not $candidate.StartsWith($fullLogDir + '\', [System.StringComparison]::OrdinalIgnoreCase)) {
+        "Refused log path outside LogDir: ``$leaf``."
+        continue
+    }
+    if (Test-Path -LiteralPath $candidate) {
+        "Last $Lines lines of ``$leaf``:"
         ''
         '```'
-        Get-Content -LiteralPath $logPath -Tail $Lines
+        Get-Content -LiteralPath $candidate -Tail $Lines
         '```'
     } else {
-        "``$($gate.Log)`` was not found in ``$LogDir``."
+        "``$leaf`` was not found in ``$fullLogDir``."
     }
 }
 
 if (-not $failed) {
     ''
-    'No failed gate was named by check-all; inspect the failed step log.'
+    'No failed gate was recorded in gate-results.json; inspect the failed step log.'
 }

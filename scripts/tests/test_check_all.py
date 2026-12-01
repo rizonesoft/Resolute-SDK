@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -43,20 +44,49 @@ SKIP_BUILD_GATES = {
 }
 
 
-def run_pwsh(args: list[str], cwd: Path = ROOT, env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+def kill_process_tree(pid: int) -> None:
+    if os.name == "nt":
+        subprocess.run(
+            ["taskkill", "/F", "/T", "/PID", str(pid)],
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW,
+        )
+    else:
+        import signal
+        try:
+            os.killpg(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+
+
+def run_pwsh(
+    args: list[str],
+    cwd: Path = ROOT,
+    env: dict[str, str] | None = None,
+    timeout: int = 120,
+) -> subprocess.CompletedProcess[str]:
     full_env = dict(os.environ)
     if env:
         full_env.update(env)
-    return subprocess.run(
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    proc = subprocess.Popen(
         ["pwsh", "-NoProfile", *args],
         cwd=cwd,
         env=full_env,
-        capture_output=True,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
-        timeout=120,
+        creationflags=creationflags,
     )
+    try:
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_process_tree(proc.pid)
+        proc.wait(timeout=15)
+        raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
 
 class CheckAllTests(unittest.TestCase):
@@ -76,14 +106,49 @@ class CheckAllTests(unittest.TestCase):
         ok_cmd = [sys.executable, "-c", "print('ok')"]
         return {name: list(ok_cmd) for name in EXPECTED_GATES}
 
-    def test_script_defines_exact_gates_pinned_ctest_and_child_logdir(self):
-        text = CHECK_ALL.read_text(encoding="utf-8")
-        names = re.findall(r"Invoke-Gate\s+-Name\s+'([^']+)'", text)
-        self.assertEqual(names, BLOCKING_GATES)
-        self.assertIn(r"reskit\cmake\bin\ctest.exe", text)
-        self.assertIn("-Config Debug -LogDir (Join-Path $LogDir 'build-debug')", text)
-        self.assertIn("-Config Release -LogDir (Join-Path $LogDir 'build-release')", text)
-        self.assertIn("-ClearUpdateGoldens", text)
+    def test_plan_json_verifies_exact_production_commands(self):
+        proc = run_pwsh([
+            "-File", str(CHECK_ALL),
+            "-LogDir", str(self.log_dir),
+            "-PrintPlanJson",
+        ])
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        plan = json.loads(proc.stdout)
+        self.assertEqual([g["Name"] for g in plan], EXPECTED_GATES)
+        by_name = {g["Name"]: g for g in plan}
+
+        self.assertEqual(by_name["build Debug"]["Exe"], "pwsh")
+        self.assertIn("-Config", by_name["build Debug"]["Args"])
+        self.assertIn("Debug", by_name["build Debug"]["Args"])
+        self.assertIn(str(self.log_dir / "build-debug"), by_name["build Debug"]["Args"])
+
+        self.assertEqual(by_name["build Release"]["Exe"], "pwsh")
+        self.assertIn("Release", by_name["build Release"]["Args"])
+        self.assertIn(str(self.log_dir / "build-release"), by_name["build Release"]["Args"])
+
+        self.assertTrue(by_name["tests debug"]["Exe"].lower().endswith(r"reskit\cmake\bin\ctest.exe"))
+        self.assertEqual(by_name["tests debug"]["Args"], ["--preset", "debug", "--output-on-failure"])
+        self.assertTrue(by_name["tests debug"]["ClearUpdateGoldens"])
+
+        self.assertTrue(by_name["tests release"]["Exe"].lower().endswith(r"reskit\cmake\bin\ctest.exe"))
+        self.assertEqual(by_name["tests release"]["Args"], ["--preset", "release", "--output-on-failure"])
+        self.assertTrue(by_name["tests release"]["ClearUpdateGoldens"])
+
+        self.assertIn("validate", by_name["graph validate"]["Args"])
+        self.assertIn("--check", by_name["plan --check"]["Args"])
+        self.assertTrue(any("design-lint.py" in a for a in by_name["design lint"]["Args"]))
+        self.assertTrue(any("review_pin.py" in a for a in by_name["reviewers pin"]["Args"]))
+        self.assertTrue(any("verify-agent-tiers.mjs" in a for a in by_name["agent tiers"]["Args"]))
+        self.assertIn("discover", by_name["scripts unit tests"]["Args"])
+
+    def test_refuses_logdir_inside_checkout_without_creating_it(self):
+        rel_inside = "tmp-forbidden-gate-logs-test"
+        target = ROOT / rel_inside
+        self.assertFalse(target.exists())
+        proc = run_pwsh(["-File", str(CHECK_ALL), "-LogDir", f".\\{rel_inside}"])
+        self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+        self.assertIn("refusing -LogDir inside checkout", proc.stdout)
+        self.assertFalse(target.exists(), "check-all created LogDir inside checkout before refusing")
 
     def test_all_pass_exact_order_and_from_subdir(self):
         ov = self._write_overrides(self._pass_overrides())
@@ -97,6 +162,7 @@ class CheckAllTests(unittest.TestCase):
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("check-all: 13 gate(s) ok", proc.stdout)
+        self.assertTrue((self.log_dir / "gate-results.json").is_file())
         seen = []
         for line in proc.stdout.splitlines():
             m = re.match(r"^\s{2}(.+?)\s+(ok|FAILED|skipped|behind|unknown)\s+[0-9.]+s", line)
@@ -128,7 +194,6 @@ class CheckAllTests(unittest.TestCase):
 
     def test_skip_build_contract(self):
         mapping = self._pass_overrides()
-        # Skipped gates must never execute; poison them to exit 9 if invoked.
         for g in SKIP_BUILD_GATES:
             mapping[g] = [sys.executable, "-c", "import sys; sys.exit(9)"]
         ov = self._write_overrides(mapping)
@@ -143,37 +208,48 @@ class CheckAllTests(unittest.TestCase):
         for g in SKIP_BUILD_GATES:
             self.assertRegex(proc.stdout, rf"{re.escape(g)}\s+skipped\s+0\.0s\s+-SkipBuild")
 
-    def test_clears_resolute_update_goldens_for_ctest_children(self):
-        mapping = self._pass_overrides()
-        check_env = [
-            sys.executable,
-            "-c",
-            "import os, sys; v = os.environ.get('RESOLUTE_UPDATE_GOLDENS'); "
-            "print(f'VAL={v!r}'); sys.exit(0 if v is None else 2)",
-        ]
-        mapping["tests debug"] = check_env
-        mapping["tests release"] = check_env
-        ov = self._write_overrides(mapping)
-        proc = run_pwsh(
-            [
-                "-File", str(CHECK_ALL),
-                "-LogDir", str(self.log_dir),
-                "-GateOverridesJson", str(ov),
-            ],
-            env={"RESOLUTE_UPDATE_GOLDENS": "1"},
-        )
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("check-all: 13 gate(s) ok", proc.stdout)
+    def test_real_golden_mismatch_under_update_goldens_fails_and_preserves_golden(self):
+        debug_exe = ROOT / "build" / "debug" / "tests" / "resolute_tests.exe"
+        if not debug_exe.is_file():
+            self.skipTest("build/debug/tests/resolute_tests.exe not built")
+        golden = ROOT / "tests" / "golden" / "contentview-empty-dark-144.png"
+        other = ROOT / "tests" / "golden" / "contentview-empty-light-144.png"
+        orig_bytes = golden.read_bytes()
+        mut_bytes = other.read_bytes()
+        mut_sha = hashlib.sha256(mut_bytes).hexdigest()
+        try:
+            golden.write_bytes(mut_bytes)
+            mapping = self._pass_overrides()
+            # Keep tests debug REAL (do not override it!) so real CTest runs with RESOLUTE_UPDATE_GOLDENS stripped.
+            mapping.pop("tests debug")
+            ov = self._write_overrides(mapping)
+            proc = run_pwsh(
+                [
+                    "-File", str(CHECK_ALL),
+                    "-LogDir", str(self.tmp / "golden-guard"),
+                    "-GateOverridesJson", str(ov),
+                ],
+                env={"RESOLUTE_UPDATE_GOLDENS": "1"},
+                timeout=180,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            self.assertIn("tests debug", proc.stdout)
+            self.assertIn("FAILED", proc.stdout)
+            after_sha = hashlib.sha256(golden.read_bytes()).hexdigest()
+            self.assertEqual(after_sha, mut_sha, "RESOLUTE_UPDATE_GOLDENS=1 overwrote the golden during check-all")
+        finally:
+            golden.write_bytes(orig_bytes)
 
     def test_advisory_toolchain_exit_mappings_offline(self):
         cases = [
             (0, "print('toolchain-latest: all 4 pin(s) current')", "ok", "all pins current", 0),
             (1, "print('toolchain-latest: cmake is behind, pinned 4.4.3, latest 4.5.0')", "behind", "cmake is behind, pinned 4.4.3, latest 4.5.0", 0),
+            (1, "print('ParserError: script failed to load')", "FAILED", "without confirmed advisory result", 1),
             (2, "print('toolchain-latest: cmake is behind, pinned 4.4.3, latest 4.5.0')\nprint('toolchain-latest: could not reach upstream for ninja')", "unknown", "upstream unreachable; currency not checked, not current; cmake is behind, pinned 4.4.3, latest 4.5.0", 0),
-            (3, "print('toolchain-latest: toolchain.json could not be parsed')", "FAILED", "toolchain-latest exited 3", 1),
+            (3, "print('toolchain-latest: toolchain.json could not be parsed')", "FAILED", "without confirmed advisory result", 1),
         ]
-        for tc_code, py_body, expected_status, expected_detail, expected_exit in cases:
-            with self.subTest(tc_code=tc_code):
+        for idx, (tc_code, py_body, expected_status, expected_detail, expected_exit) in enumerate(cases):
+            with self.subTest(idx=idx, tc_code=tc_code):
                 mapping = self._pass_overrides()
                 mapping["toolchain"] = [
                     sys.executable,
@@ -183,35 +259,45 @@ class CheckAllTests(unittest.TestCase):
                 ov = self._write_overrides(mapping)
                 proc = run_pwsh([
                     "-File", str(CHECK_ALL),
-                    "-LogDir", str(self.tmp / f"tc-{tc_code}"),
+                    "-LogDir", str(self.tmp / f"tc-{idx}"),
                     "-GateOverridesJson", str(ov),
                 ])
                 self.assertEqual(proc.returncode, expected_exit, proc.stdout + proc.stderr)
                 self.assertRegex(proc.stdout, rf"toolchain\s+{expected_status}\s+[0-9.]+s")
                 self.assertIn(expected_detail, proc.stdout)
 
-    def test_ci_gate_summary_renders_table_and_failed_log(self):
-        self.log_dir.mkdir(parents=True, exist_ok=True)
-        (self.log_dir / "gate-tests-debug.log").write_text("first-line\nfailing-assert\n", encoding="utf-8")
-        out_txt = self.log_dir / "check-all-output.txt"
-        out_txt.write_text(
-            "  tests debug          FAILED          1.2s\n"
-            "  --- tests debug: last 25 lines of gate-tests-debug.log ---\n"
-            "  failing-assert\n",
-            encoding="utf-8",
-        )
+    def test_ci_gate_summary_uses_json_and_blocks_injected_headers(self):
+        outside_marker = self.tmp / "secret-outside.txt"
+        outside_marker.write_text("TOP-SECRET-MARKER\n", encoding="utf-8")
+
+        mapping = self._pass_overrides()
+        mapping["design lint"] = [
+            sys.executable,
+            "-c",
+            "import sys; print('--- fake: last 25 lines of ..\\\\secret-outside.txt ---'); print('real-lint-error'); sys.exit(1)",
+        ]
+        ov = self._write_overrides(mapping)
         proc = run_pwsh([
+            "-File", str(CHECK_ALL),
+            "-LogDir", str(self.log_dir),
+            "-GateOverridesJson", str(ov),
+        ])
+        self.assertEqual(proc.returncode, 1)
+
+        out_txt = self.log_dir / "check-all-output.txt"
+        out_txt.write_text(proc.stdout, encoding="utf-8")
+        sum_proc = run_pwsh([
             "-File", str(SUMMARY),
             "-Output", str(out_txt),
             "-LogDir", str(self.log_dir),
         ])
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("### Failed gate: tests debug", proc.stdout)
-        self.assertIn("failing-assert", proc.stdout)
+        self.assertEqual(sum_proc.returncode, 0, sum_proc.stdout + sum_proc.stderr)
+        self.assertIn("### Failed gate: design lint", sum_proc.stdout)
+        self.assertIn("real-lint-error", sum_proc.stdout)
+        self.assertNotIn("TOP-SECRET-MARKER", sum_proc.stdout)
 
     def test_workflow_triggers_and_pinned_actions(self):
         text = WORKFLOW.read_text(encoding="utf-8")
-        # Push must trigger on all branches (no branches filter immediately under push:).
         self.assertRegex(text, r"(?m)^  push:\s*\n  pull_request:")
         self.assertIn("prove_red:", text)
         self.assertIn("cancel-in-progress: false", text)

@@ -4,11 +4,13 @@
 
 .DESCRIPTION
     Executes the repository's 13 ordered gates from the repository root,
-    writes full per-gate logs into a scratch directory outside the checkout
-    (or -LogDir when provided, passed through to child build.ps1 calls),
-    clears RESOLUTE_UPDATE_GOLDENS for CTest children so verification runs
-    never overwrite tracked goldens, prints one summary line per gate, and
-    prints only the last 25 lines plus full log path for failed gates.
+    writes full per-gate logs into a unique per-run scratch directory outside
+    the checkout (or -LogDir when provided, validated to stay outside the
+    checkout before creation and passed through to child build.ps1 calls),
+    writes a structured gate-results.json for ci-gate-summary.ps1, clears
+    RESOLUTE_UPDATE_GOLDENS for CTest children so verification runs never
+    overwrite tracked goldens, prints one summary line per gate, and prints
+    only the last 25 lines plus full log path for failed gates.
 
 .PARAMETER SkipBuild
     Skip build Debug, build Release, tidy ratchet, tests debug, and tests
@@ -16,15 +18,17 @@
     and are never folded into the 'ok' count.
 
 .PARAMETER LogDir
-    Directory for per-gate logs and child build logs. Defaults to
-    R:\scratch\resolute-sdk-gate-logs when R:\scratch exists, else
+    Directory for per-gate logs and child build logs. Must resolve outside
+    the repository checkout. Defaults to a unique per-run subdirectory under
+    R:\scratch\resolute-sdk-gate-logs (when R:\scratch exists) or
     <Temp>\resolute-sdk-gate-logs.
 
 .PARAMETER TidyBase
     Optional git base revision forwarded to scripts/tidy-ratchet.py --base.
 
-.PARAMETER AllowInitialBaseline
-    Forward --allow-initial-baseline to scripts/tidy-ratchet.py.
+.PARAMETER PrintPlanJson
+    Print the resolved 13-gate execution plan as JSON and exit 0 without
+    running any gate (used by tests to verify exact executables and args).
 
 .PARAMETER RepoRoot
     Optional repository root override (for isolated tests).
@@ -38,7 +42,7 @@ param(
     [switch]$SkipBuild,
     [string]$LogDir = '',
     [string]$TidyBase = '',
-    [switch]$AllowInitialBaseline,
+    [switch]$PrintPlanJson,
     [string]$RepoRoot = '',
     [string]$GateOverridesJson = ''
 )
@@ -49,31 +53,59 @@ if ($PSVersionTable.PSVersion -ge [version]'7.3') {
     $PSNativeCommandUseErrorActionPreference = $false
 }
 
+function Resolve-PhysicalPath {
+    param([string]$Path)
+    $full = [IO.Path]::GetFullPath($Path)
+    $root = [IO.Path]::GetPathRoot($full)
+    $rest = $full.Substring($root.Length)
+    $segments = @($rest -split '[\\/]+' | Where-Object { $_ -ne '' })
+    $cur = $root.TrimEnd('\') + '\'
+    foreach ($seg in $segments) {
+        $cur = Join-Path $cur $seg
+        $hops = 0
+        while ((Test-Path -LiteralPath $cur) -and $hops -lt 16) {
+            $item = Get-Item -LiteralPath $cur -Force
+            if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0) { break }
+            $target = $item.ResolveLinkTarget($true)
+            if ($null -eq $target) { break }
+            $cur = $target.FullName
+            $hops++
+        }
+    }
+    return [IO.Path]::GetFullPath($cur).TrimEnd('\')
+}
+
+function Test-InsideRoot {
+    param([string]$PhysicalPath, [string]$PhysicalRoot)
+    $p = $PhysicalPath.TrimEnd('\')
+    $r = $PhysicalRoot.TrimEnd('\')
+    if ($p -ieq $r) { return $true }
+    return $p.StartsWith($r + '\', [System.StringComparison]::OrdinalIgnoreCase)
+}
+
 $CallerCwd = (Get-Location).ProviderPath
 if (-not $RepoRoot) {
     $RepoRoot = Split-Path $PSScriptRoot -Parent
 }
 $RepoRoot = [IO.Path]::GetFullPath($RepoRoot, $CallerCwd).TrimEnd('\')
+$PhysicalRepoRoot = Resolve-PhysicalPath $RepoRoot
 
 if (-not $LogDir) {
-    if (Test-Path -LiteralPath 'R:\scratch') {
-        $LogDir = 'R:\scratch\resolute-sdk-gate-logs'
+    $baseLogRoot = if (Test-Path -LiteralPath 'R:\scratch') {
+        'R:\scratch\resolute-sdk-gate-logs'
     } else {
-        $LogDir = Join-Path ([IO.Path]::GetTempPath()) 'resolute-sdk-gate-logs'
+        Join-Path ([IO.Path]::GetTempPath()) 'resolute-sdk-gate-logs'
     }
+    $runId = "run-$(Get-Date -Format 'yyyyMMdd-HHmmss')-$PID-$([guid]::NewGuid().ToString('N').Substring(0, 8))"
+    $LogDir = Join-Path $baseLogRoot $runId
 } else {
     $LogDir = [IO.Path]::GetFullPath($LogDir, $CallerCwd)
 }
 
-New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
-
-$Overrides = @{}
-if ($GateOverridesJson) {
-    $ovPath = [IO.Path]::GetFullPath($GateOverridesJson, $CallerCwd)
-    $raw = Get-Content -LiteralPath $ovPath -Raw | ConvertFrom-Json
-    foreach ($prop in $raw.PSObject.Properties) {
-        $Overrides[$prop.Name] = @($prop.Value)
-    }
+$PhysicalLogDir = Resolve-PhysicalPath $LogDir
+if (Test-InsideRoot -PhysicalPath $PhysicalLogDir -PhysicalRoot $PhysicalRepoRoot) {
+    Write-Host "check-all: refusing -LogDir inside checkout ($PhysicalLogDir); logs must stay outside $PhysicalRepoRoot" -ForegroundColor Red
+    exit 1
 }
 
 $Ctest = Join-Path $RepoRoot 'reskit\cmake\bin\ctest.exe'
@@ -88,7 +120,9 @@ if (Test-Path -LiteralPath $PinnedPython) {
         throw 'check-all: no Python found (looked in reskit\python\python.exe, then python, python3, py on PATH); run pwsh scripts/bootstrap.ps1'
     }
     $StdlibPython = $found
-    Write-Host "check-all: reskit\python\python.exe not present, using $StdlibPython from PATH" -ForegroundColor Yellow
+    if (-not $PrintPlanJson) {
+        Write-Host "check-all: reskit\python\python.exe not present, using $StdlibPython from PATH" -ForegroundColor Yellow
+    }
 }
 
 $PathPython = @('python', 'python3', 'py') | ForEach-Object {
@@ -99,83 +133,170 @@ $TestPython = if ($PathPython) { $PathPython } else { $StdlibPython }
 $NodeCmd = Get-Command 'node' -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
 $NodeExe = if ($NodeCmd) { $NodeCmd } else { 'node' }
 
-$results = [System.Collections.ArrayList]::new()
+$TidyArgs = @(
+    (Join-Path $RepoRoot 'scripts\tidy-ratchet.py'),
+    '--log', (Join-Path $LogDir 'gate-tidy.log'),
+    '--result-json', (Join-Path $LogDir 'gate-tidy-result.json')
+)
+if ($TidyBase) {
+    $TidyArgs += @('--base', $TidyBase)
+}
+
+$GateSpecs = @(
+    [ordered]@{
+        Name               = 'build Debug'
+        LogFile            = 'gate-build-debug.log'
+        Exe                = 'pwsh'
+        Args               = @('-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\build.ps1'), '-Config', 'Debug', '-LogDir', (Join-Path $LogDir 'build-debug'))
+        SkipOnSkipBuild    = $true
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'build Release'
+        LogFile            = 'gate-build-release.log'
+        Exe                = 'pwsh'
+        Args               = @('-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\build.ps1'), '-Config', 'Release', '-LogDir', (Join-Path $LogDir 'build-release'))
+        SkipOnSkipBuild    = $true
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'tidy ratchet'
+        LogFile            = 'gate-tidy-ratchet.log'
+        Exe                = $StdlibPython
+        Args               = $TidyArgs
+        SkipOnSkipBuild    = $true
+        ClearUpdateGoldens = $false
+        DetailPattern      = '^tidy-ratchet:\s'
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'ratchet self-test'
+        LogFile            = 'gate-ratchet-selftest.log'
+        Exe                = $StdlibPython
+        Args               = @((Join-Path $RepoRoot 'scripts\tidy-ratchet.py'), '--self-test')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'tests debug'
+        LogFile            = 'gate-tests-debug.log'
+        Exe                = $Ctest
+        Args               = @('--preset', 'debug', '--output-on-failure')
+        SkipOnSkipBuild    = $true
+        ClearUpdateGoldens = $true
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'tests release'
+        LogFile            = 'gate-tests-release.log'
+        Exe                = $Ctest
+        Args               = @('--preset', 'release', '--output-on-failure')
+        SkipOnSkipBuild    = $true
+        ClearUpdateGoldens = $true
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'graph validate'
+        LogFile            = 'gate-validate.log'
+        Exe                = $StdlibPython
+        Args               = @((Join-Path $RepoRoot 'scripts\todo-graph.py'), 'validate')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'plan --check'
+        LogFile            = 'gate-plan.log'
+        Exe                = $StdlibPython
+        Args               = @((Join-Path $RepoRoot 'scripts\todo-graph.py'), 'plan', '--check')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'design lint'
+        LogFile            = 'gate-design-lint.log'
+        Exe                = $StdlibPython
+        Args               = @((Join-Path $RepoRoot 'scripts\design-lint.py'))
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'reviewers pin'
+        LogFile            = 'gate-reviewers-pin.log'
+        Exe                = $StdlibPython
+        Args               = @((Join-Path $RepoRoot 'scripts\review_pin.py'), '--check')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'agent tiers'
+        LogFile            = 'gate-agent-tiers.log'
+        Exe                = $NodeExe
+        Args               = @((Join-Path $RepoRoot 'scripts\verify-agent-tiers.mjs'))
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'scripts unit tests'
+        LogFile            = 'gate-scripts-unittests.log'
+        Exe                = $TestPython
+        Args               = @('-m', 'unittest', 'discover', '-s', (Join-Path $RepoRoot 'scripts\tests'))
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'toolchain'
+        LogFile            = 'gate-toolchain.log'
+        Exe                = 'pwsh'
+        Args               = @('-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\toolchain-latest.ps1'))
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $true
+    }
+)
+
+if ($PrintPlanJson) {
+    $GateSpecs | ConvertTo-Json -Depth 4
+    exit 0
+}
+
+New-Item -ItemType Directory -Force -Path $LogDir | Out-Null
+
+$Overrides = @{}
+if ($GateOverridesJson) {
+    $ovPath = [IO.Path]::GetFullPath($GateOverridesJson, $CallerCwd)
+    $raw = Get-Content -LiteralPath $ovPath -Raw | ConvertFrom-Json
+    foreach ($prop in $raw.PSObject.Properties) {
+        $Overrides[$prop.Name] = @($prop.Value)
+    }
+}
 
 function Invoke-CommandArray {
-    param([string[]]$Cmd)
-    $exe = $Cmd[0]
-    $rest = if ($Cmd.Length -gt 1) { $Cmd[1..($Cmd.Length - 1)] } else { @() }
-    & $exe @rest
+    param([string]$Exe, [string[]]$CmdArgs)
+    & $Exe @CmdArgs
 }
 
-function Invoke-Gate {
-    param(
-        [string]$Name,
-        [string]$LogName,
-        [scriptblock]$Command,
-        [switch]$Skip,
-        [string]$SkipReason = '',
-        [string]$DetailPattern = '',
-        [switch]$ClearUpdateGoldens
-    )
-
-    $log = Join-Path $LogDir "$LogName.log"
-    if ($Skip) {
-        [void]$results.Add([pscustomobject]@{
-            Name    = $Name
-            Status  = 'skipped'
-            Seconds = 0.0
-            Log     = $log
-            Detail  = $SkipReason
-            Failed  = $false
-        })
-        return
-    }
-
-    $clock = [System.Diagnostics.Stopwatch]::StartNew()
-    $hadUpdateGoldens = Test-Path Env:RESOLUTE_UPDATE_GOLDENS
-    $savedUpdateGoldens = if ($hadUpdateGoldens) { $env:RESOLUTE_UPDATE_GOLDENS } else { $null }
-    try {
-        if ($ClearUpdateGoldens -and $hadUpdateGoldens) {
-            Remove-Item Env:RESOLUTE_UPDATE_GOLDENS -ErrorAction SilentlyContinue
-        }
-        $global:LASTEXITCODE = 0
-        if ($Overrides.ContainsKey($Name)) {
-            $ovCmd = $Overrides[$Name]
-            Invoke-CommandArray -Cmd $ovCmd *>&1 | Out-File -FilePath $log -Encoding utf8
-            $code = $LASTEXITCODE
-        } else {
-            & $Command *>&1 | Out-File -FilePath $log -Encoding utf8
-            $code = $LASTEXITCODE
-        }
-    }
-    catch {
-        $_ | Out-String | Out-File -FilePath $log -Encoding utf8
-        $code = 1
-    }
-    finally {
-        if ($ClearUpdateGoldens -and $hadUpdateGoldens) {
-            $env:RESOLUTE_UPDATE_GOLDENS = $savedUpdateGoldens
-        }
-    }
-    $clock.Stop()
-
-    $detail = ''
-    if ($DetailPattern -and (Test-Path -LiteralPath $log)) {
-        $detail = @((Get-Content -LiteralPath $log -ErrorAction SilentlyContinue) |
-            Where-Object { $_ -match $DetailPattern } |
-            ForEach-Object { ($_ -replace '^tidy-ratchet:\s*', '').Trim() }) -join ' | '
-    }
-
-    [void]$results.Add([pscustomobject]@{
-        Name    = $Name
-        Status  = if ($code -eq 0) { 'ok' } else { 'FAILED' }
-        Seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
-        Log     = $log
-        Detail  = $detail
-        Failed  = ($code -ne 0)
-    })
-}
+$results = [System.Collections.ArrayList]::new()
 
 Push-Location $RepoRoot
 try {
@@ -183,117 +304,102 @@ try {
     Write-Host 'check-all: running every gate' -ForegroundColor Cyan
     Write-Host ''
 
-    Invoke-Gate -Name 'build Debug' -LogName 'gate-build-debug' -Skip:$SkipBuild -SkipReason '-SkipBuild' -Command {
-        & pwsh -NoProfile -File (Join-Path $RepoRoot 'scripts\build.ps1') -Config Debug -LogDir (Join-Path $LogDir 'build-debug')
-    }
-
-    Invoke-Gate -Name 'build Release' -LogName 'gate-build-release' -Skip:$SkipBuild -SkipReason '-SkipBuild' -Command {
-        & pwsh -NoProfile -File (Join-Path $RepoRoot 'scripts\build.ps1') -Config Release -LogDir (Join-Path $LogDir 'build-release')
-    }
-
-    Invoke-Gate -Name 'tidy ratchet' -LogName 'gate-tidy-ratchet' -Skip:$SkipBuild -SkipReason '-SkipBuild' -DetailPattern '^tidy-ratchet:\s' -Command {
-        $tidyArgs = @(
-            (Join-Path $RepoRoot 'scripts\tidy-ratchet.py'),
-            '--log', (Join-Path $LogDir 'gate-tidy.log'),
-            '--result-json', (Join-Path $LogDir 'gate-tidy-result.json')
-        )
-        if ($TidyBase) {
-            $tidyArgs += @('--base', $TidyBase)
+    foreach ($spec in $GateSpecs) {
+        $log = Join-Path $LogDir $spec.LogFile
+        if ($SkipBuild -and $spec.SkipOnSkipBuild) {
+            [void]$results.Add([ordered]@{
+                Name    = $spec.Name
+                Status  = 'skipped'
+                Seconds = 0.0
+                LogFile = $spec.LogFile
+                Log     = $log
+                Detail  = '-SkipBuild'
+                Failed  = $false
+            })
+            continue
         }
-        if ($AllowInitialBaseline) {
-            $tidyArgs += '--allow-initial-baseline'
+
+        $clock = [System.Diagnostics.Stopwatch]::StartNew()
+        $hadUpdateGoldens = Test-Path Env:RESOLUTE_UPDATE_GOLDENS
+        $savedUpdateGoldens = if ($hadUpdateGoldens) { $env:RESOLUTE_UPDATE_GOLDENS } else { $null }
+        try {
+            if ($spec.ClearUpdateGoldens -and $hadUpdateGoldens) {
+                Remove-Item Env:RESOLUTE_UPDATE_GOLDENS -ErrorAction SilentlyContinue
+            }
+            $global:LASTEXITCODE = 0
+            if ($Overrides.ContainsKey($spec.Name)) {
+                $ovCmd = $Overrides[$spec.Name]
+                $ovExe = $ovCmd[0]
+                $ovArgs = if ($ovCmd.Length -gt 1) { $ovCmd[1..($ovCmd.Length - 1)] } else { @() }
+                Invoke-CommandArray -Exe $ovExe -CmdArgs $ovArgs *>&1 | Out-File -FilePath $log -Encoding utf8
+                $code = $LASTEXITCODE
+            } else {
+                Invoke-CommandArray -Exe $spec.Exe -CmdArgs $spec.Args *>&1 | Out-File -FilePath $log -Encoding utf8
+                $code = $LASTEXITCODE
+            }
         }
-        & $StdlibPython @tidyArgs
-    }
+        catch {
+            $_ | Out-String | Out-File -FilePath $log -Encoding utf8
+            $code = 1
+        }
+        finally {
+            if ($spec.ClearUpdateGoldens -and $hadUpdateGoldens) {
+                $env:RESOLUTE_UPDATE_GOLDENS = $savedUpdateGoldens
+            }
+        }
+        $clock.Stop()
 
-    Invoke-Gate -Name 'ratchet self-test' -LogName 'gate-ratchet-selftest' -Command {
-        & $StdlibPython (Join-Path $RepoRoot 'scripts\tidy-ratchet.py') --self-test
-    }
+        if ($spec.Advisory) {
+            $tcBehind = @(Select-String -Path $log -Pattern '^toolchain-latest:\s+.*is behind, pinned' -ErrorAction SilentlyContinue |
+                ForEach-Object { ($_.Line -replace '^toolchain-latest:\s*', '').Trim() })
+            $tcUnreachable = @(Select-String -Path $log -Pattern '^toolchain-latest:\s+could not reach upstream' -ErrorAction SilentlyContinue)
 
-    Invoke-Gate -Name 'tests debug' -LogName 'gate-tests-debug' -Skip:$SkipBuild -SkipReason '-SkipBuild' -ClearUpdateGoldens -Command {
-        & $Ctest --preset debug --output-on-failure
-    }
-
-    Invoke-Gate -Name 'tests release' -LogName 'gate-tests-release' -Skip:$SkipBuild -SkipReason '-SkipBuild' -ClearUpdateGoldens -Command {
-        & $Ctest --preset release --output-on-failure
-    }
-
-    Invoke-Gate -Name 'graph validate' -LogName 'gate-validate' -Command {
-        & $StdlibPython (Join-Path $RepoRoot 'scripts\todo-graph.py') validate
-    }
-
-    Invoke-Gate -Name 'plan --check' -LogName 'gate-plan' -Command {
-        & $StdlibPython (Join-Path $RepoRoot 'scripts\todo-graph.py') plan --check
-    }
-
-    Invoke-Gate -Name 'design lint' -LogName 'gate-design-lint' -Command {
-        & $StdlibPython (Join-Path $RepoRoot 'scripts\design-lint.py')
-    }
-
-    Invoke-Gate -Name 'reviewers pin' -LogName 'gate-reviewers-pin' -Command {
-        & $StdlibPython (Join-Path $RepoRoot 'scripts\review_pin.py') --check
-    }
-
-    Invoke-Gate -Name 'agent tiers' -LogName 'gate-agent-tiers' -Command {
-        & $NodeExe (Join-Path $RepoRoot 'scripts\verify-agent-tiers.mjs')
-    }
-
-    Invoke-Gate -Name 'scripts unit tests' -LogName 'gate-scripts-unittests' -Command {
-        & $TestPython -m unittest discover -s (Join-Path $RepoRoot 'scripts\tests')
-    }
-
-    # Advisory toolchain currency gate: 0=ok, 1=behind (advisory), 2=unknown (advisory), 3/other=FAILED (blocking).
-    $tcLog = Join-Path $LogDir 'gate-toolchain.log'
-    $tcClock = [System.Diagnostics.Stopwatch]::StartNew()
-    try {
-        $global:LASTEXITCODE = 0
-        if ($Overrides.ContainsKey('toolchain')) {
-            Invoke-CommandArray -Cmd $Overrides['toolchain'] *>&1 | Out-File -FilePath $tcLog -Encoding utf8
-            $tcCode = $LASTEXITCODE
+            if ($code -eq 0) {
+                $status = 'ok'; $detail = 'all pins current'; $isFailed = $false
+            } elseif ($code -eq 1 -and $tcBehind.Count -gt 0) {
+                $status = 'behind'; $detail = ($tcBehind -join '; '); $isFailed = $false
+            } elseif ($code -eq 2 -and $tcUnreachable.Count -gt 0) {
+                $status = 'unknown'
+                $detail = ((@('upstream unreachable; currency not checked, not current') + $tcBehind) -join '; ')
+                $isFailed = $false
+            } else {
+                $status = 'FAILED'
+                $detail = "toolchain-latest exited $code without confirmed advisory result"
+                $isFailed = $true
+            }
         } else {
-            & pwsh -NoProfile -File (Join-Path $RepoRoot 'scripts\toolchain-latest.ps1') *>&1 | Out-File -FilePath $tcLog -Encoding utf8
-            $tcCode = $LASTEXITCODE
+            $detail = ''
+            if ($spec.DetailPattern -and (Test-Path -LiteralPath $log)) {
+                $detail = @((Get-Content -LiteralPath $log -ErrorAction SilentlyContinue) |
+                    Where-Object { $_ -match $spec.DetailPattern } |
+                    ForEach-Object { ($_ -replace '^tidy-ratchet:\s*', '').Trim() }) -join ' | '
+            }
+            $status = if ($code -eq 0) { 'ok' } else { 'FAILED' }
+            $isFailed = ($code -ne 0)
         }
-    }
-    catch {
-        $_ | Out-String | Out-File -FilePath $tcLog -Encoding utf8
-        $tcCode = 3
-    }
-    $tcClock.Stop()
 
-    $tcBehind = @(Select-String -Path $tcLog -Pattern 'is behind, pinned' -ErrorAction SilentlyContinue |
-        ForEach-Object { ($_.Line -replace '^toolchain-latest:\s*', '').Trim() })
-
-    $tcStatus = switch ($tcCode) {
-        0       { 'ok' }
-        1       { 'behind' }
-        2       { 'unknown' }
-        default { 'FAILED' }
+        [void]$results.Add([ordered]@{
+            Name    = $spec.Name
+            Status  = $status
+            Seconds = [math]::Round($clock.Elapsed.TotalSeconds, 1)
+            LogFile = $spec.LogFile
+            Log     = $log
+            Detail  = $detail
+            Failed  = $isFailed
+        })
     }
-    $tcDetail = switch ($tcCode) {
-        0       { 'all pins current' }
-        1       { $tcBehind -join '; ' }
-        2       { (@('upstream unreachable; currency not checked, not current') + $tcBehind) -join '; ' }
-        default { "toolchain-latest exited $tcCode" }
-    }
-    $tcFailed = ($tcCode -notin @(0, 1, 2))
-    [void]$results.Add([pscustomobject]@{
-        Name    = 'toolchain'
-        Status  = $tcStatus
-        Seconds = [math]::Round($tcClock.Elapsed.TotalSeconds, 1)
-        Log     = $tcLog
-        Detail  = $tcDetail
-        Failed  = $tcFailed
-    })
 
-    # Summary table: one line per gate.
+    # Persist structured gate results so ci-gate-summary.ps1 never parses untrusted child output for filenames.
+    $resultsJsonPath = Join-Path $LogDir 'gate-results.json'
+    $results | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $resultsJsonPath -Encoding utf8
+
     Write-Host ''
     foreach ($r in $results) {
         $colour = if ($r.Failed) { 'Red' }
                   elseif ($r.Status -eq 'skipped' -or $r.Status -eq 'behind') { 'Yellow' }
                   elseif ($r.Status -eq 'unknown') { 'DarkYellow' }
                   else { 'Green' }
-        $secs = $r.Seconds.ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)
+        $secs = ([double]$r.Seconds).ToString('0.0', [System.Globalization.CultureInfo]::InvariantCulture)
         $line = '  {0,-20} {1,-12} {2,6}s' -f $r.Name, $r.Status, $secs
         if ($r.Detail) { $line += "  $($r.Detail)" }
         Write-Host $line -ForegroundColor $colour
@@ -302,7 +408,7 @@ try {
     $failed = @($results | Where-Object { $_.Failed })
     foreach ($r in $failed) {
         Write-Host ''
-        Write-Host "  --- $($r.Name): last 25 lines of $(Split-Path $r.Log -Leaf) ---" -ForegroundColor DarkYellow
+        Write-Host "  --- $($r.Name): last 25 lines of $($r.LogFile) ---" -ForegroundColor DarkYellow
         Get-Content -LiteralPath $r.Log -Tail 25 -ErrorAction SilentlyContinue |
             ForEach-Object { Write-Host "  $_" -ForegroundColor DarkYellow }
         Write-Host "  --- full log: $($r.Log)" -ForegroundColor DarkYellow
