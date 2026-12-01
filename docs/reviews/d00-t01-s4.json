@@ -1,0 +1,108 @@
+{
+  "ref": "D00 T01 \u00a74",
+  "title": "Gate Script and CI Workflow",
+  "implementation_sha": "7b8ee002b619a62614b37278c91321b9c0d966fa",
+  "date": "2026-12-01",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/00-workspace/D00-T01-s4.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "pwsh scripts/check-all.ps1 -> check-all: 13 gate(s) ok (hosted push 46564305890 green on 7b8ee002b619)",
+    "python scripts/tidy-ratchet.py --self-test -> tidy-ratchet self-test: 11 of 11 passed; clean 104=5+99 over 12 TUs; both library mutations refused",
+    "python -m unittest scripts.tests.test_check_all scripts.tests.test_ci_status -v -> 17/17 OK",
+    "python scripts/ci_status.py --commit 7b8ee002b619a62614b37278c91321b9c0d966fa -> gates.yml: success at 7b8ee002b619 (https://github.com/rizonesoft/Resolute-SDK/actions/runs/46564305890); prove_red 46564306008 failed on CI red proof with summary and 267-line artifact"
+  ],
+  "completion": {
+    "report": "docs/reviews/00-workspace/D00-T01-s4.md",
+    "verdict": "reconciled",
+    "candidate": "7b8ee002b619a62614b37278c91321b9c0d966fa",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/00-workspace/D00-T01-s4.md",
+    "candidate": "8d2e55fe213b10727450e2942aabe4df0b751307",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "8d2e55fe213b10727450e2942aabe4df0b751307",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 8,
+  "pass_cap": 33
+}
