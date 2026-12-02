@@ -2537,10 +2537,16 @@ class SmokeCliTests(unittest.TestCase):
             'set_target_properties(widget_hook PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/dist")\n',
             encoding="utf-8",
         )
+        (c / "cmake").mkdir(parents=True, exist_ok=True)
+        (c / "cmake" / "Tools.cmake").write_text(
+            "add_executable(ModuleHelper WIN32 src/main.cpp)\n",
+            encoding="utf-8",
+        )
         (c / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
             "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "include(cmake/Tools.cmake)\n"
             "add_subdirectory(${UNKNOWN_BUILDER_SUBDIR})\n"
             "add_subdirectory(tests)\n",
             encoding="utf-8",
@@ -2551,6 +2557,7 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("renamed_hook.dll", r89.stdout + r89.stderr)
         self.assertIn("configured Release CMake build tree", r89.stdout + r89.stderr)
         self.assertIn("BuildHelper", r89.stdout + r89.stderr)
+        self.assertIn("ModuleHelper", r89.stdout + r89.stderr)
 
         # #8 (Reconcile 9): an unnamed single-config tree (empty CMAKE_BUILD_TYPE=) MUST NOT satisfy Release!
         unnamed_bdir = c / "out" / "unnamed"

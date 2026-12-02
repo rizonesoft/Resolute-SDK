@@ -659,6 +659,53 @@ def _evaluate_cmake_tree(
                         continue
                     if cand.is_file():
                         _eval_file(cand, cmake_vars, allow_test_record=allow_test_record)
+                elif cmd == "include" and args:
+                    expanded = _expand_cmake_vars(args[0], root_res, cm_res.parent, cmake_vars)
+                    if not expanded:
+                        continue
+                    if "${" in expanded or "$<" in expanded:
+                        skip_dyn = {".git", "sdk", "reskit", "third_party", "external", "build"}
+                        for cand in sorted(root_res.rglob("*.cmake")):
+                            cand_res = cand.resolve()
+                            if cand_res == cm_res:
+                                continue
+                            try:
+                                c_parts = [p.lower() for p in cand_res.parent.relative_to(root_res).parts]
+                            except ValueError:
+                                continue
+                            if any(p in skip_dyn or p in _TEST_SUBDIRS for p in c_parts):
+                                continue
+                            _eval_file(cand_res, cmake_vars, allow_test_record=False)
+                        continue
+                    inc_raw = Path(expanded)
+                    inc_names = [inc_raw] if inc_raw.suffix else [inc_raw, Path(expanded + ".cmake")]
+                    search_bases = [cm_res.parent, root_res]
+                    for mp in cmake_vars.get("CMAKE_MODULE_PATH", "").split(";"):
+                        mp = mp.strip()
+                        if mp:
+                            mp_p = Path(mp)
+                            search_bases.append(mp_p if mp_p.is_absolute() else (root_res / mp_p))
+                    found_inc: Path | None = None
+                    for cand_name in inc_names:
+                        if cand_name.is_absolute():
+                            if cand_name.is_file():
+                                found_inc = cand_name.resolve()
+                                break
+                        else:
+                            for base_d in search_bases:
+                                p_try = (base_d / cand_name).resolve()
+                                if p_try.is_file():
+                                    found_inc = p_try
+                                    break
+                            if found_inc is not None:
+                                break
+                    if found_inc is not None:
+                        try:
+                            i_parts = [p.lower() for p in found_inc.parent.relative_to(root_res).parts]
+                        except ValueError:
+                            continue
+                        if not any(p in skip_external for p in i_parts):
+                            _eval_file(found_inc, cmake_vars, allow_test_record=allow_test_record)
         finally:
             visiting.discard(cm_res)
 
