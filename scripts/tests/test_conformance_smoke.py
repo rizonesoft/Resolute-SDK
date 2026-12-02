@@ -73,6 +73,35 @@ def _run_py(script: Path, args: list[str], cwd: Path, env: dict[str, str] | None
     return subprocess.CompletedProcess(proc.args, proc.returncode, stdout, stderr)
 
 
+def _configure_cmake_tree(
+    src_dir: Path,
+    build_dir: Path,
+    build_type: str = "Release",
+    extra_args: list[str] | tuple[str, ...] = (),
+) -> None:
+    cmake_exe = SDK_ROOT / "reskit" / "cmake" / "bin" / "cmake.exe"
+    ninja_exe = SDK_ROOT / "reskit" / "ninja" / "ninja.exe"
+    cxx_exe = SDK_ROOT / "reskit" / "llvm-mingw" / "bin" / "clang++.exe"
+    cmd = [
+        str(cmake_exe),
+        "-S",
+        str(src_dir),
+        "-B",
+        str(build_dir),
+        "-G",
+        "Ninja",
+        f"-DCMAKE_MAKE_PROGRAM={ninja_exe.as_posix()}",
+        f"-DCMAKE_CXX_COMPILER={cxx_exe.as_posix()}",
+        "-DCMAKE_CXX_COMPILER_WORKS=1",
+        f"-DCMAKE_BUILD_TYPE={build_type}",
+        *extra_args,
+    ]
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    proc = subprocess.run(cmd, cwd=src_dir, capture_output=True, text=True, creationflags=creationflags)
+    if proc.returncode != 0:
+        raise AssertionError(f"cmake configure failed:\n{proc.stdout}\n{proc.stderr}")
+
+
 def _make_consumer_fixture(
     root: Path,
     *,
@@ -84,13 +113,14 @@ def _make_consumer_fixture(
     dist_dir_rel: str = "build/release/bin",
     about_present: bool = False,
     build_command: list[str] | None = None,
+    configure_cmake: bool = True,
 ) -> tuple[Path, Path]:
     """Create a complete, valid standalone consumer repo and bound tidy evidence."""
     (root / "src").mkdir(parents=True, exist_ok=True)
     (root / "src" / "main.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
     (root / "CMakeLists.txt").write_text(
         f"cmake_minimum_required(VERSION 3.25)\n"
-        f"project({tool_name})\n"
+        f"project({tool_name} LANGUAGES CXX)\n"
         f"add_executable({tool_name} WIN32 src/main.cpp)\n",
         encoding="utf-8",
     )
@@ -106,6 +136,8 @@ def _make_consumer_fixture(
     debug_exe_path.write_bytes(_CONF_MOD.make_pe(["KERNEL32.dll"]))
 
     (root / "build" / "release").mkdir(parents=True, exist_ok=True)
+    if configure_cmake:
+        _configure_cmake_tree(root, root / "build" / "release", build_type="Release")
     compdb = root / "build" / "release" / "compile_commands.json"
     compdb.write_text("[]", encoding="utf-8")
 
@@ -1923,6 +1955,7 @@ class SmokeCliTests(unittest.TestCase):
             encoding="utf-8",
         )
         (c_sub / "extra_tool").mkdir(parents=True, exist_ok=True)
+        (c_sub / "extra_tool" / "helper.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
         (c_sub / "extra_tool" / "CMakeLists.txt").write_text(
             "add_executable(HiddenHelper WIN32 helper.cpp)\n",
             encoding="utf-8",
@@ -1973,6 +2006,7 @@ class SmokeCliTests(unittest.TestCase):
             encoding="utf-8",
         )
         (c_var / "first_tool").mkdir(parents=True, exist_ok=True)
+        (c_var / "first_tool" / "f.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
         (c_var / "first_tool" / "CMakeLists.txt").write_text(
             "add_executable(FirstTool WIN32 f.cpp)\n",
             encoding="utf-8",
@@ -1994,6 +2028,7 @@ class SmokeCliTests(unittest.TestCase):
         # Reconcile 1 #4: option OFF catches else() executable; option ON accepts consumer without flagging inactive else().
         c_else = self.tmp / "cmake-dynamic-else"
         else_log, else_res = _make_consumer_fixture(c_else)
+        (c_else / "e.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
         (c_else / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
@@ -2015,18 +2050,7 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(r_else.returncode, 0, r_else.stdout + r_else.stderr)
         self.assertIn("ElseHelper", r_else.stdout + r_else.stderr)
 
-        (c_else / "CMakeLists.txt").write_text(
-            "cmake_minimum_required(VERSION 3.25)\n"
-            "project(WidgetTool LANGUAGES CXX)\n"
-            "add_executable(WidgetTool WIN32 src/main.cpp)\n"
-            "option(USE_ALT \"use primary\" ON)\n"
-            "if(USE_ALT)\n"
-            "  # primary branch active; else() is inactive\n"
-            "else()\n"
-            "  add_executable(ElseHelper WIN32 e.cpp)\n"
-            "endif()\n",
-            encoding="utf-8",
-        )
+        _configure_cmake_tree(c_else, c_else / "build" / "release", build_type="Release", extra_args=["-DUSE_ALT=ON"])
         _refresh_inputs(c_else, else_res)
         r_else_on = _run_py(
             CONFORMANCE_SCRIPT,
@@ -2244,6 +2268,7 @@ class SmokeCliTests(unittest.TestCase):
             exe_rel="dist/WidgetTool.exe",
             debug_exe_rel="out/debug/WidgetTool.exe",
             dist_dir_rel="dist",
+            configure_cmake=False,
         )
         cfg = json.loads((c / "conformance.json").read_text(encoding="utf-8"))
         cfg["build_dirs"] = ["out/debug", "out/release"]
@@ -2522,24 +2547,27 @@ class SmokeCliTests(unittest.TestCase):
         finally:
             _CONF_MOD.subprocess.run = orig_sub_run
 
-        # #8 + #9: with NO configured Release CMake build tree:
-        # (a) test_artifacts fails closed requiring a configured Release codemodel-v2;
-        # (b) unresolved add_subdirectory(${UNKNOWN_DIR}) still discovers src/builders/CMakeLists.txt BuilderHelper!
-        shutil.rmtree(c / "out")
-        (c / "dist" / "widget_hook.dll").unlink()
-        (c / "dist" / "renamed_hook.dll").write_bytes(b"STALE-RENAMED")
-        cfg["test_artifacts"] = ["dist/renamed_hook.dll"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        (c / "tests" / "CMakeLists.txt").write_text(
-            "add_library(widget_hook SHARED hook.cpp)\n"
-            "set_target_properties(widget_hook PROPERTIES OUTPUT_NAME renamed_hook)\n"
-            'set_target_properties(widget_hook PROPERTIES RUNTIME_OUTPUT_DIRECTORY_RELEASE "${CMAKE_SOURCE_DIR}/other_bin")\n'
-            'set_target_properties(widget_hook PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_SOURCE_DIR}/dist")\n',
-            encoding="utf-8",
-        )
+        # Class regression (Recon 16 #16/#17/#18): real CMake File API codemodel-v2 handles
+        # (a) list(APPEND CMAKE_MODULE_PATH ...) + include(Tools) WITH a decoy root-level Tools.cmake
+        #     (must resolve cmake/Tools.cmake -> ModuleHelper, not shadowed by root Tools.cmake),
+        # (b) direct-filename include(cmake/Direct.cmake) -> DirectHelper,
+        # (c) include(MissingExt OPTIONAL) with unreferenced examples/MissingExt.cmake declaring ExampleTool
+        #     (must NOT invent an obligation to ship ExampleTool), and
+        # (d) fail-closed refusal whenever CMakeLists.txt exists with NO configured Release CMake build tree
+        #     (or only an unnamed single-config tree with empty CMAKE_BUILD_TYPE=).
         (c / "cmake").mkdir(parents=True, exist_ok=True)
+        (c / "Tools.cmake").write_text("# decoy root-level Tools.cmake\n", encoding="utf-8")
         (c / "cmake" / "Tools.cmake").write_text(
             "add_executable(ModuleHelper WIN32 src/main.cpp)\n",
+            encoding="utf-8",
+        )
+        (c / "cmake" / "Direct.cmake").write_text(
+            "add_executable(DirectHelper WIN32 src/main.cpp)\n",
+            encoding="utf-8",
+        )
+        (c / "examples").mkdir(parents=True, exist_ok=True)
+        (c / "examples" / "MissingExt.cmake").write_text(
+            "add_executable(ExampleTool WIN32 src/main.cpp)\n",
             encoding="utf-8",
         )
         (c / "CMakeLists.txt").write_text(
@@ -2548,17 +2576,38 @@ class SmokeCliTests(unittest.TestCase):
             "add_executable(WidgetTool WIN32 src/main.cpp)\n"
             'list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")\n'
             "include(Tools)\n"
-            "add_subdirectory(${UNKNOWN_BUILDER_SUBDIR})\n"
+            "include(cmake/Direct.cmake)\n"
+            "include(MissingExt OPTIONAL)\n"
+            "add_subdirectory(src/builders)\n"
             "add_subdirectory(tests)\n",
             encoding="utf-8",
         )
         _sync_hashes()
+        r_mod = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_mod.returncode, 0, r_mod.stdout + r_mod.stderr)
+        self.assertIn("ModuleHelper", r_mod.stdout + r_mod.stderr)
+        self.assertIn("DirectHelper", r_mod.stdout + r_mod.stderr)
+        self.assertIn("BuildHelper", r_mod.stdout + r_mod.stderr)
+        self.assertNotIn("ExampleTool", r_mod.stdout + r_mod.stderr)
+
+        # Optional absent include alone passes cleanly even with examples/MissingExt.cmake present.
+        (c / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(WidgetTool LANGUAGES CXX)\n"
+            "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "include(MissingExt OPTIONAL)\n"
+            "add_subdirectory(tests)\n",
+            encoding="utf-8",
+        )
+        _sync_hashes()
+        r_opt = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertEqual(r_opt.returncode, 0, r_opt.stdout + r_opt.stderr)
+
+        # With NO configured Release CMake build tree, conformance-check MUST fail closed.
+        shutil.rmtree(c / "out")
         r89 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r89.returncode, 0, r89.stdout + r89.stderr)
-        self.assertIn("renamed_hook.dll", r89.stdout + r89.stderr)
         self.assertIn("configured Release CMake build tree", r89.stdout + r89.stderr)
-        self.assertIn("BuildHelper", r89.stdout + r89.stderr)
-        self.assertIn("ModuleHelper", r89.stdout + r89.stderr)
 
         # #8 (Reconcile 9): an unnamed single-config tree (empty CMAKE_BUILD_TYPE=) MUST NOT satisfy Release!
         unnamed_bdir = c / "out" / "unnamed"
@@ -2571,7 +2620,6 @@ class SmokeCliTests(unittest.TestCase):
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         r8_unnamed = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r8_unnamed.returncode, 0, r8_unnamed.stdout + r8_unnamed.stderr)
-        self.assertIn("renamed_hook.dll", r8_unnamed.stdout + r8_unnamed.stderr)
         self.assertIn("configured Release CMake build tree", r8_unnamed.stdout + r8_unnamed.stderr)
 
     def test_elevated_smoke_readback_public_cli_absent(self) -> None:

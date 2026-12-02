@@ -60,191 +60,7 @@ def load_consumer_config(consumer_root: Path) -> dict:
 
 SELF_SECTION = "D07 T01 \u00a73"
 
-ADD_EXECUTABLE_RE = re.compile(r"\badd_executable\s*\(\s*([A-Za-z0-9_.-]+)(?:\s+([A-Za-z0-9_.-]+))?", re.IGNORECASE)
-ADD_LIBRARY_RE = re.compile(r"\badd_library\s*\(\s*([A-Za-z0-9_.-]+)(?:\s+([A-Za-z0-9_.-]+))?", re.IGNORECASE)
-ADD_SUBDIRECTORY_RE = re.compile(r'\badd_subdirectory\s*\(\s*(?:"([^"]+)"|([^\s)#]+))', re.IGNORECASE)
-_SKIP_PROD_SUBDIRS = frozenset({"tests", "test", "sdk", "third_party", "external"})
 _TEST_SUBDIRS = frozenset({"tests", "test"})
-
-
-def _strip_cmake_comments(text: str) -> str:
-    """Remove CMake line (#...) and bracket (#[=[...]=]) comments while preserving quoted strings."""
-    out: list[str] = []
-    i = 0
-    n = len(text)
-    in_quote = False
-    while i < n:
-        ch = text[i]
-        if in_quote:
-            out.append(ch)
-            if ch == "\\" and i + 1 < n:
-                out.append(text[i + 1])
-                i += 2
-                continue
-            if ch == '"':
-                in_quote = False
-            i += 1
-            continue
-        if ch == '"':
-            in_quote = True
-            out.append(ch)
-            i += 1
-            continue
-        if ch == "#":
-            # Bracket comment: #[=[ ... ]=]
-            j = i + 1
-            if j < n and text[j] == "[":
-                k = j + 1
-                while k < n and text[k] == "=":
-                    k += 1
-                if k < n and text[k] == "[":
-                    close_tok = "]" + ("=" * (k - j - 1)) + "]"
-                    end = text.find(close_tok, k + 1)
-                    if end == -1:
-                        break
-                    out.append(" ")
-                    i = end + len(close_tok)
-                    continue
-            # Line comment
-            nl = text.find("\n", i + 1)
-            if nl == -1:
-                break
-            out.append("\n")
-            i = nl + 1
-            continue
-        out.append(ch)
-        i += 1
-    return "".join(out)
-
-
-_CMAKE_FALSE_VALUES = frozenset({"", "0", "FALSE", "OFF", "NO", "N", "IGNORE", "NOTFOUND"})
-_CMAKE_TRUE_VALUES = frozenset({"1", "TRUE", "ON", "YES", "Y"})
-_CMAKE_LIB_TYPES = frozenset({"STATIC", "SHARED", "MODULE", "OBJECT", "INTERFACE", "IMPORTED", "ALIAS", "UNKNOWN"})
-
-
-def _cmake_truthy(val: str) -> bool:
-    u = val.strip().upper()
-    if u in _CMAKE_FALSE_VALUES or u.endswith("-NOTFOUND"):
-        return False
-    return True
-
-
-def _iter_cmake_commands(text: str):
-    """Yield (cmd_lower, args_list) in exact source order from comment-stripped CMake text."""
-    i = 0
-    n = len(text)
-    ident_re = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-    while i < n:
-        while i < n and text[i].isspace():
-            i += 1
-        if i >= n:
-            break
-        m = ident_re.match(text, i)
-        if not m:
-            i += 1
-            continue
-        cmd = m.group(0).lower()
-        j = m.end()
-        while j < n and text[j].isspace():
-            j += 1
-        if j >= n or text[j] != "(":
-            i = m.end()
-            continue
-        # Parse balanced (...) respecting quoted strings
-        j += 1
-        depth = 1
-        args: list[str] = []
-        cur: list[str] = []
-        in_quote = False
-        has_token = False
-        while j < n and depth > 0:
-            ch = text[j]
-            if in_quote:
-                if ch == "\\" and j + 1 < n:
-                    cur.append(text[j + 1])
-                    j += 2
-                    continue
-                if ch == '"':
-                    in_quote = False
-                else:
-                    cur.append(ch)
-                j += 1
-                continue
-            if ch == '"':
-                in_quote = True
-                has_token = True
-                j += 1
-                continue
-            if ch == "(":
-                depth += 1
-                cur.append(ch)
-                has_token = True
-                j += 1
-                continue
-            if ch == ")":
-                depth -= 1
-                if depth == 0:
-                    if has_token or cur:
-                        args.append("".join(cur))
-                    j += 1
-                    break
-                cur.append(ch)
-                j += 1
-                continue
-            if ch.isspace() and depth == 1:
-                if has_token or cur:
-                    args.append("".join(cur))
-                    cur = []
-                    has_token = False
-                j += 1
-                continue
-            cur.append(ch)
-            has_token = True
-            j += 1
-        yield cmd, args
-        i = j
-
-
-def _expand_cmake_vars(raw: str, root_res: Path, parent_dir: Path, cmake_vars: dict[str, str]) -> str:
-    sub = raw.strip()
-    replacements = {
-        "${CMAKE_CURRENT_SOURCE_DIR}": parent_dir.as_posix(),
-        "${CMAKE_CURRENT_LIST_DIR}": parent_dir.as_posix(),
-        "${CMAKE_SOURCE_DIR}": root_res.as_posix(),
-        "${PROJECT_SOURCE_DIR}": root_res.as_posix(),
-    }
-    for k, v in cmake_vars.items():
-        replacements[f"${{{k}}}"] = v
-    for tok, val in replacements.items():
-        if tok in sub:
-            sub = sub.replace(tok, val)
-    return sub
-
-
-def _eval_cmake_cond(args: list[str], cmake_vars: dict[str, str]) -> str:
-    """Return 'true', 'false', or 'unknown' for a CMake if()/elseif() condition."""
-    if not args:
-        return "false"
-    negate = False
-    toks = list(args)
-    if len(toks) == 2 and toks[0].upper() == "NOT":
-        negate = True
-        toks = [toks[1]]
-    if len(toks) != 1:
-        return "unknown"
-    tok = toks[0].strip()
-    up = tok.upper()
-    if up in _CMAKE_FALSE_VALUES:
-        res = "false"
-    elif up in _CMAKE_TRUE_VALUES:
-        res = "true"
-    elif tok in cmake_vars:
-        res = "true" if _cmake_truthy(cmake_vars[tok]) else "false"
-    else:
-        return "unknown"
-    if negate:
-        return "false" if res == "true" else "true"
-    return res
 
 
 def _query_cmake_codemodel(
@@ -486,276 +302,25 @@ def _query_cmake_codemodel(
     return None
 
 
-def _evaluate_cmake_tree(
-    root: Path, start_files: list[Path]
-) -> tuple[dict[str, str], set[str], set[str]]:
-    """Statement-order CMake evaluator used when no configured CMake File API codemodel exists.
-    Evaluates set(), option(), if()/elseif()/else()/endif(), BUILD_SHARED_LIBS, add_executable(),
-    add_library(), and add_subdirectory() in exact source order."""
-    root_res = root.resolve()
-    prod_exes: dict[str, str] = {}
-    test_exes: set[str] = set()
-    test_dlls: set[str] = set()
-    # Track optional explicit runtime output directory and OUTPUT_NAME aliases per test target across calls.
-    test_target_out_dirs: dict[str, str] = {}
-    test_target_aliases: dict[str, str] = {}
-    norm_ev_cmp = (lambda s: s.lower()) if sys.platform == "win32" else (lambda s: s)
-    skip_external = frozenset({"sdk", "third_party", "external"})
-    visiting: set[Path] = set()
-
-    def _rel_dir_in_root(raw_dir: str, parent_dir: Path, cvars: dict[str, str]) -> str | None:
-        exp = _expand_cmake_vars(raw_dir, root_res, parent_dir, cvars)
-        if not exp or "${" in exp or "$<" in exp:
-            return None
-        p = Path(exp)
-        res = p.resolve() if p.is_absolute() else (parent_dir / p).resolve()
-        try:
-            return norm_ev_cmp(res.relative_to(root_res).as_posix())
-        except ValueError:
-            return None
-
-    def _default_runtime_dir(parent_dir: Path, cvars: dict[str, str]) -> str | None:
-        for k in ("CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE", "CMAKE_RUNTIME_OUTPUT_DIRECTORY"):
-            if k in cvars:
-                d = _rel_dir_in_root(cvars[k], parent_dir, cvars)
-                if d is not None:
-                    return d
-        return None
-
-    def _eval_file(cm_path: Path, inherited_vars: dict[str, str], *, allow_test_record: bool = True) -> None:
-        cm_res = cm_path.resolve()
-        if cm_res in visiting or not cm_res.is_file():
-            return
-        try:
-            rel_dir = cm_res.parent.relative_to(root_res)
-        except ValueError:
-            return
-        visiting.add(cm_res)
-        try:
-            rel_parts = [p.lower() for p in rel_dir.parts]
-            in_test_dir = any(p in _TEST_SUBDIRS for p in rel_parts)
-            rel_file = cm_res.relative_to(root_res).as_posix()
-            cmake_vars = dict(inherited_vars)
-            # Stack entries: (parent_active, branch_active, cond_state: 'true'|'false'|'unknown')
-            stack: list[tuple[bool, bool, str]] = []
-            stripped = _strip_cmake_comments(cm_res.read_text(errors="replace"))
-            for cmd, args in _iter_cmake_commands(stripped):
-                parent_active = all(b for _, b, _ in stack)
-                if cmd == "if":
-                    cstate = _eval_cmake_cond(args, cmake_vars)
-                    stack.append((parent_active, parent_active and cstate != "false", cstate))
-                    continue
-                if cmd == "elseif" and stack:
-                    p_act, _b_act, prev = stack[-1]
-                    if prev == "true":
-                        stack[-1] = (p_act, False, "true")
-                    else:
-                        cstate = _eval_cmake_cond(args, cmake_vars)
-                        new_state = "true" if cstate == "true" else ("unknown" if (prev == "unknown" or cstate == "unknown") else "false")
-                        stack[-1] = (p_act, p_act and cstate != "false", new_state)
-                    continue
-                if cmd == "else" and stack:
-                    p_act, _b_act, prev = stack[-1]
-                    stack[-1] = (p_act, p_act and prev != "true", prev)
-                    continue
-                if cmd == "endif" and stack:
-                    stack.pop()
-                    continue
-                if not parent_active:
-                    continue
-                if cmd == "set" and len(args) >= 2:
-                    var_name = args[0].strip()
-                    if var_name:
-                        cmake_vars[var_name] = _expand_cmake_vars(args[1], root_res, cm_res.parent, cmake_vars)
-                elif cmd == "list" and len(args) >= 3 and args[0].strip().upper() == "APPEND":
-                    var_name = args[1].strip()
-                    if var_name:
-                        added = [
-                            _expand_cmake_vars(v, root_res, cm_res.parent, cmake_vars)
-                            for v in args[2:]
-                            if v.strip()
-                        ]
-                        prev = cmake_vars.get(var_name, "")
-                        cmake_vars[var_name] = ";".join([p for p in [prev, *added] if p])
-                elif cmd == "option" and len(args) >= 1:
-                    var_name = args[0].strip()
-                    default_val = args[2].strip() if len(args) >= 3 else "OFF"
-                    if var_name and var_name not in cmake_vars:
-                        cmake_vars[var_name] = default_val
-                elif cmd == "add_executable" and args:
-                    tname = args[0].strip()
-                    kw = args[1].strip().upper() if len(args) >= 2 else ""
-                    if tname and kw not in {"IMPORTED", "ALIAS"}:
-                        if in_test_dir:
-                            if allow_test_record:
-                                low_t = tname.lower()
-                                test_exes.add(low_t)
-                                rd = _default_runtime_dir(cm_res.parent, cmake_vars)
-                                if rd is not None:
-                                    test_target_out_dirs[low_t] = rd
-                        else:
-                            prod_exes[tname] = rel_file
-                elif cmd == "add_library" and args:
-                    tname = args[0].strip()
-                    kw = args[1].strip().upper() if len(args) >= 2 else ""
-                    is_dll = False
-                    if kw in {"SHARED", "MODULE"}:
-                        is_dll = True
-                    elif kw not in _CMAKE_LIB_TYPES:
-                        is_dll = _cmake_truthy(cmake_vars.get("BUILD_SHARED_LIBS", "OFF"))
-                    if tname and is_dll and in_test_dir and allow_test_record:
-                        low_t = tname.lower()
-                        test_dlls.add(low_t)
-                        rd = _default_runtime_dir(cm_res.parent, cmake_vars)
-                        if rd is not None:
-                            test_target_out_dirs[low_t] = rd
-                elif cmd == "set_target_properties" and "PROPERTIES" in [a.upper() for a in args]:
-                    prop_idx = next(idx for idx, a in enumerate(args) if a.upper() == "PROPERTIES")
-                    t_names = [a.strip().lower() for a in args[:prop_idx] if a.strip()]
-                    kv = args[prop_idx + 1:]
-                    for k_i in range(0, len(kv) - 1, 2):
-                        prop_k = kv[k_i].strip().upper()
-                        prop_v = kv[k_i + 1].strip()
-                        if prop_k == "OUTPUT_NAME":
-                            new_out = prop_v.lower()
-                            for tn in t_names:
-                                cur_name = test_target_aliases.get(tn, tn)
-                                if cur_name in test_dlls and new_out:
-                                    test_dlls.discard(cur_name)
-                                    test_dlls.add(new_out)
-                                    if cur_name in test_target_out_dirs:
-                                        test_target_out_dirs[new_out] = test_target_out_dirs.pop(cur_name)
-                                    test_target_aliases[tn] = new_out
-                                if cur_name in test_exes and new_out:
-                                    test_exes.discard(cur_name)
-                                    test_exes.add(new_out)
-                                    if cur_name in test_target_out_dirs:
-                                        test_target_out_dirs[new_out] = test_target_out_dirs.pop(cur_name)
-                                    test_target_aliases[tn] = new_out
-                        elif prop_k in {"RUNTIME_OUTPUT_DIRECTORY", "RUNTIME_OUTPUT_DIRECTORY_RELEASE"}:
-                            rd = _rel_dir_in_root(prop_v, cm_res.parent, cmake_vars)
-                            if rd is not None:
-                                for tn in t_names:
-                                    test_target_out_dirs[test_target_aliases.get(tn, tn)] = rd
-                elif cmd == "add_subdirectory" and args:
-                    expanded = _expand_cmake_vars(args[0], root_res, cm_res.parent, cmake_vars)
-                    if not expanded:
-                        continue
-                    if "${" in expanded or "$<" in expanded:
-                        # Unresolved dynamic subdir: conservatively scan non-test, non-build,
-                        # non-external descendant CMakeLists.txt for production executables only
-                        # (never authorizing test_artifacts from unreferenced test directories,
-                        # and preserving source dirs like src/builders via exact component check).
-                        skip_dyn = {".git", "sdk", "reskit", "third_party", "external", "build"}
-                        for cand in sorted(cm_res.parent.rglob("CMakeLists.txt")):
-                            cand_res = cand.resolve()
-                            if cand_res == cm_res:
-                                continue
-                            try:
-                                c_parts = [p.lower() for p in cand_res.parent.relative_to(root_res).parts]
-                            except ValueError:
-                                continue
-                            if any(p in skip_dyn or p in _TEST_SUBDIRS for p in c_parts):
-                                continue
-                            _eval_file(cand_res, cmake_vars, allow_test_record=False)
-                        continue
-                    sub_path = Path(expanded)
-                    cand = (sub_path / "CMakeLists.txt").resolve() if sub_path.is_absolute() else (cm_res.parent / sub_path / "CMakeLists.txt").resolve()
-                    try:
-                        c_parts = [p.lower() for p in cand.parent.relative_to(root_res).parts]
-                    except ValueError:
-                        continue
-                    if any(p in skip_external for p in c_parts):
-                        continue
-                    if cand.is_file():
-                        _eval_file(cand, cmake_vars, allow_test_record=allow_test_record)
-                elif cmd == "include" and args:
-                    expanded = _expand_cmake_vars(args[0], root_res, cm_res.parent, cmake_vars)
-                    if not expanded:
-                        continue
-                    if "${" in expanded or "$<" in expanded:
-                        skip_dyn = {".git", "sdk", "reskit", "third_party", "external", "build"}
-                        for cand in sorted(root_res.rglob("*.cmake")):
-                            cand_res = cand.resolve()
-                            if cand_res == cm_res:
-                                continue
-                            try:
-                                c_parts = [p.lower() for p in cand_res.parent.relative_to(root_res).parts]
-                            except ValueError:
-                                continue
-                            if any(p in skip_dyn or p in _TEST_SUBDIRS for p in c_parts):
-                                continue
-                            _eval_file(cand_res, cmake_vars, allow_test_record=False)
-                        continue
-                    inc_raw = Path(expanded)
-                    inc_names = [inc_raw] if inc_raw.suffix else [inc_raw, Path(expanded + ".cmake")]
-                    search_bases = [cm_res.parent, root_res]
-                    for mp in cmake_vars.get("CMAKE_MODULE_PATH", "").split(";"):
-                        mp = mp.strip()
-                        if mp:
-                            mp_p = Path(mp)
-                            search_bases.append(mp_p if mp_p.is_absolute() else (root_res / mp_p))
-                    found_inc: Path | None = None
-                    for cand_name in inc_names:
-                        if cand_name.is_absolute():
-                            if cand_name.is_file():
-                                found_inc = cand_name.resolve()
-                                break
-                        else:
-                            for base_d in search_bases:
-                                p_try = (base_d / cand_name).resolve()
-                                if p_try.is_file():
-                                    found_inc = p_try
-                                    break
-                            if found_inc is not None:
-                                break
-                    if found_inc is not None:
-                        try:
-                            i_parts = [p.lower() for p in found_inc.parent.relative_to(root_res).parts]
-                        except ValueError:
-                            continue
-                        if not any(p in skip_external for p in i_parts):
-                            _eval_file(found_inc, cmake_vars, allow_test_record=allow_test_record)
-                    else:
-                        # Unresolved module name (e.g., via computed CMAKE_MODULE_PATH): scan non-external
-                        # consumer modules matching the requested filename so local modules cannot be missed.
-                        skip_dyn = {".git", "sdk", "reskit", "third_party", "external", "build"}
-                        want_names = {cn.name.lower() for cn in inc_names}
-                        for cand in sorted(root_res.rglob("*.cmake")):
-                            if cand.name.lower() not in want_names:
-                                continue
-                            cand_res = cand.resolve()
-                            if cand_res == cm_res:
-                                continue
-                            try:
-                                c_parts = [p.lower() for p in cand_res.parent.relative_to(root_res).parts]
-                            except ValueError:
-                                continue
-                            if any(p in skip_dyn or p in _TEST_SUBDIRS for p in c_parts):
-                                continue
-                            _eval_file(cand_res, cmake_vars, allow_test_record=False)
-        finally:
-            visiting.discard(cm_res)
-
-    for sf in start_files:
-        if sf.is_file():
-            _eval_file(sf, {})
-    return prod_exes, test_exes, test_dlls, test_target_out_dirs
-
-
 def _discover_cmake_targets(
     root: Path,
     tools: dict,
     start_files: list[Path],
     build_dirs: list[str] | None = None,
     release_build_dir: str | None = None,
-) -> tuple[dict[str, str], set[str], set[str], bool, dict[str, str]]:
+) -> tuple[dict[str, str], set[str], set[str], bool]:
+    if not start_files and not release_build_dir:
+        return {}, set(), set(), False
     cm_model = _query_cmake_codemodel(root, tools, build_dirs=build_dirs, release_build_dir=release_build_dir)
-    if cm_model is not None:
-        prod_exes, test_exes, test_dlls, exact = cm_model
-        return prod_exes, test_exes, test_dlls, exact, {}
-    prod_exes, test_exes, test_dlls, out_dirs = _evaluate_cmake_tree(root, start_files)
-    return prod_exes, test_exes, test_dlls, False, out_dirs
+    if cm_model is None:
+        raise Refusal(
+            "CMakeLists.txt is present but no configured Release CMake build tree was found; "
+            "configure a Release build tree (or set release_build_dir in conformance.json) "
+            "so CMake File API codemodel-v2 can authoritatively enumerate targets"
+        )
+    return cm_model
+
+
 CLAUSE_RE = re.compile(
     r"^\|\s*(C\d+)\s*\|\s*(universal|repair)\s*\|\s*([a-z]+)\s*\|([^|]*)\|([^|]*)\|\s*(D\d\d T\d\d \u00a7\d+)\s*\|?"
 )
@@ -877,7 +442,7 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=No
             problems.append(f"declared CMakeLists file is missing: {f.relative_to(root).as_posix()}")
             continue
         existing_cm.append(f)
-    found, _test_exes, _test_dlls, _exact, _out_dirs = _discover_cmake_targets(
+    found, _test_exes, _test_dlls, _exact = _discover_cmake_targets(
         root, tools, existing_cm, build_dirs=build_dirs, release_build_dir=release_build_dir
     )
     registered = {spec["target"]: name for name, spec in tools.items()}
@@ -909,7 +474,7 @@ def shipped_set_problems(root: Path, tools: dict, test_artifacts=None, build_dir
     valid_test_artifacts: set[str] = set()
     if test_artifacts:
         root_cm = root / "CMakeLists.txt"
-        _prod, test_exe_targets, test_lib_targets, exact_paths, _out_dirs = _discover_cmake_targets(
+        _prod, test_exe_targets, test_lib_targets, exact_paths = _discover_cmake_targets(
             root, tools, [root_cm] if root_cm.is_file() else [], build_dirs=build_dirs, release_build_dir=release_build_dir
         )
         if not exact_paths:
@@ -2001,6 +1566,27 @@ def self_test() -> int:
         result.write_text(_j.dumps(rec))
 
 
+    def _configure_self_test_cmake(src_root: Path) -> None:
+        sdk_candidates = [Path(__file__).resolve().parents[1], Path(__file__).resolve().parents[2]]
+        cmake_exe = next((c / "reskit" / "cmake" / "bin" / "cmake.exe" for c in sdk_candidates if (c / "reskit" / "cmake" / "bin" / "cmake.exe").is_file()), None)
+        ninja_exe = next((c / "reskit" / "ninja" / "ninja.exe" for c in sdk_candidates if (c / "reskit" / "ninja" / "ninja.exe").is_file()), None)
+        cxx_exe = next((c / "reskit" / "llvm-mingw" / "bin" / "clang++.exe" for c in sdk_candidates if (c / "reskit" / "llvm-mingw" / "bin" / "clang++.exe").is_file()), None)
+        cmake_bin = str(cmake_exe) if cmake_exe else (shutil.which("cmake") or "cmake")
+        ninja_bin = ninja_exe.as_posix() if ninja_exe else (Path(shutil.which("ninja")).as_posix() if shutil.which("ninja") else "ninja")
+        cxx_bin = cxx_exe.as_posix() if cxx_exe else (Path(shutil.which("clang++") or shutil.which("g++") or "clang++").as_posix())
+        cmd = [
+            cmake_bin, "-S", str(src_root), "-B", str(src_root / "build" / "release"),
+            "-G", "Ninja",
+            f"-DCMAKE_MAKE_PROGRAM={ninja_bin}",
+            f"-DCMAKE_CXX_COMPILER={cxx_bin}",
+            "-DCMAKE_CXX_COMPILER_WORKS=1",
+            "-DCMAKE_BUILD_TYPE=Release",
+        ]
+        creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        proc = subprocess.run(cmd, cwd=src_root, capture_output=True, text=True, creationflags=creationflags)
+        if proc.returncode != 0:
+            raise AssertionError(f"self-test cmake configure failed:\n{proc.stdout}\n{proc.stderr}")
+
     def fixture(profile=PROFILE, status_map=None):
         tmp = mkdtemp()
         (tmp / "docs").mkdir()
@@ -2009,11 +1595,15 @@ def self_test() -> int:
         shutil.copy(Path(__file__).parent / "tidy-ratchet.py", tmp / "scripts" / "tidy-ratchet.py")
         (tmp / "todo" / ".tidy-baseline").write_text("count: 0\ntarget root: 0\n")
         (tmp / "src").mkdir()
+        (tmp / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\nproject(ToolA LANGUAGES CXX)\nadd_subdirectory(src)\n"
+        )
         (tmp / "src" / "CMakeLists.txt").write_text("add_executable(ToolA WIN32 main.cpp)\n")
         (tmp / "src" / "main.cpp").write_text("int main(){}\n")
         (tmp / "Bin" / "Release").mkdir(parents=True)
         (tmp / "Bin" / "Release" / "ToolA.exe").write_bytes(make_pe(["KERNEL32.dll"]))
         (tmp / "build" / "release").mkdir(parents=True)
+        _configure_self_test_cmake(tmp)
         (tmp / "build" / "release" / "compile_commands.json").write_text("[]")
         log = tmp / "tidy.log"
         log.write_text("")
@@ -2067,8 +1657,11 @@ def self_test() -> int:
         import hashlib as _h
         import json as _j
         deps = tmp / "build" / "deps" / "release"
-        (tmp / "build" / "release" / "CMakeCache.txt").write_text(
-            "FETCHCONTENT_BASE_DIR:PATH=" + str(deps).replace("\\", "/") + "\n"
+        cache_p = tmp / "build" / "release" / "CMakeCache.txt"
+        cache_p.write_text(
+            cache_p.read_text(encoding="utf-8")
+            + "FETCHCONTENT_BASE_DIR:PATH=" + str(deps).replace("\\", "/") + "\n",
+            encoding="utf-8",
         )
         log.write_text(
             str(deps / "catch2-src" / "catch.hpp").replace("\\", "/")
