@@ -151,15 +151,14 @@ _PROTECTED_CMAKE_CACHE_KEYS = frozenset({
     "CMAKE_CXX_COMPILER_WORKS",
 })
 
-_BUILTIN_CMAKE_OPT_PREFIXES = ("CMAKE_", "CPACK_", "CTEST_", "FETCHCONTENT_")
-_BUILTIN_CMAKE_OPT_NAMES = frozenset({"BUILD_TESTING", "BUILD_SHARED_LIBS", "ENABLE_TESTING"})
-
 
 def _resolve_build_preset_to_configure_preset(root_res: Path | None, preset_name: str) -> str | None:
-    """Resolve a CMake buildPreset name to its configurePreset via CMakePresets.json / CMakeUserPresets.json."""
+    """Resolve a CMake buildPreset name to its configurePreset via CMakeUserPresets.json / CMakePresets.json,
+    following buildPreset `inherits` chains (string or list) with cycle protection."""
     if root_res is None:
         return None
-    for fname in ("CMakeUserPresets.json", "CMakePresets.json"):
+    presets_by_name: dict[str, dict] = {}
+    for fname in ("CMakePresets.json", "CMakeUserPresets.json"):
         p = root_res / fname
         if not p.is_file():
             continue
@@ -168,25 +167,58 @@ def _resolve_build_preset_to_configure_preset(root_res: Path | None, preset_name
         except (OSError, json.JSONDecodeError):
             continue
         for bp in data.get("buildPresets") or []:
-            if str(bp.get("name") or "") == preset_name:
-                cp = str(bp.get("configurePreset") or "").strip()
-                if cp:
-                    return cp
-    return None
+            name = str(bp.get("name") or "").strip()
+            if name:
+                presets_by_name[name] = bp
+
+    visiting: set[str] = set()
+
+    def _find_cp(name: str) -> str | None:
+        if name in visiting or name not in presets_by_name:
+            return None
+        visiting.add(name)
+        bp = presets_by_name[name]
+        cp = str(bp.get("configurePreset") or "").strip()
+        if cp:
+            return cp
+        inh = bp.get("inherits")
+        parents = [inh] if isinstance(inh, str) else (list(inh) if isinstance(inh, list) else [])
+        for parent in parents:
+            res = _find_cp(str(parent).strip())
+            if res:
+                return res
+        return None
+
+    return _find_cp(preset_name)
 
 
 def _extract_cmake_configure_args(
     argv: list[str] | tuple[str, ...] | None,
     root_res: Path | None = None,
-) -> list[str]:
+    *,
+    is_cli_args: bool = False,
+) -> tuple[list[str], str | None]:
     """Extract -D/-U/--preset CMake configure arguments from a build_command or --cmake-arg list.
-    When argv is a `cmake --build` invocation, build presets are resolved to their configurePreset
-    (never passed directly as a configure preset) and build-only flags are ignored."""
+    Returns (cmake_args, opaque_reason). When build_command is an opaque script or an unresolvable
+    `cmake --build` invocation, opaque_reason is non-None so ephemeral configure fails closed."""
     if not argv:
-        return []
+        return [], None
     toks = [str(t) for t in argv]
-    is_build_invocation = "--build" in toks
+    if not is_cli_args:
+        exe_base = Path(toks[0]).name.lower()
+        for ext in (".exe", ".cmd", ".bat"):
+            if exe_base.endswith(ext):
+                exe_base = exe_base[:-len(ext)]
+                break
+        if exe_base != "cmake":
+            return [], (
+                f"build_command ('{toks[0]}') is an opaque build script/command whose internal CMake "
+                "configure options cannot be recovered after cleaning the Release build tree; "
+                "keep the configured Release build tree"
+            )
+    is_build_invocation = (not is_cli_args) and ("--build" in toks)
     out: list[str] = []
+    saw_build_preset = False
     i = 0
     n = len(toks)
     while i < n:
@@ -194,19 +226,31 @@ def _extract_cmake_configure_args(
         if tok == "--preset" and i + 1 < n:
             pname = toks[i + 1]
             if is_build_invocation:
+                saw_build_preset = True
                 cp = _resolve_build_preset_to_configure_preset(root_res, pname)
-                if cp:
-                    out.extend(["--preset", cp])
+                if not cp:
+                    return [], (
+                        f"build_command uses 'cmake --build --preset {pname}' whose configurePreset "
+                        "could not be resolved from CMakePresets.json/CMakeUserPresets.json; "
+                        "keep the configured Release build tree"
+                    )
+                out.append(f"--preset={cp}")
             else:
-                out.extend(["--preset", pname])
+                out.append(f"--preset={pname}")
             i += 2
             continue
         if tok.startswith("--preset=") and len(tok) > len("--preset="):
             pname = tok[len("--preset="):]
             if is_build_invocation:
+                saw_build_preset = True
                 cp = _resolve_build_preset_to_configure_preset(root_res, pname)
-                if cp:
-                    out.append(f"--preset={cp}")
+                if not cp:
+                    return [], (
+                        f"build_command uses 'cmake --build --preset={pname}' whose configurePreset "
+                        "could not be resolved from CMakePresets.json/CMakeUserPresets.json; "
+                        "keep the configured Release build tree"
+                    )
+                out.append(f"--preset={cp}")
             else:
                 out.append(tok)
             i += 1
@@ -229,48 +273,26 @@ def _extract_cmake_configure_args(
             i += 1
             continue
         i += 1
-    return out
-
-
-def _pinned_cmake_cache_keys(cmake_args: list[str] | tuple[str, ...] | None) -> set[str]:
-    keys: set[str] = set()
-    for tok in cmake_args or ():
-        s = str(tok)
-        if s.startswith("-D") and len(s) > 2:
-            k = s[2:].split("=", 1)[0].split(":", 1)[0].strip().upper()
-            if k:
-                keys.add(k)
-    return keys
-
-
-def _unpinned_off_project_bool_options(cache_file: Path, pinned_keys: set[str]) -> list[str]:
-    if not cache_file.is_file():
-        return []
-    opts: list[str] = []
-    for raw in cache_file.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.strip()
-        if not line or line.startswith(("#", "//")):
-            continue
-        if ":BOOL=" not in line:
-            continue
-        name, val = line.split(":BOOL=", 1)
-        name = name.strip()
-        up = name.upper()
-        if not name or up in pinned_keys or up in _BUILTIN_CMAKE_OPT_NAMES:
-            continue
-        if any(up.startswith(pref) for pref in _BUILTIN_CMAKE_OPT_PREFIXES):
-            continue
-        if val.strip().upper() in {"OFF", "FALSE", "0", "NO"}:
-            opts.append(name)
-    return sorted(set(opts))
+    if is_build_invocation and not saw_build_preset:
+        return [], (
+            "build_command invokes 'cmake --build' without a resolvable --preset; "
+            "keep the configured Release build tree"
+        )
+    return out, None
 
 
 def _query_ephemeral_cmake_codemodel(
     entry_dir: Path,
     root_res: Path,
     cmake_args: list[str] | tuple[str, ...] | None = None,
+    opaque_build_reason: str | None = None,
 ) -> tuple[dict[str, str], set[Path]]:
     """Configure an isolated temporary Release CMake File API tree for entry_dir without mutating root_res."""
+    if opaque_build_reason and entry_dir.resolve() == root_res.resolve():
+        raise Refusal(
+            f"cannot verify staged distribution under {entry_dir} without a configured Release "
+            f"CMake build tree: {opaque_build_reason}"
+        )
     sdk_candidates = [
         Path(__file__).resolve().parents[1],
         Path(__file__).resolve().parents[2],
@@ -287,21 +309,27 @@ def _query_ephemeral_cmake_codemodel(
             f"cannot evaluate CMakeLists.txt under {entry_dir}: no configured Release CMake build tree "
             "exists and cmake is not available on PATH or in reskit/"
         )
-    cmd = [cmake_bin, "-S", str(entry_dir), "-B", "", "-DCMAKE_BUILD_TYPE=Release"]
-    if ninja_exe or shutil.which("ninja"):
+    has_preset = any(str(a).startswith("--preset") for a in (cmake_args or ()))
+    cmd = [cmake_bin]
+    if cmake_args:
+        cmd.extend(cmake_args)
+    cmd.extend(["-S", str(entry_dir), "-B", "", "-DCMAKE_BUILD_TYPE=Release"])
+    bdir_idx = cmd.index("-B") + 1
+    if (not has_preset) and (ninja_exe or shutil.which("ninja")):
         ninja_bin = ninja_exe.as_posix() if ninja_exe else Path(shutil.which("ninja")).as_posix()
         cmd.extend(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja_bin}"])
+    elif has_preset and (ninja_exe or shutil.which("ninja")):
+        ninja_bin = ninja_exe.as_posix() if ninja_exe else Path(shutil.which("ninja")).as_posix()
+        cmd.append(f"-DCMAKE_MAKE_PROGRAM={ninja_bin}")
     if cxx_exe or shutil.which("clang++") or shutil.which("g++"):
         cxx_bin = cxx_exe.as_posix() if cxx_exe else Path(shutil.which("clang++") or shutil.which("g++")).as_posix()
         cmd.extend([f"-DCMAKE_CXX_COMPILER={cxx_bin}", "-DCMAKE_CXX_COMPILER_WORKS=1"])
     if c_exe or shutil.which("clang") or shutil.which("gcc"):
         c_bin = c_exe.as_posix() if c_exe else Path(shutil.which("clang") or shutil.which("gcc")).as_posix()
         cmd.extend([f"-DCMAKE_C_COMPILER={c_bin}", "-DCMAKE_C_COMPILER_WORKS=1"])
-    if cmake_args:
-        cmd.extend(cmake_args)
     with tempfile.TemporaryDirectory(prefix="resolute-cmake-api-") as td:
         tmp_build = Path(td)
-        cmd[4] = str(tmp_build)
+        cmd[bdir_idx] = str(tmp_build)
         qdir = tmp_build / ".cmake" / "api" / "v1" / "query"
         qdir.mkdir(parents=True, exist_ok=True)
         (qdir / "codemodel-v2").write_text("", encoding="utf-8")
@@ -314,28 +342,6 @@ def _query_ephemeral_cmake_codemodel(
         prod_exes, _test_exes, _test_dlls, covered_dirs = _parse_codemodel_reply(
             reply_dir, entry_dir.resolve(), root_res, tmp_build
         )
-        # Fail closed if unpinned OFF project options gate additional production executables that an
-        # opaque Release build script may have enabled before cleaning the build tree (#20).
-        unpinned_off = _unpinned_off_project_bool_options(
-            tmp_build / "CMakeCache.txt", _pinned_cmake_cache_keys(cmake_args)
-        )
-        if unpinned_off:
-            probe_cmd = [cmake_bin, str(tmp_build)] + [f"-D{opt}=ON" for opt in unpinned_off]
-            probe_proc = subprocess.run(
-                probe_cmd, cwd=entry_dir, capture_output=True, text=True, creationflags=creationflags
-            )
-            if probe_proc.returncode == 0:
-                probe_prod, _te, _td, _cd = _parse_codemodel_reply(
-                    reply_dir, entry_dir.resolve(), root_res, tmp_build
-                )
-                extra_targets = sorted(set(probe_prod) - set(prod_exes))
-                if extra_targets:
-                    raise Refusal(
-                        f"cannot verify staged distribution under {entry_dir} without a configured Release "
-                        f"CMake build tree: unpinned option(s) ({', '.join(unpinned_off)}) gate production "
-                        f"executable(s) ({', '.join(extra_targets)}); keep the configured Release build tree, "
-                        "declare -D<OPTION>=ON|OFF in build_command, or pass --cmake-arg=-D<OPTION>=ON|OFF"
-                    )
         return prod_exes, covered_dirs
 
 
@@ -523,6 +529,7 @@ def _discover_cmake_targets(
     build_dirs: list[str] | None = None,
     release_build_dir: str | None = None,
     cmake_args: list[str] | tuple[str, ...] | None = None,
+    opaque_build_reason: str | None = None,
 ) -> tuple[dict[str, str], set[str], set[str], bool]:
     if not start_files and not release_build_dir:
         return {}, set(), set(), False
@@ -538,7 +545,9 @@ def _discover_cmake_targets(
         sf_dir = sf.parent.resolve()
         if sf_dir in covered_dirs:
             continue
-        extra_prod, extra_dirs = _query_ephemeral_cmake_codemodel(sf_dir, root_res, cmake_args=cmake_args)
+        extra_prod, extra_dirs = _query_ephemeral_cmake_codemodel(
+            sf_dir, root_res, cmake_args=cmake_args, opaque_build_reason=opaque_build_reason
+        )
         prod_exes.update(extra_prod)
         covered_dirs.update(extra_dirs)
     return prod_exes, test_exes, test_dlls, exact_paths
@@ -634,7 +643,15 @@ def owner_status(root: Path, cache: dict, todo_root: Path | None = None):
     return status
 
 
-def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=None, release_build_dir=None, cmake_args=None):
+def reconcile_inventory(
+    root: Path,
+    tools: dict,
+    cmake_lists=None,
+    build_dirs=None,
+    release_build_dir=None,
+    cmake_args=None,
+    opaque_build_reason=None,
+):
     """CMake executable targets (tests excluded by directory) must be
     exactly the registered tools, each with artifact and budget."""
     problems = []
@@ -666,7 +683,13 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=No
             continue
         existing_cm.append(f)
     found, _test_exes, _test_dlls, _exact = _discover_cmake_targets(
-        root, tools, existing_cm, build_dirs=build_dirs, release_build_dir=release_build_dir, cmake_args=cmake_args
+        root,
+        tools,
+        existing_cm,
+        build_dirs=build_dirs,
+        release_build_dir=release_build_dir,
+        cmake_args=cmake_args,
+        opaque_build_reason=opaque_build_reason,
     )
     registered = {spec["target"]: name for name, spec in tools.items()}
     for target, where in sorted(found.items()):
@@ -1201,17 +1224,23 @@ def run(
     build_dirs = None
     release_build_dir = None
     build_cmd_cmake_args: list[str] = []
+    opaque_build_reason: str | None = None
     if tools is None:
         cfg = load_consumer_config(root)
         tools = cfg["tools"]
         build_dirs = cfg.get("build_dirs")
         release_build_dir = cfg.get("release_build_dir")
-        build_cmd_cmake_args = _extract_cmake_configure_args(cfg.get("build_command"), root_res=root.resolve())
+        build_cmd_cmake_args, opaque_build_reason = _extract_cmake_configure_args(
+            cfg.get("build_command"), root_res=root.resolve()
+        )
         if test_artifacts is None:
             test_artifacts = cfg["test_artifacts"]
         if cmake_lists is None:
             cmake_lists = cfg["cmake_lists"]
-    eff_cmake_args = build_cmd_cmake_args + _extract_cmake_configure_args(cmake_args)
+    cli_cmake_args, _ = _extract_cmake_configure_args(cmake_args, is_cli_args=True)
+    eff_cmake_args = build_cmd_cmake_args + cli_cmake_args
+    if cli_cmake_args:
+        opaque_build_reason = None
     profile_path = SDK_ROOT / "docs" / "conformance-profile.md"
     text = profile_text if profile_text is not None else profile_path.read_text(encoding="utf-8")
     clauses, exceptions = parse_profile(text)
@@ -1225,6 +1254,7 @@ def run(
         build_dirs=build_dirs,
         release_build_dir=release_build_dir,
         cmake_args=eff_cmake_args,
+        opaque_build_reason=opaque_build_reason,
     )
     problems += shipped_set_problems(root, tools, test_artifacts=test_artifacts, build_dirs=build_dirs, release_build_dir=release_build_dir)
     dup_problems, subject_count = repair_duplicate_problems(root)

@@ -2624,47 +2624,79 @@ class SmokeCliTests(unittest.TestCase):
         r_opt = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertEqual(r_opt.returncode, 0, r_opt.stdout + r_opt.stderr)
 
-        # #21: cmake --build --preset package (build preset only, referring to configurePreset 'release')
-        # MUST NOT pass '--preset package' to configure and MUST pass a valid staged distribution!
-        (c / "CMakePresets.json").write_text(
-            json.dumps({
-                "version": 3,
-                "configurePresets": [{"name": "release", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}}],
-                "buildPresets": [{"name": "package", "configurePreset": "release"}],
-            }),
-            encoding="utf-8",
-        )
-        cfg["build_command"] = ["cmake", "--build", "--preset", "package"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_bpreset = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertEqual(r_bpreset.returncode, 0, r_bpreset.stdout + r_bpreset.stderr)
-        (c / "CMakePresets.json").unlink()
-
-        # #20: Staged distribution with NO Release tree and option(BUILD_HELPER ... OFF) gating BuildHelper:
-        # (a) Opaque build script (e.g. pwsh build.ps1) with no literal -DBUILD_HELPER=... MUST fail closed naming BUILD_HELPER and BuildHelper!
-        # (b) Explicit -DBUILD_HELPER=OFF via --cmake-arg PASSES;
-        # (c) Explicit -DBUILD_HELPER=ON via build_command or --cmake-arg discovers BuildHelper by name!
+        # #20 + #21 + #22 + #23:
+        # CMakeLists.txt with STRING cache variable EDITION, BOOL option BUILD_HELPER, and an unrelated
+        # optional component BROKEN_OPT whose ON branch fails configure (missing dependency):
         (c / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
             "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            'set(EDITION "community" CACHE STRING "package edition")\n'
+            'if(EDITION STREQUAL "pro")\n'
+            "  add_executable(ProTool WIN32 src/main.cpp)\n"
+            "endif()\n"
             "option(BUILD_HELPER \"enable builder helper\" OFF)\n"
             "if(BUILD_HELPER)\n"
             "  add_subdirectory(src/builders)\n"
+            "endif()\n"
+            "option(BROKEN_OPT \"unrelated optional dep\" OFF)\n"
+            "if(BROKEN_OPT)\n"
+            '  message(FATAL_ERROR "missing optional dependency")\n'
             "endif()\n"
             "include(MissingExt OPTIONAL)\n"
             "add_subdirectory(tests)\n",
             encoding="utf-8",
         )
+        # #21 + #22 + #23: build preset inheriting configurePreset from a base build preset:
+        # - package-std inherits configurePreset 'release-std' (BUILD_HELPER=OFF, EDITION=community) -> PASSES (exit 0)
+        #   without falsely toggling BUILD_HELPER or BROKEN_OPT (#22, #23)!
+        # - package-pro inherits configurePreset 'release-pro' (EDITION=pro) -> discovers ProTool by name (#21)!
+        # - package-missing (unresolvable build preset) -> fails closed (#21)!
+        (c / "CMakePresets.json").write_text(
+            json.dumps({
+                "version": 3,
+                "configurePresets": [
+                    {"name": "release-std", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "BUILD_HELPER": "OFF", "EDITION": "community"}},
+                    {"name": "release-pro", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "BUILD_HELPER": "OFF", "EDITION": "pro"}},
+                ],
+                "buildPresets": [
+                    {"name": "base-std", "configurePreset": "release-std"},
+                    {"name": "package-std", "inherits": "base-std"},
+                    {"name": "base-pro", "configurePreset": "release-pro"},
+                    {"name": "package-pro", "inherits": ["base-pro"]},
+                ],
+            }),
+            encoding="utf-8",
+        )
+        cfg["build_command"] = ["cmake", "--build", "--preset", "package-std"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_pstd = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertEqual(r_pstd.returncode, 0, r_pstd.stdout + r_pstd.stderr)
+
+        cfg["build_command"] = ["cmake", "--build", "--preset", "package-pro"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r_ppro = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_ppro.returncode, 0, r_ppro.stdout + r_ppro.stderr)
+        self.assertIn("ProTool", r_ppro.stdout + r_ppro.stderr)
+
+        cfg["build_command"] = ["cmake", "--build", "--preset", "package-missing"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r_pmiss = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_pmiss.returncode, 0, r_pmiss.stdout + r_pmiss.stderr)
+        self.assertIn("package-missing", r_pmiss.stdout + r_pmiss.stderr)
+        (c / "CMakePresets.json").unlink()
+
+        # #20: Opaque build script (e.g. pwsh scripts/build.ps1) with NO Release build tree MUST fail closed
+        # regardless of whether it sets BOOL or STRING cache variables internally!
         cfg["build_command"] = ["pwsh", "scripts/build.ps1"]
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         _sync_hashes()
         r_opaque = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r_opaque.returncode, 0, r_opaque.stdout + r_opaque.stderr)
-        self.assertIn("BUILD_HELPER", r_opaque.stdout + r_opaque.stderr)
-        self.assertIn("BuildHelper", r_opaque.stdout + r_opaque.stderr)
+        self.assertIn("opaque build script", r_opaque.stdout + r_opaque.stderr)
 
+        # Explicit --cmake-arg or direct cmake configure build_command still works cleanly:
         r_pinned_off = _run_py(
             CONFORMANCE_SCRIPT,
             ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DBUILD_HELPER=OFF"],
@@ -2681,11 +2713,11 @@ class SmokeCliTests(unittest.TestCase):
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         r_cli_arg = _run_py(
             CONFORMANCE_SCRIPT,
-            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DBUILD_HELPER=ON"],
+            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DEDITION=pro"],
             cwd=self.third_cwd,
         )
         self.assertNotEqual(r_cli_arg.returncode, 0, r_cli_arg.stdout + r_cli_arg.stderr)
-        self.assertIn("BuildHelper", r_cli_arg.stdout + r_cli_arg.stderr)
+        self.assertIn("ProTool", r_cli_arg.stdout + r_cli_arg.stderr)
 
         # 3. #5 + #8: test_artifacts with NO configured Release tree (or an unnamed single-config tree) MUST still fail closed!
         (c / "dist" / "renamed_hook.dll").write_bytes(b"STALE-RENAMED")
