@@ -2643,6 +2643,10 @@ class SmokeCliTests(unittest.TestCase):
             "if(BROKEN_OPT)\n"
             '  message(FATAL_ERROR "missing optional dependency")\n'
             "endif()\n"
+            "get_property(_is_mc GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)\n"
+            "if(_is_mc)\n"
+            "  add_executable(MultiConfigTool WIN32 src/main.cpp)\n"
+            "endif()\n"
             "include(MissingExt OPTIONAL)\n"
             "add_subdirectory(tests)\n",
             encoding="utf-8",
@@ -2657,7 +2661,7 @@ class SmokeCliTests(unittest.TestCase):
             json.dumps({
                 "version": 4,
                 "configurePresets": [
-                    {"name": "release-pro", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "BUILD_HELPER": "OFF", "EDITION": "pro"}},
+                    {"name": "release-pro", "generator": "Ninja", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "BUILD_HELPER": "OFF", "EDITION": "pro"}},
                 ],
                 "buildPresets": [
                     {"name": "base-pro", "configurePreset": "release-pro"},
@@ -2670,7 +2674,7 @@ class SmokeCliTests(unittest.TestCase):
                 "version": 4,
                 "include": ["presets/pro-base.json"],
                 "configurePresets": [
-                    {"name": "release-std", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "BUILD_HELPER": "OFF", "EDITION": "community"}},
+                    {"name": "release-std", "generator": "Ninja", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "BUILD_HELPER": "OFF", "EDITION": "community"}},
                 ],
                 "buildPresets": [
                     {"name": "base-std", "configurePreset": "release-std"},
@@ -2772,6 +2776,34 @@ class SmokeCliTests(unittest.TestCase):
         r_cache = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r_cache.returncode, 0, r_cache.stdout + r_cache.stderr)
         self.assertIn("ProTool", r_cache.stdout + r_cache.stderr)
+
+        # #31: Public CLI --cmake-arg=-Crelease-options.cmake MUST also be accepted and forwarded!
+        cfg.pop("build_command", None)
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_cli_cache = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-Crelease-options.cmake"],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r_cli_cache.returncode, 0, r_cli_cache.stdout + r_cli_cache.stderr)
+        self.assertIn("ProTool", r_cli_cache.stdout + r_cli_cache.stderr)
+
+        # #30: Generator flag (-G "Ninja Multi-Config") MUST be forwarded rather than overwritten by -G Ninja.
+        cfg["build_command"] = ["cmake", "-S", ".", "-B", "build/release", "-G", "Ninja Multi-Config"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_mc = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_mc.returncode, 0, r_mc.stdout + r_mc.stderr)
+        self.assertIn("MultiConfigTool", r_mc.stdout + r_mc.stderr)
+
+        # Strict allowlist class regression: any unrecognized CMake configure flag MUST fail closed by name.
+        cfg["build_command"] = ["cmake", "-S", ".", "--unknown-future-flag"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_unk = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_unk.returncode, 0, r_unk.stdout + r_unk.stderr)
+        self.assertIn("--unknown-future-flag", r_unk.stdout + r_unk.stderr)
 
         # Non-configure CMake mode (--workflow) MUST fail closed instead of silently dropping options.
         cfg["build_command"] = ["cmake", "--workflow", "--preset", "release"]

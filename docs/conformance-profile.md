@@ -147,7 +147,7 @@ Every consumer repository (the Resolute launcher or a standalone tool repository
 | `tools.<Name>.surfaces` | yes | Object with `about` and `preferences`, each `{ "present": bool, "command_id": int?, "menu": [str, ...]?, "title_contains": str? }` (`command_id` is required when `preferences.present` is `true`; `menu` is the ordered Win32 menu path verified enabled and bound to `command_id`; `title_contains` is the expected dialog title substring). |
 | `cmake_lists` | no | Optional explicit list of consumer `CMakeLists.txt` entry points to scan via CMake File API `codemodel-v2`. |
 | `test_artifacts` | no | Optional list of test-only executable (`.exe`) or test-support library (`.dll`) paths verified via Release CMake File API `codemodel-v2` (requires a configured Release build tree), excluded from shipped checks. |
-| `build_command` | no | Optional argv list run by `conformance-check.py --repro-check` to build Release; any `-D`/`-U`/`--preset` flags in it (plus repeatable `--cmake-arg` CLI flags) are also forwarded when evaluating `CMakeLists.txt` without a configured Release tree. |
+| `build_command` | no | Optional argv list run by `conformance-check.py --repro-check` to build Release; allowlisted configure flags (`-D`, `-U`, `-C`, `--toolchain`, `--preset`, `-G`, `-A`, `-T`) in it or in repeatable `--cmake-arg` flags are forwarded when evaluating `CMakeLists.txt` without a configured Release tree, and unrecognized flags fail closed. |
 | `build_dirs` | no | Optional list of build directories removed before each `--repro-check` build. |
 | `release_build_dir` | no | Optional Release CMake build directory used to disambiguate `codemodel-v2` discovery when `build_dirs` lists multiple Release trees. |
 

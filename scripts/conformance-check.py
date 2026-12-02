@@ -248,7 +248,16 @@ def _resolve_build_preset_to_configure_preset(root_res: Path | None, preset_name
     return cp if ok else None
 
 
-_OPAQUE_CMAKE_MODES = frozenset({"-P", "-E", "--workflow", "--install", "--open", "--find-package"})
+_HARMLESS_CMAKE_CONFIGURE_FLAGS = frozenset({
+    "-Wdev",
+    "-Wno-dev",
+    "-Wdeprecated",
+    "-Wno-deprecated",
+    "--warn-uninitialized",
+    "--no-warn-unused-cli",
+    "--fresh",
+    "--log-context",
+})
 
 
 def _resolve_cmake_file_arg(raw_path: str, root_res: Path | None) -> str:
@@ -264,9 +273,10 @@ def _extract_cmake_configure_args(
     *,
     is_cli_args: bool = False,
 ) -> tuple[list[str], str | None]:
-    """Extract -D/-U/-C/--toolchain/--preset CMake configure arguments from a build_command or --cmake-arg list.
-    Returns (cmake_args, opaque_reason). When build_command is an opaque script, a non-configure CMake mode,
-    or an unresolvable `cmake --build` invocation, opaque_reason is non-None so ephemeral configure fails closed."""
+    """Extract CMake configure arguments from a build_command or --cmake-arg list using a strict
+    fail-closed allowlist. Returns (cmake_args, opaque_reason). Any opaque script, non-configure
+    CMake mode, unresolvable `cmake --build` invocation, or unrecognized configure flag returns a
+    non-None opaque_reason so ephemeral configure fails closed instead of silently dropping flags."""
     if not argv:
         return [], None
     toks = [str(t) for t in argv]
@@ -282,17 +292,10 @@ def _extract_cmake_configure_args(
                 "configure options cannot be recovered after cleaning the Release build tree; "
                 "keep the configured Release build tree"
             )
-        for tok in toks[1:]:
-            if tok in _OPAQUE_CMAKE_MODES or tok.startswith("--workflow="):
-                return [], (
-                    f"build_command invokes 'cmake {tok}' whose internal CMake configure options "
-                    "cannot be recovered after cleaning the Release build tree; "
-                    "keep the configured Release build tree"
-                )
-    is_build_invocation = (not is_cli_args) and ("--build" in toks)
+    is_build_invocation = (not is_cli_args) and ("--build" in toks[1:])
     out: list[str] = []
     saw_build_preset = False
-    i = 0
+    i = 0 if is_cli_args else 1
     n = len(toks)
     while i < n:
         tok = toks[i]
@@ -353,7 +356,19 @@ def _extract_cmake_configure_args(
             out.extend(["--toolchain", _resolve_cmake_file_arg(tok[len("--toolchain="):], root_res)])
             i += 1
             continue
-        if tok in {"-D", "-U"} and i + 1 < n:
+        if tok in {"-G", "-A", "-T"}:
+            if i + 1 >= n:
+                return [], f"build_command has '{tok}' without a value; keep the configured Release build tree"
+            out.extend([tok, toks[i + 1]])
+            i += 2
+            continue
+        if (tok.startswith("-G") or tok.startswith("-A") or tok.startswith("-T")) and len(tok) > 2:
+            out.extend([tok[:2], tok[2:]])
+            i += 1
+            continue
+        if tok in {"-D", "-U"}:
+            if i + 1 >= n:
+                return [], f"build_command has '{tok}' without a cache variable; keep the configured Release build tree"
             val = toks[i + 1]
             key = val.split("=", 1)[0].split(":", 1)[0].strip().upper()
             if key and key not in _PROTECTED_CMAKE_CACHE_KEYS:
@@ -367,7 +382,25 @@ def _extract_cmake_configure_args(
                 out.append(tok)
             i += 1
             continue
-        i += 1
+        if not is_cli_args:
+            if tok in {"-S", "-B", "--log-level"}:
+                if i + 1 >= n:
+                    return [], f"build_command has '{tok}' without a value; keep the configured Release build tree"
+                i += 2
+                continue
+            if tok.startswith(("-S", "-B")) and len(tok) > 2:
+                i += 1
+                continue
+            if tok in _HARMLESS_CMAKE_CONFIGURE_FLAGS or tok.startswith("--log-level="):
+                i += 1
+                continue
+            if not tok.startswith("-"):
+                i += 1
+                continue
+        return [], (
+            f"unsupported CMake configure flag '{tok}' whose effect cannot be verified after "
+            "cleaning the Release build tree; keep the configured Release build tree"
+        )
     if is_build_invocation and not saw_build_preset:
         return [], (
             "build_command invokes 'cmake --build' without a resolvable --preset; "
@@ -405,15 +438,16 @@ def _query_ephemeral_cmake_codemodel(
             "exists and cmake is not available on PATH or in reskit/"
         )
     has_preset = any(str(a).startswith("--preset") for a in (cmake_args or ()))
+    has_generator = any(str(a) == "-G" or str(a).startswith("-G") for a in (cmake_args or ()))
     cmd = [cmake_bin]
     if cmake_args:
         cmd.extend(cmake_args)
     cmd.extend(["-S", str(entry_dir), "-B", "", "-DCMAKE_BUILD_TYPE=Release"])
     bdir_idx = cmd.index("-B") + 1
-    if (not has_preset) and (ninja_exe or shutil.which("ninja")):
+    if (not has_preset) and (not has_generator) and (ninja_exe or shutil.which("ninja")):
         ninja_bin = ninja_exe.as_posix() if ninja_exe else Path(shutil.which("ninja")).as_posix()
         cmd.extend(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja_bin}"])
-    elif has_preset and (ninja_exe or shutil.which("ninja")):
+    elif (has_preset or has_generator) and (ninja_exe or shutil.which("ninja")):
         ninja_bin = ninja_exe.as_posix() if ninja_exe else Path(shutil.which("ninja")).as_posix()
         cmd.append(f"-DCMAKE_MAKE_PROGRAM={ninja_bin}")
     if cxx_exe or shutil.which("clang++") or shutil.which("g++"):
@@ -2373,7 +2407,7 @@ def main(argv=None) -> int:
         "--cmake-arg",
         action="append",
         default=[],
-        help="Repeatable CMake configure flag (-D/-U/--preset) forwarded when evaluating CMakeLists.txt without a configured Release tree",
+        help="Repeatable CMake configure flag (-D/-U/-C/--toolchain/--preset=/-G/-A/-T) forwarded when evaluating CMakeLists.txt without a configured Release tree",
     )
     args = ap.parse_args(argv)
     if args.self_test:
@@ -2383,9 +2417,10 @@ def main(argv=None) -> int:
     try:
         if args.repro_check:
             return repro_check(root)
-        for ca in args.cmake_arg:
-            if not (ca.startswith("-D") or ca.startswith("-U") or ca.startswith("--preset=")):
-                raise Refusal(f"--cmake-arg '{ca}' must start with -D, -U, or --preset=")
+        if args.cmake_arg:
+            _, cli_err = _extract_cmake_configure_args(args.cmake_arg, root_res=root, is_cli_args=True)
+            if cli_err:
+                raise Refusal(f"invalid --cmake-arg: {cli_err}")
         return run(root, args.tidy_log, tidy_result=args.tidy_result, todo_root=todo_root, cmake_args=args.cmake_arg)
     except Refusal as exc:
         print(f"conformance: FAILED: {exc}")
