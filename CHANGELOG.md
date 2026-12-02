@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-02** (`ebc9cb5`): `gates`: remove the hand-rolled Python CMake evaluator (`_evaluate_cmake_tree`) from `scripts/conformance-check.py` and require a configured Release CMake build tree (`codemodel-v2`) whenever `CMakeLists.txt` (or `cmake_lists`) is present (documented in `docs/conformance-profile.md`), closing the entire class of source-only CMake module/include/variable emulation gaps.
 - **2026-12-02** (`b45a1d5`): `gates`: handle `list(APPEND ...)` variable updates and consumer-wide `*.cmake` filename fallback matching for unresolved `include()` modules in `scripts/conformance-check.py` `_evaluate_cmake_tree`.
 - **2026-12-02** (`742c60d`): `gates`: traverse `include()` CMake modules (including `CMAKE_MODULE_PATH` and dynamic `include(${...})` fallback scanning) in `scripts/conformance-check.py` `_evaluate_cmake_tree` so production executables declared in included modules are discovered on the source-only fallback path.
 - **2026-12-01** (`60c66ae`): `gates`: fail closed in `scripts/conformance-check.py` `_query_cmake_codemodel` whenever a refreshed `codemodel-v2` reply contains no `Release` configuration (preventing fallback to source traversal if a tree changes to Debug-only during refresh).
