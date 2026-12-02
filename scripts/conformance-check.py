@@ -248,15 +248,25 @@ def _resolve_build_preset_to_configure_preset(root_res: Path | None, preset_name
     return cp if ok else None
 
 
+_OPAQUE_CMAKE_MODES = frozenset({"-P", "-E", "--workflow", "--install", "--open", "--find-package"})
+
+
+def _resolve_cmake_file_arg(raw_path: str, root_res: Path | None) -> str:
+    p = Path(raw_path)
+    if root_res is not None and not p.is_absolute():
+        return str((root_res / p).resolve())
+    return raw_path
+
+
 def _extract_cmake_configure_args(
     argv: list[str] | tuple[str, ...] | None,
     root_res: Path | None = None,
     *,
     is_cli_args: bool = False,
 ) -> tuple[list[str], str | None]:
-    """Extract -D/-U/--preset CMake configure arguments from a build_command or --cmake-arg list.
-    Returns (cmake_args, opaque_reason). When build_command is an opaque script or an unresolvable
-    `cmake --build` invocation, opaque_reason is non-None so ephemeral configure fails closed."""
+    """Extract -D/-U/-C/--toolchain/--preset CMake configure arguments from a build_command or --cmake-arg list.
+    Returns (cmake_args, opaque_reason). When build_command is an opaque script, a non-configure CMake mode,
+    or an unresolvable `cmake --build` invocation, opaque_reason is non-None so ephemeral configure fails closed."""
     if not argv:
         return [], None
     toks = [str(t) for t in argv]
@@ -272,6 +282,13 @@ def _extract_cmake_configure_args(
                 "configure options cannot be recovered after cleaning the Release build tree; "
                 "keep the configured Release build tree"
             )
+        for tok in toks[1:]:
+            if tok in _OPAQUE_CMAKE_MODES or tok.startswith("--workflow="):
+                return [], (
+                    f"build_command invokes 'cmake {tok}' whose internal CMake configure options "
+                    "cannot be recovered after cleaning the Release build tree; "
+                    "keep the configured Release build tree"
+                )
     is_build_invocation = (not is_cli_args) and ("--build" in toks)
     out: list[str] = []
     saw_build_preset = False
@@ -279,7 +296,9 @@ def _extract_cmake_configure_args(
     n = len(toks)
     while i < n:
         tok = toks[i]
-        if tok == "--preset" and i + 1 < n:
+        if tok == "--preset":
+            if i + 1 >= n:
+                return [], "build_command has '--preset' without a preset name; keep the configured Release build tree"
             pname = toks[i + 1]
             if is_build_invocation:
                 saw_build_preset = True
@@ -312,6 +331,26 @@ def _extract_cmake_configure_args(
             i += 1
             continue
         if is_build_invocation:
+            i += 1
+            continue
+        if tok == "-C":
+            if i + 1 >= n:
+                return [], "build_command has '-C' without an initial-cache file path; keep the configured Release build tree"
+            out.extend(["-C", _resolve_cmake_file_arg(toks[i + 1], root_res)])
+            i += 2
+            continue
+        if tok.startswith("-C") and len(tok) > 2:
+            out.extend(["-C", _resolve_cmake_file_arg(tok[2:], root_res)])
+            i += 1
+            continue
+        if tok == "--toolchain":
+            if i + 1 >= n:
+                return [], "build_command has '--toolchain' without a toolchain file path; keep the configured Release build tree"
+            out.extend(["--toolchain", _resolve_cmake_file_arg(toks[i + 1], root_res)])
+            i += 2
+            continue
+        if tok.startswith("--toolchain=") and len(tok) > len("--toolchain="):
+            out.extend(["--toolchain", _resolve_cmake_file_arg(tok[len("--toolchain="):], root_res)])
             i += 1
             continue
         if tok in {"-D", "-U"} and i + 1 < n:
@@ -1293,7 +1332,7 @@ def run(
             test_artifacts = cfg["test_artifacts"]
         if cmake_lists is None:
             cmake_lists = cfg["cmake_lists"]
-    cli_cmake_args, _ = _extract_cmake_configure_args(cmake_args, is_cli_args=True)
+    cli_cmake_args, _ = _extract_cmake_configure_args(cmake_args, root_res=root.resolve(), is_cli_args=True)
     eff_cmake_args = build_cmd_cmake_args + cli_cmake_args
     profile_path = SDK_ROOT / "docs" / "conformance-profile.md"
     text = profile_text if profile_text is not None else profile_path.read_text(encoding="utf-8")

@@ -2763,6 +2763,25 @@ class SmokeCliTests(unittest.TestCase):
         (c / "CMakePresets.json").unlink()
         shutil.rmtree(c / "presets")
 
+        # #28: CMake initial-cache file (-C release-options.cmake) in build_command MUST be forwarded
+        # to the ephemeral configure so optional executables enabled by the cache script are not omitted.
+        (c / "release-options.cmake").write_text('set(EDITION "pro" CACHE STRING "" FORCE)\n', encoding="utf-8")
+        cfg["build_command"] = ["cmake", "-S", ".", "-B", "build/release", "-C", "release-options.cmake"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_cache = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_cache.returncode, 0, r_cache.stdout + r_cache.stderr)
+        self.assertIn("ProTool", r_cache.stdout + r_cache.stderr)
+
+        # Non-configure CMake mode (--workflow) MUST fail closed instead of silently dropping options.
+        cfg["build_command"] = ["cmake", "--workflow", "--preset", "release"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_wf = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_wf.returncode, 0, r_wf.stdout + r_wf.stderr)
+        self.assertIn("--workflow", r_wf.stdout + r_wf.stderr)
+        (c / "release-options.cmake").unlink()
+
         # #20 + #24: Opaque build script (e.g. pwsh scripts/build.ps1) with NO Release build tree MUST fail closed
         # unconditionally — even when --cmake-arg is passed (#20) AND even when cmake_lists points below root (#24)!
         cfg["build_command"] = ["pwsh", "scripts/build.ps1"]
