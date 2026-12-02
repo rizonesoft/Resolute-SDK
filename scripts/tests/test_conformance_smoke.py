@@ -2692,7 +2692,7 @@ class SmokeCliTests(unittest.TestCase):
         self.assertNotEqual(r_ppro.returncode, 0, r_ppro.stdout + r_ppro.stderr)
         self.assertIn("ProTool", r_ppro.stdout + r_ppro.stderr)
 
-        # Missing first parent in inherits MUST fail closed instead of falling through to base-std (#21).
+        # Missing parent in inherits (first OR second) and non-object included preset JSON MUST fail closed without crashing (#21, #25, #26).
         (c / "CMakePresets.json").write_text(
             json.dumps({
                 "version": 4,
@@ -2702,6 +2702,7 @@ class SmokeCliTests(unittest.TestCase):
                 "buildPresets": [
                     {"name": "base-std", "configurePreset": "release-std"},
                     {"name": "package-bad-parent", "inherits": ["missing-parent", "base-std"]},
+                    {"name": "package-bad-second-parent", "inherits": ["base-std", "missing-parent"]},
                 ],
             }),
             encoding="utf-8",
@@ -2712,6 +2713,29 @@ class SmokeCliTests(unittest.TestCase):
         r_pbad = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r_pbad.returncode, 0, r_pbad.stdout + r_pbad.stderr)
         self.assertIn("package-bad-parent", r_pbad.stdout + r_pbad.stderr)
+
+        cfg["build_command"] = ["cmake", "--build", "--preset", "package-bad-second-parent"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r_pbad2 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_pbad2.returncode, 0, r_pbad2.stdout + r_pbad2.stderr)
+        self.assertIn("package-bad-second-parent", r_pbad2.stdout + r_pbad2.stderr)
+
+        (c / "presets" / "bad-list.json").write_text("[]", encoding="utf-8")
+        (c / "CMakePresets.json").write_text(
+            json.dumps({
+                "version": 4,
+                "include": ["presets/bad-list.json"],
+                "buildPresets": [{"name": "package-list", "configurePreset": "release-std"}],
+            }),
+            encoding="utf-8",
+        )
+        cfg["build_command"] = ["cmake", "--build", "--preset", "package-list"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_plist = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_plist.returncode, 0, r_plist.stdout + r_plist.stderr)
+        self.assertIn("package-list", r_plist.stdout + r_plist.stderr)
+        self.assertNotIn("Traceback", r_plist.stdout + r_plist.stderr)
 
         cfg["build_command"] = ["cmake", "--build", "--preset", "package-missing"]
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")

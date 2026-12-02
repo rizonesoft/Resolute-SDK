@@ -173,8 +173,18 @@ def _resolve_build_preset_to_configure_preset(root_res: Path | None, preset_name
         except (OSError, json.JSONDecodeError):
             include_error = True
             return
-        for raw_inc in data.get("include") or []:
-            inc_str = str(raw_inc).strip()
+        if not isinstance(data, dict):
+            include_error = True
+            return
+        raw_includes = data.get("include")
+        if raw_includes is not None and not isinstance(raw_includes, list):
+            include_error = True
+            return
+        for raw_inc in raw_includes or []:
+            if not isinstance(raw_inc, str):
+                include_error = True
+                return
+            inc_str = raw_inc.strip()
             if not inc_str or "${" in inc_str or "$env{" in inc_str or "$penv{" in inc_str:
                 include_error = True
                 return
@@ -186,7 +196,14 @@ def _resolve_build_preset_to_configure_preset(root_res: Path | None, preset_name
             _load_preset_file(target)
             if include_error:
                 return
-        for bp in data.get("buildPresets") or []:
+        raw_bps = data.get("buildPresets")
+        if raw_bps is not None and not isinstance(raw_bps, list):
+            include_error = True
+            return
+        for bp in raw_bps or []:
+            if not isinstance(bp, dict):
+                include_error = True
+                return
             name = str(bp.get("name") or "").strip()
             if name:
                 presets_by_name[name] = bp
@@ -201,24 +218,29 @@ def _resolve_build_preset_to_configure_preset(root_res: Path | None, preset_name
     visiting: set[str] = set()
 
     def _find_cp(name: str) -> tuple[str | None, bool]:
-        """Return (configurePreset, ok). ok is False if a referenced parent preset is missing or cyclic."""
+        """Return (configurePreset, ok). ok is False if any referenced parent preset is missing or cyclic."""
         if name in visiting or name not in presets_by_name:
             return None, False
         visiting.add(name)
         try:
             bp = presets_by_name[name]
-            cp = str(bp.get("configurePreset") or "").strip()
-            if cp:
-                return cp, True
+            found_cp = str(bp.get("configurePreset") or "").strip() or None
             inh = bp.get("inherits")
-            parents = [inh] if isinstance(inh, str) else (list(inh) if isinstance(inh, list) else [])
+            if inh is None:
+                parents: list[str] = []
+            elif isinstance(inh, str):
+                parents = [inh]
+            elif isinstance(inh, list) and all(isinstance(x, str) for x in inh):
+                parents = list(inh)
+            else:
+                return None, False
             for parent in parents:
-                res, ok = _find_cp(str(parent).strip())
+                res, ok = _find_cp(parent.strip())
                 if not ok:
                     return None, False
-                if res:
-                    return res, True
-            return None, True
+                if found_cp is None and res:
+                    found_cp = res
+            return found_cp, True
         finally:
             visiting.discard(name)
 
