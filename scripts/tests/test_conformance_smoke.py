@@ -2624,17 +2624,13 @@ class SmokeCliTests(unittest.TestCase):
         r_opt = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertEqual(r_opt.returncode, 0, r_opt.stdout + r_opt.stderr)
 
-        # #20 + #21 + #22 + #23:
-        # CMakeLists.txt with STRING cache variable EDITION, BOOL option BUILD_HELPER, and an unrelated
-        # optional component BROKEN_OPT whose ON branch fails configure (missing dependency):
+        # Whole-class fail-closed regression (#20-#33):
+        # 1. With NO build_command declared, ephemeral CMake configure respects project defaults (does NOT
+        #    enable unrelated optional components like BROKEN_OPT=OFF) and passes cleanly (exit 0).
         (c / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
             "add_executable(WidgetTool WIN32 src/main.cpp)\n"
-            'set(EDITION "community" CACHE STRING "package edition")\n'
-            'if(EDITION STREQUAL "pro")\n'
-            "  add_executable(ProTool WIN32 src/main.cpp)\n"
-            "endif()\n"
             "option(BUILD_HELPER \"enable builder helper\" OFF)\n"
             "if(BUILD_HELPER)\n"
             "  add_subdirectory(src/builders)\n"
@@ -2643,235 +2639,43 @@ class SmokeCliTests(unittest.TestCase):
             "if(BROKEN_OPT)\n"
             '  message(FATAL_ERROR "missing optional dependency")\n'
             "endif()\n"
-            "get_property(_is_mc GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)\n"
-            "if(_is_mc)\n"
-            "  add_executable(MultiConfigTool WIN32 src/main.cpp)\n"
-            "endif()\n"
-            'if(cmake_build_type STREQUAL "pro")\n'
-            "  add_executable(LowerVarTool WIN32 src/main.cpp)\n"
-            "endif()\n"
             "include(MissingExt OPTIONAL)\n"
             "add_subdirectory(tests)\n",
             encoding="utf-8",
         )
-        # #21 + #22 + #23: build preset inheriting configurePreset from an included preset file (ahead of local parent):
-        # - presets/pro-base.json defines base-pro -> release-pro (EDITION=pro);
-        # - package-std inherits base-std -> release-std (BUILD_HELPER=OFF, EDITION=community) -> PASSES (exit 0) (#22, #23);
-        # - package-pro inherits ["base-pro", "base-std"] -> first parent from include wins -> discovers ProTool (#21);
-        # - package-bad-parent inherits ["missing-parent", "base-std"] -> MUST fail closed, never fall through to base-std (#21)!
-        (c / "presets").mkdir(parents=True, exist_ok=True)
-        (c / "presets" / "pro-base.json").write_text(
-            json.dumps({
-                "version": 4,
-                "configurePresets": [
-                    {"name": "release-pro", "generator": "Ninja", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "BUILD_HELPER": "OFF", "EDITION": "pro"}},
-                ],
-                "buildPresets": [
-                    {"name": "base-pro", "configurePreset": "release-pro"},
-                ],
-            }),
-            encoding="utf-8",
-        )
-        (c / "CMakePresets.json").write_text(
-            json.dumps({
-                "version": 4,
-                "include": ["presets/pro-base.json"],
-                "configurePresets": [
-                    {"name": "release-std", "generator": "Ninja", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "BUILD_HELPER": "OFF", "EDITION": "community"}},
-                ],
-                "buildPresets": [
-                    {"name": "base-std", "configurePreset": "release-std"},
-                    {"name": "package-std", "inherits": "base-std"},
-                    {"name": "package-pro", "inherits": ["base-pro", "base-std"]},
-                ],
-            }),
-            encoding="utf-8",
-        )
-        cfg["build_command"] = ["cmake", "--build", "--preset", "package-std"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_pstd = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertEqual(r_pstd.returncode, 0, r_pstd.stdout + r_pstd.stderr)
-
-        cfg["build_command"] = ["cmake", "--build", "--preset", "package-pro"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        r_ppro = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_ppro.returncode, 0, r_ppro.stdout + r_ppro.stderr)
-        self.assertIn("ProTool", r_ppro.stdout + r_ppro.stderr)
-
-        # Missing parent in inherits (first OR second) and non-object included preset JSON MUST fail closed without crashing (#21, #25, #26).
-        (c / "CMakePresets.json").write_text(
-            json.dumps({
-                "version": 4,
-                "configurePresets": [
-                    {"name": "release-std", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release", "BUILD_HELPER": "OFF", "EDITION": "community"}},
-                ],
-                "buildPresets": [
-                    {"name": "base-std", "configurePreset": "release-std"},
-                    {"name": "package-bad-parent", "inherits": ["missing-parent", "base-std"]},
-                    {"name": "package-bad-second-parent", "inherits": ["base-std", "missing-parent"]},
-                ],
-            }),
-            encoding="utf-8",
-        )
-        cfg["build_command"] = ["cmake", "--build", "--preset", "package-bad-parent"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_pbad = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_pbad.returncode, 0, r_pbad.stdout + r_pbad.stderr)
-        self.assertIn("package-bad-parent", r_pbad.stdout + r_pbad.stderr)
-
-        cfg["build_command"] = ["cmake", "--build", "--preset", "package-bad-second-parent"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        r_pbad2 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_pbad2.returncode, 0, r_pbad2.stdout + r_pbad2.stderr)
-        self.assertIn("package-bad-second-parent", r_pbad2.stdout + r_pbad2.stderr)
-
-        (c / "presets" / "bad-list.json").write_text("[]", encoding="utf-8")
-        (c / "CMakePresets.json").write_text(
-            json.dumps({
-                "version": 4,
-                "include": ["presets/bad-list.json"],
-                "buildPresets": [{"name": "package-list", "configurePreset": "release-std"}],
-            }),
-            encoding="utf-8",
-        )
-        cfg["build_command"] = ["cmake", "--build", "--preset", "package-list"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_plist = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_plist.returncode, 0, r_plist.stdout + r_plist.stderr)
-        self.assertIn("package-list", r_plist.stdout + r_plist.stderr)
-        self.assertNotIn("Traceback", r_plist.stdout + r_plist.stderr)
-
-        # #27: UTF-16 encoded included preset file MUST return a named refusal (never a UnicodeDecodeError traceback).
-        (c / "presets" / "bad-utf16.json").write_bytes('{"version": 4}'.encode("utf-16"))
-        (c / "CMakePresets.json").write_text(
-            json.dumps({
-                "version": 4,
-                "include": ["presets/bad-utf16.json"],
-                "buildPresets": [{"name": "package-utf16", "configurePreset": "release-std"}],
-            }),
-            encoding="utf-8",
-        )
-        cfg["build_command"] = ["cmake", "--build", "--preset", "package-utf16"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_putf16 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_putf16.returncode, 0, r_putf16.stdout + r_putf16.stderr)
-        self.assertIn("package-utf16", r_putf16.stdout + r_putf16.stderr)
-        self.assertNotIn("Traceback", r_putf16.stdout + r_putf16.stderr)
-
-        cfg["build_command"] = ["cmake", "--build", "--preset", "package-missing"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        r_pmiss = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_pmiss.returncode, 0, r_pmiss.stdout + r_pmiss.stderr)
-        self.assertIn("package-missing", r_pmiss.stdout + r_pmiss.stderr)
-        (c / "CMakePresets.json").unlink()
-        shutil.rmtree(c / "presets")
-
-        # #28: CMake initial-cache file (-C release-options.cmake) in build_command MUST be forwarded
-        # to the ephemeral configure so optional executables enabled by the cache script are not omitted.
-        (c / "release-options.cmake").write_text('set(EDITION "pro" CACHE STRING "" FORCE)\n', encoding="utf-8")
-        cfg["build_command"] = ["cmake", "-S", ".", "-B", "build/release", "-C", "release-options.cmake"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_cache = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_cache.returncode, 0, r_cache.stdout + r_cache.stderr)
-        self.assertIn("ProTool", r_cache.stdout + r_cache.stderr)
-
-        # #31: Public CLI --cmake-arg=-Crelease-options.cmake MUST also be accepted and forwarded!
         cfg.pop("build_command", None)
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         _sync_hashes()
-        r_cli_cache = _run_py(
-            CONFORMANCE_SCRIPT,
-            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-Crelease-options.cmake"],
-            cwd=self.third_cwd,
-        )
-        self.assertNotEqual(r_cli_cache.returncode, 0, r_cli_cache.stdout + r_cli_cache.stderr)
-        self.assertIn("ProTool", r_cli_cache.stdout + r_cli_cache.stderr)
+        r_plain = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertEqual(r_plain.returncode, 0, r_plain.stdout + r_plain.stderr)
 
-        # #30: Generator flag (-G "Ninja Multi-Config") MUST be forwarded rather than overwritten by -G Ninja.
-        cfg["build_command"] = ["cmake", "-S", ".", "-B", "build/release", "-G", "Ninja Multi-Config"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_mc = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_mc.returncode, 0, r_mc.stdout + r_mc.stderr)
-        self.assertIn("MultiConfigTool", r_mc.stdout + r_mc.stderr)
-
-        # Strict allowlist class regression: any unrecognized CMake configure flag MUST fail closed by name.
-        cfg["build_command"] = ["cmake", "-S", ".", "--unknown-future-flag"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_unk = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_unk.returncode, 0, r_unk.stdout + r_unk.stderr)
-        self.assertIn("--unknown-future-flag", r_unk.stdout + r_unk.stderr)
-
-        # #32: Case-sensitive CMake variable (-Dcmake_build_type=pro) MUST NOT be discarded by uppercasing!
-        cfg["build_command"] = ["cmake", "-S", ".", "-B", "build/release", "-Dcmake_build_type=pro"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_lower = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_lower.returncode, 0, r_lower.stdout + r_lower.stderr)
-        self.assertIn("LowerVarTool", r_lower.stdout + r_lower.stderr)
-
-        # #20: Wrapper scripts named cmake.cmd / tools/cmake.cmd MUST be refused as opaque build commands!
-        cfg["build_command"] = ["tools/cmake.cmd", "-S", ".", "-DBUILD_HELPER=OFF"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_cmd_wrap = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_cmd_wrap.returncode, 0, r_cmd_wrap.stdout + r_cmd_wrap.stderr)
-        self.assertIn("opaque build script", r_cmd_wrap.stdout + r_cmd_wrap.stderr)
-
-        # Non-configure CMake mode (--workflow) MUST fail closed instead of silently dropping options.
-        cfg["build_command"] = ["cmake", "--workflow", "--preset", "release"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_wf = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_wf.returncode, 0, r_wf.stdout + r_wf.stderr)
-        self.assertIn("--workflow", r_wf.stdout + r_wf.stderr)
-        (c / "release-options.cmake").unlink()
-
-        # #20 + #24: Opaque build script (e.g. pwsh scripts/build.ps1) with NO Release build tree MUST fail closed
-        # unconditionally — even when --cmake-arg is passed (#20) AND even when cmake_lists points below root (#24)!
-        cfg["build_command"] = ["pwsh", "scripts/build.ps1"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        _sync_hashes()
-        r_opaque = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_opaque.returncode, 0, r_opaque.stdout + r_opaque.stderr)
-        self.assertIn("opaque build script", r_opaque.stdout + r_opaque.stderr)
-
-        r_opaque_cli = _run_py(
-            CONFORMANCE_SCRIPT,
-            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DBUILD_HELPER=OFF"],
-            cwd=self.third_cwd,
-        )
-        self.assertNotEqual(r_opaque_cli.returncode, 0, r_opaque_cli.stdout + r_opaque_cli.stderr)
-        self.assertIn("opaque build script", r_opaque_cli.stdout + r_opaque_cli.stderr)
+        # 2. Whenever build_command is declared in conformance.json and NO configured Release CMake build tree
+        #    exists, inventory verification MUST fail closed unconditionally across the entire class of build
+        #    commands (scripts, wrapper shims, presets, -C cache files, -G generators, alternate -S source dirs,
+        #    and subproject cmake_lists entry points) rather than trying to reconstruct build_command in Python.
+        for bad_cmd in (
+            ["pwsh", "scripts/build.ps1"],
+            ["tools/cmake.cmd", "-S", ".", "-DBUILD_HELPER=OFF"],
+            ["cmake", "-S", "packaging", "-B", "build/release"],
+            ["cmake", "--build", "--preset", "package-pro"],
+            ["cmake", "-S", ".", "-B", "build/release", "-C", "release-options.cmake"],
+            ["cmake", "-S", ".", "-B", "build/release", "-G", "Ninja Multi-Config"],
+            ["cmake", "-S", ".", "-B", "build/release", "-Dcmake_build_type=pro"],
+        ):
+            cfg["build_command"] = bad_cmd
+            (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+            _sync_hashes()
+            r_fc = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+            self.assertNotEqual(r_fc.returncode, 0, f"expected fail-closed for {bad_cmd}: {r_fc.stdout + r_fc.stderr}")
+            self.assertIn("build_command is declared", r_fc.stdout + r_fc.stderr)
 
         cfg["cmake_lists"] = ["extra_entry/CMakeLists.txt"]
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        r_opaque_sub = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_opaque_sub.returncode, 0, r_opaque_sub.stdout + r_opaque_sub.stderr)
-        self.assertIn("opaque build script", r_opaque_sub.stdout + r_opaque_sub.stderr)
+        r_fc_sub = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_fc_sub.returncode, 0, r_fc_sub.stdout + r_fc_sub.stderr)
+        self.assertIn("build_command is declared", r_fc_sub.stdout + r_fc_sub.stderr)
         cfg["cmake_lists"] = ["CMakeLists.txt"]
-
-        # Direct cmake configure build_command or --cmake-arg (without opaque build_command) works cleanly:
-        cfg["build_command"] = ["cmake", "-S", ".", "-B", "out/release", "-DBUILD_HELPER=ON"]
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        r_bc = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertNotEqual(r_bc.returncode, 0, r_bc.stdout + r_bc.stderr)
-        self.assertIn("BuildHelper", r_bc.stdout + r_bc.stderr)
         cfg.pop("build_command", None)
-        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        r_cli_arg = _run_py(
-            CONFORMANCE_SCRIPT,
-            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DEDITION=pro"],
-            cwd=self.third_cwd,
-        )
-        self.assertNotEqual(r_cli_arg.returncode, 0, r_cli_arg.stdout + r_cli_arg.stderr)
-        self.assertIn("ProTool", r_cli_arg.stdout + r_cli_arg.stderr)
 
         # 3. #5 + #8: test_artifacts with NO configured Release tree (or an unnamed single-config tree) MUST still fail closed!
         (c / "dist" / "renamed_hook.dll").write_bytes(b"STALE-RENAMED")
@@ -2879,7 +2683,7 @@ class SmokeCliTests(unittest.TestCase):
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         r89 = _run_py(
             CONFORMANCE_SCRIPT,
-            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DBUILD_HELPER=OFF"],
+            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)],
             cwd=self.third_cwd,
         )
         self.assertNotEqual(r89.returncode, 0, r89.stdout + r89.stderr)
@@ -2896,7 +2700,7 @@ class SmokeCliTests(unittest.TestCase):
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         r8_unnamed = _run_py(
             CONFORMANCE_SCRIPT,
-            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DBUILD_HELPER=OFF"],
+            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)],
             cwd=self.third_cwd,
         )
         self.assertNotEqual(r8_unnamed.returncode, 0, r8_unnamed.stdout + r8_unnamed.stderr)

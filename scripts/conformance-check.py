@@ -142,296 +142,20 @@ def _parse_codemodel_reply(
     return prod_exes, test_exes, test_dlls, covered_dirs
 
 
-_PROTECTED_CMAKE_CACHE_KEYS = frozenset({
-    "CMAKE_BUILD_TYPE",
-    "CMAKE_MAKE_PROGRAM",
-    "CMAKE_C_COMPILER",
-    "CMAKE_CXX_COMPILER",
-    "CMAKE_C_COMPILER_WORKS",
-    "CMAKE_CXX_COMPILER_WORKS",
-})
-
-
-def _resolve_build_preset_to_configure_preset(root_res: Path | None, preset_name: str) -> str | None:
-    """Resolve a CMake buildPreset name to its configurePreset via CMakePresets.json / CMakeUserPresets.json,
-    recursively loading `include` files and following `buildPresets` `inherits` chains with fail-closed
-    semantics on any unreadable include or missing inherited parent."""
-    if root_res is None:
-        return None
-    presets_by_name: dict[str, dict] = {}
-    visited_files: set[Path] = set()
-    include_error = False
-
-    def _load_preset_file(p: Path) -> None:
-        nonlocal include_error
-        p_res = p.resolve()
-        if p_res in visited_files:
-            return
-        visited_files.add(p_res)
-        try:
-            data = json.loads(p_res.read_text(encoding="utf-8"))
-        except (OSError, UnicodeError, json.JSONDecodeError):
-            include_error = True
-            return
-        if not isinstance(data, dict):
-            include_error = True
-            return
-        raw_includes = data.get("include")
-        if raw_includes is not None and not isinstance(raw_includes, list):
-            include_error = True
-            return
-        for raw_inc in raw_includes or []:
-            if not isinstance(raw_inc, str):
-                include_error = True
-                return
-            inc_str = raw_inc.strip()
-            if not inc_str or "${" in inc_str or "$env{" in inc_str or "$penv{" in inc_str:
-                include_error = True
-                return
-            inc_p = Path(inc_str)
-            target = inc_p if inc_p.is_absolute() else (p_res.parent / inc_p)
-            if not target.is_file():
-                include_error = True
-                return
-            _load_preset_file(target)
-            if include_error:
-                return
-        raw_bps = data.get("buildPresets")
-        if raw_bps is not None and not isinstance(raw_bps, list):
-            include_error = True
-            return
-        for bp in raw_bps or []:
-            if not isinstance(bp, dict):
-                include_error = True
-                return
-            name = str(bp.get("name") or "").strip()
-            if name:
-                presets_by_name[name] = bp
-
-    for fname in ("CMakePresets.json", "CMakeUserPresets.json"):
-        p = root_res / fname
-        if p.is_file():
-            _load_preset_file(p)
-            if include_error:
-                return None
-
-    visiting: set[str] = set()
-
-    def _find_cp(name: str) -> tuple[str | None, bool]:
-        """Return (configurePreset, ok). ok is False if any referenced parent preset is missing or cyclic."""
-        if name in visiting or name not in presets_by_name:
-            return None, False
-        visiting.add(name)
-        try:
-            bp = presets_by_name[name]
-            found_cp = str(bp.get("configurePreset") or "").strip() or None
-            inh = bp.get("inherits")
-            if inh is None:
-                parents: list[str] = []
-            elif isinstance(inh, str):
-                parents = [inh]
-            elif isinstance(inh, list) and all(isinstance(x, str) for x in inh):
-                parents = list(inh)
-            else:
-                return None, False
-            for parent in parents:
-                res, ok = _find_cp(parent.strip())
-                if not ok:
-                    return None, False
-                if found_cp is None and res:
-                    found_cp = res
-            return found_cp, True
-        finally:
-            visiting.discard(name)
-
-    cp, ok = _find_cp(preset_name)
-    return cp if ok else None
-
-
-_HARMLESS_CMAKE_CONFIGURE_FLAGS = frozenset({
-    "-Wdev",
-    "-Wno-dev",
-    "-Wdeprecated",
-    "-Wno-deprecated",
-    "--warn-uninitialized",
-    "--no-warn-unused-cli",
-    "--fresh",
-    "--log-context",
-})
-
-
-def _resolve_cmake_file_arg(raw_path: str, root_res: Path | None) -> str:
-    p = Path(raw_path)
-    if root_res is not None and not p.is_absolute():
-        return str((root_res / p).resolve())
-    return raw_path
-
-
-def _extract_cmake_configure_args(
-    argv: list[str] | tuple[str, ...] | None,
-    root_res: Path | None = None,
-    *,
-    is_cli_args: bool = False,
-) -> tuple[list[str], str | None]:
-    """Extract CMake configure arguments from a build_command or --cmake-arg list using a strict
-    fail-closed allowlist. Returns (cmake_args, opaque_reason). Any opaque script, non-configure
-    CMake mode, unresolvable `cmake --build` invocation, or unrecognized configure flag returns a
-    non-None opaque_reason so ephemeral configure fails closed instead of silently dropping flags."""
-    if not argv:
-        return [], None
-    toks = [str(t) for t in argv]
-    if not is_cli_args:
-        cmd0 = toks[0]
-        cmd0_lower = cmd0.lower()
-        is_direct_cmake = cmd0_lower in {"cmake", "cmake.exe"}
-        if not is_direct_cmake:
-            p0 = Path(cmd0)
-            if p0.name.lower() in {"cmake", "cmake.exe"}:
-                parts_lower = tuple(part.lower() for part in p0.parts)
-                if len(parts_lower) >= 4 and parts_lower[-4:] == ("reskit", "cmake", "bin", "cmake.exe"):
-                    is_direct_cmake = True
-                else:
-                    which_cmake = shutil.which("cmake")
-                    if which_cmake:
-                        try:
-                            if p0.resolve() == Path(which_cmake).resolve():
-                                is_direct_cmake = True
-                        except OSError:
-                            pass
-        if not is_direct_cmake:
-            return [], (
-                f"build_command ('{toks[0]}') is an opaque build script/command whose internal CMake "
-                "configure options cannot be recovered after cleaning the Release build tree; "
-                "keep the configured Release build tree"
-            )
-    is_build_invocation = (not is_cli_args) and ("--build" in toks[1:])
-    out: list[str] = []
-    saw_build_preset = False
-    i = 0 if is_cli_args else 1
-    n = len(toks)
-    while i < n:
-        tok = toks[i]
-        if tok == "--preset":
-            if i + 1 >= n:
-                return [], "build_command has '--preset' without a preset name; keep the configured Release build tree"
-            pname = toks[i + 1]
-            if is_build_invocation:
-                saw_build_preset = True
-                cp = _resolve_build_preset_to_configure_preset(root_res, pname)
-                if not cp:
-                    return [], (
-                        f"build_command uses 'cmake --build --preset {pname}' whose configurePreset "
-                        "could not be resolved from CMakePresets.json/CMakeUserPresets.json; "
-                        "keep the configured Release build tree"
-                    )
-                out.append(f"--preset={cp}")
-            else:
-                out.append(f"--preset={pname}")
-            i += 2
-            continue
-        if tok.startswith("--preset=") and len(tok) > len("--preset="):
-            pname = tok[len("--preset="):]
-            if is_build_invocation:
-                saw_build_preset = True
-                cp = _resolve_build_preset_to_configure_preset(root_res, pname)
-                if not cp:
-                    return [], (
-                        f"build_command uses 'cmake --build --preset={pname}' whose configurePreset "
-                        "could not be resolved from CMakePresets.json/CMakeUserPresets.json; "
-                        "keep the configured Release build tree"
-                    )
-                out.append(f"--preset={cp}")
-            else:
-                out.append(tok)
-            i += 1
-            continue
-        if is_build_invocation:
-            i += 1
-            continue
-        if tok == "-C":
-            if i + 1 >= n:
-                return [], "build_command has '-C' without an initial-cache file path; keep the configured Release build tree"
-            out.extend(["-C", _resolve_cmake_file_arg(toks[i + 1], root_res)])
-            i += 2
-            continue
-        if tok.startswith("-C") and len(tok) > 2:
-            out.extend(["-C", _resolve_cmake_file_arg(tok[2:], root_res)])
-            i += 1
-            continue
-        if tok == "--toolchain":
-            if i + 1 >= n:
-                return [], "build_command has '--toolchain' without a toolchain file path; keep the configured Release build tree"
-            out.extend(["--toolchain", _resolve_cmake_file_arg(toks[i + 1], root_res)])
-            i += 2
-            continue
-        if tok.startswith("--toolchain=") and len(tok) > len("--toolchain="):
-            out.extend(["--toolchain", _resolve_cmake_file_arg(tok[len("--toolchain="):], root_res)])
-            i += 1
-            continue
-        if tok in {"-G", "-A", "-T"}:
-            if i + 1 >= n:
-                return [], f"build_command has '{tok}' without a value; keep the configured Release build tree"
-            out.extend([tok, toks[i + 1]])
-            i += 2
-            continue
-        if (tok.startswith("-G") or tok.startswith("-A") or tok.startswith("-T")) and len(tok) > 2:
-            out.extend([tok[:2], tok[2:]])
-            i += 1
-            continue
-        if tok in {"-D", "-U"}:
-            if i + 1 >= n:
-                return [], f"build_command has '{tok}' without a cache variable; keep the configured Release build tree"
-            val = toks[i + 1]
-            key = val.split("=", 1)[0].split(":", 1)[0].strip()
-            if key and key not in _PROTECTED_CMAKE_CACHE_KEYS:
-                out.append(f"{tok}{val}")
-            i += 2
-            continue
-        if (tok.startswith("-D") or tok.startswith("-U")) and len(tok) > 2:
-            val = tok[2:]
-            key = val.split("=", 1)[0].split(":", 1)[0].strip()
-            if key and key not in _PROTECTED_CMAKE_CACHE_KEYS:
-                out.append(tok)
-            i += 1
-            continue
-        if not is_cli_args:
-            if tok in {"-S", "-B", "--log-level"}:
-                if i + 1 >= n:
-                    return [], f"build_command has '{tok}' without a value; keep the configured Release build tree"
-                i += 2
-                continue
-            if tok.startswith(("-S", "-B")) and len(tok) > 2:
-                i += 1
-                continue
-            if tok in _HARMLESS_CMAKE_CONFIGURE_FLAGS or tok.startswith("--log-level="):
-                i += 1
-                continue
-            if not tok.startswith("-"):
-                i += 1
-                continue
-        return [], (
-            f"unsupported CMake configure flag '{tok}' whose effect cannot be verified after "
-            "cleaning the Release build tree; keep the configured Release build tree"
-        )
-    if is_build_invocation and not saw_build_preset:
-        return [], (
-            "build_command invokes 'cmake --build' without a resolvable --preset; "
-            "keep the configured Release build tree"
-        )
-    return out, None
-
-
 def _query_ephemeral_cmake_codemodel(
     entry_dir: Path,
     root_res: Path,
-    cmake_args: list[str] | tuple[str, ...] | None = None,
-    opaque_build_reason: str | None = None,
+    *,
+    has_build_command: bool = False,
 ) -> tuple[dict[str, str], set[Path]]:
-    """Configure an isolated temporary Release CMake File API tree for entry_dir without mutating root_res."""
-    if opaque_build_reason:
+    """Configure an isolated temporary Release CMake File API tree for entry_dir without mutating root_res.
+    Refuses unconditionally when build_command is declared in conformance.json so custom build commands,
+    presets, cache scripts, generators, or alternate -S source dirs can never be silently dropped."""
+    if has_build_command:
         raise Refusal(
             f"cannot verify staged distribution under {entry_dir} without a configured Release "
-            f"CMake build tree: {opaque_build_reason}"
+            "CMake build tree when build_command is declared in conformance.json; "
+            "keep the configured Release build tree"
         )
     sdk_candidates = [
         Path(__file__).resolve().parents[1],
@@ -449,19 +173,11 @@ def _query_ephemeral_cmake_codemodel(
             f"cannot evaluate CMakeLists.txt under {entry_dir}: no configured Release CMake build tree "
             "exists and cmake is not available on PATH or in reskit/"
         )
-    has_preset = any(str(a).startswith("--preset") for a in (cmake_args or ()))
-    has_generator = any(str(a) == "-G" or str(a).startswith("-G") for a in (cmake_args or ()))
-    cmd = [cmake_bin]
-    if cmake_args:
-        cmd.extend(cmake_args)
-    cmd.extend(["-S", str(entry_dir), "-B", "", "-DCMAKE_BUILD_TYPE=Release"])
+    cmd = [cmake_bin, "-S", str(entry_dir), "-B", "", "-DCMAKE_BUILD_TYPE=Release"]
     bdir_idx = cmd.index("-B") + 1
-    if (not has_preset) and (not has_generator) and (ninja_exe or shutil.which("ninja")):
+    if ninja_exe or shutil.which("ninja"):
         ninja_bin = ninja_exe.as_posix() if ninja_exe else Path(shutil.which("ninja")).as_posix()
         cmd.extend(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja_bin}"])
-    elif (has_preset or has_generator) and (ninja_exe or shutil.which("ninja")):
-        ninja_bin = ninja_exe.as_posix() if ninja_exe else Path(shutil.which("ninja")).as_posix()
-        cmd.append(f"-DCMAKE_MAKE_PROGRAM={ninja_bin}")
     if cxx_exe or shutil.which("clang++") or shutil.which("g++"):
         cxx_bin = cxx_exe.as_posix() if cxx_exe else Path(shutil.which("clang++") or shutil.which("g++")).as_posix()
         cmd.extend([f"-DCMAKE_CXX_COMPILER={cxx_bin}", "-DCMAKE_CXX_COMPILER_WORKS=1"])
@@ -669,8 +385,8 @@ def _discover_cmake_targets(
     start_files: list[Path],
     build_dirs: list[str] | None = None,
     release_build_dir: str | None = None,
-    cmake_args: list[str] | tuple[str, ...] | None = None,
-    opaque_build_reason: str | None = None,
+    *,
+    has_build_command: bool = False,
 ) -> tuple[dict[str, str], set[str], set[str], bool]:
     if not start_files and not release_build_dir:
         return {}, set(), set(), False
@@ -687,7 +403,7 @@ def _discover_cmake_targets(
         if sf_dir in covered_dirs:
             continue
         extra_prod, extra_dirs = _query_ephemeral_cmake_codemodel(
-            sf_dir, root_res, cmake_args=cmake_args, opaque_build_reason=opaque_build_reason
+            sf_dir, root_res, has_build_command=has_build_command
         )
         prod_exes.update(extra_prod)
         covered_dirs.update(extra_dirs)
@@ -790,8 +506,8 @@ def reconcile_inventory(
     cmake_lists=None,
     build_dirs=None,
     release_build_dir=None,
-    cmake_args=None,
-    opaque_build_reason=None,
+    *,
+    has_build_command: bool = False,
 ):
     """CMake executable targets (tests excluded by directory) must be
     exactly the registered tools, each with artifact and budget."""
@@ -829,8 +545,7 @@ def reconcile_inventory(
         existing_cm,
         build_dirs=build_dirs,
         release_build_dir=release_build_dir,
-        cmake_args=cmake_args,
-        opaque_build_reason=opaque_build_reason,
+        has_build_command=has_build_command,
     )
     registered = {spec["target"]: name for name, spec in tools.items()}
     for target, where in sorted(found.items()):
@@ -1360,26 +1075,20 @@ def run(
     test_artifacts=None,
     cmake_lists=None,
     todo_root: Path | None = None,
-    cmake_args: list[str] | tuple[str, ...] | None = None,
 ) -> int:
     build_dirs = None
     release_build_dir = None
-    build_cmd_cmake_args: list[str] = []
-    opaque_build_reason: str | None = None
+    has_build_command = False
     if tools is None:
         cfg = load_consumer_config(root)
         tools = cfg["tools"]
         build_dirs = cfg.get("build_dirs")
         release_build_dir = cfg.get("release_build_dir")
-        build_cmd_cmake_args, opaque_build_reason = _extract_cmake_configure_args(
-            cfg.get("build_command"), root_res=root.resolve()
-        )
+        has_build_command = bool(cfg.get("build_command"))
         if test_artifacts is None:
             test_artifacts = cfg["test_artifacts"]
         if cmake_lists is None:
             cmake_lists = cfg["cmake_lists"]
-    cli_cmake_args, _ = _extract_cmake_configure_args(cmake_args, root_res=root.resolve(), is_cli_args=True)
-    eff_cmake_args = build_cmd_cmake_args + cli_cmake_args
     profile_path = SDK_ROOT / "docs" / "conformance-profile.md"
     text = profile_text if profile_text is not None else profile_path.read_text(encoding="utf-8")
     clauses, exceptions = parse_profile(text)
@@ -1392,8 +1101,7 @@ def run(
         cmake_lists=cmake_lists,
         build_dirs=build_dirs,
         release_build_dir=release_build_dir,
-        cmake_args=eff_cmake_args,
-        opaque_build_reason=opaque_build_reason,
+        has_build_command=has_build_command,
     )
     problems += shipped_set_problems(root, tools, test_artifacts=test_artifacts, build_dirs=build_dirs, release_build_dir=release_build_dir)
     dup_problems, subject_count = repair_duplicate_problems(root)
@@ -2415,12 +2123,6 @@ def main(argv=None) -> int:
         default=None,
         help="Optional Resolute repo root for live owner resolution via todo-graph.py",
     )
-    ap.add_argument(
-        "--cmake-arg",
-        action="append",
-        default=[],
-        help="Repeatable CMake configure flag (-D/-U/-C/--toolchain/--preset=/-G/-A/-T) forwarded when evaluating CMakeLists.txt without a configured Release tree",
-    )
     args = ap.parse_args(argv)
     if args.self_test:
         return self_test()
@@ -2429,11 +2131,7 @@ def main(argv=None) -> int:
     try:
         if args.repro_check:
             return repro_check(root)
-        if args.cmake_arg:
-            _, cli_err = _extract_cmake_configure_args(args.cmake_arg, root_res=root, is_cli_args=True)
-            if cli_err:
-                raise Refusal(f"invalid --cmake-arg: {cli_err}")
-        return run(root, args.tidy_log, tidy_result=args.tidy_result, todo_root=todo_root, cmake_args=args.cmake_arg)
+        return run(root, args.tidy_log, tidy_result=args.tidy_result, todo_root=todo_root)
     except Refusal as exc:
         print(f"conformance: FAILED: {exc}")
         return 1
