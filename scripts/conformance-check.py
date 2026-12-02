@@ -281,12 +281,24 @@ def _extract_cmake_configure_args(
         return [], None
     toks = [str(t) for t in argv]
     if not is_cli_args:
-        exe_base = Path(toks[0]).name.lower()
-        for ext in (".exe", ".cmd", ".bat"):
-            if exe_base.endswith(ext):
-                exe_base = exe_base[:-len(ext)]
-                break
-        if exe_base != "cmake":
+        cmd0 = toks[0]
+        cmd0_lower = cmd0.lower()
+        is_direct_cmake = cmd0_lower in {"cmake", "cmake.exe"}
+        if not is_direct_cmake:
+            p0 = Path(cmd0)
+            if p0.name.lower() in {"cmake", "cmake.exe"}:
+                parts_lower = tuple(part.lower() for part in p0.parts)
+                if len(parts_lower) >= 4 and parts_lower[-4:] == ("reskit", "cmake", "bin", "cmake.exe"):
+                    is_direct_cmake = True
+                else:
+                    which_cmake = shutil.which("cmake")
+                    if which_cmake:
+                        try:
+                            if p0.resolve() == Path(which_cmake).resolve():
+                                is_direct_cmake = True
+                        except OSError:
+                            pass
+        if not is_direct_cmake:
             return [], (
                 f"build_command ('{toks[0]}') is an opaque build script/command whose internal CMake "
                 "configure options cannot be recovered after cleaning the Release build tree; "
@@ -370,14 +382,14 @@ def _extract_cmake_configure_args(
             if i + 1 >= n:
                 return [], f"build_command has '{tok}' without a cache variable; keep the configured Release build tree"
             val = toks[i + 1]
-            key = val.split("=", 1)[0].split(":", 1)[0].strip().upper()
+            key = val.split("=", 1)[0].split(":", 1)[0].strip()
             if key and key not in _PROTECTED_CMAKE_CACHE_KEYS:
                 out.append(f"{tok}{val}")
             i += 2
             continue
         if (tok.startswith("-D") or tok.startswith("-U")) and len(tok) > 2:
             val = tok[2:]
-            key = val.split("=", 1)[0].split(":", 1)[0].strip().upper()
+            key = val.split("=", 1)[0].split(":", 1)[0].strip()
             if key and key not in _PROTECTED_CMAKE_CACHE_KEYS:
                 out.append(tok)
             i += 1

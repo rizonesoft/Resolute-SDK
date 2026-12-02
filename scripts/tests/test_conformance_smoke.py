@@ -2647,6 +2647,9 @@ class SmokeCliTests(unittest.TestCase):
             "if(_is_mc)\n"
             "  add_executable(MultiConfigTool WIN32 src/main.cpp)\n"
             "endif()\n"
+            'if(cmake_build_type STREQUAL "pro")\n'
+            "  add_executable(LowerVarTool WIN32 src/main.cpp)\n"
+            "endif()\n"
             "include(MissingExt OPTIONAL)\n"
             "add_subdirectory(tests)\n",
             encoding="utf-8",
@@ -2804,6 +2807,22 @@ class SmokeCliTests(unittest.TestCase):
         r_unk = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r_unk.returncode, 0, r_unk.stdout + r_unk.stderr)
         self.assertIn("--unknown-future-flag", r_unk.stdout + r_unk.stderr)
+
+        # #32: Case-sensitive CMake variable (-Dcmake_build_type=pro) MUST NOT be discarded by uppercasing!
+        cfg["build_command"] = ["cmake", "-S", ".", "-B", "build/release", "-Dcmake_build_type=pro"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_lower = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_lower.returncode, 0, r_lower.stdout + r_lower.stderr)
+        self.assertIn("LowerVarTool", r_lower.stdout + r_lower.stderr)
+
+        # #20: Wrapper scripts named cmake.cmd / tools/cmake.cmd MUST be refused as opaque build commands!
+        cfg["build_command"] = ["tools/cmake.cmd", "-S", ".", "-DBUILD_HELPER=OFF"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_cmd_wrap = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_cmd_wrap.returncode, 0, r_cmd_wrap.stdout + r_cmd_wrap.stderr)
+        self.assertIn("opaque build script", r_cmd_wrap.stdout + r_cmd_wrap.stderr)
 
         # Non-configure CMake mode (--workflow) MUST fail closed instead of silently dropping options.
         cfg["build_command"] = ["cmake", "--workflow", "--preset", "release"]
