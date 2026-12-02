@@ -153,43 +153,77 @@ _PROTECTED_CMAKE_CACHE_KEYS = frozenset({
 
 
 def _resolve_build_preset_to_configure_preset(root_res: Path | None, preset_name: str) -> str | None:
-    """Resolve a CMake buildPreset name to its configurePreset via CMakeUserPresets.json / CMakePresets.json,
-    following buildPreset `inherits` chains (string or list) with cycle protection."""
+    """Resolve a CMake buildPreset name to its configurePreset via CMakePresets.json / CMakeUserPresets.json,
+    recursively loading `include` files and following `buildPresets` `inherits` chains with fail-closed
+    semantics on any unreadable include or missing inherited parent."""
     if root_res is None:
         return None
     presets_by_name: dict[str, dict] = {}
-    for fname in ("CMakePresets.json", "CMakeUserPresets.json"):
-        p = root_res / fname
-        if not p.is_file():
-            continue
+    visited_files: set[Path] = set()
+    include_error = False
+
+    def _load_preset_file(p: Path) -> None:
+        nonlocal include_error
+        p_res = p.resolve()
+        if p_res in visited_files:
+            return
+        visited_files.add(p_res)
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = json.loads(p_res.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
-            continue
+            include_error = True
+            return
+        for raw_inc in data.get("include") or []:
+            inc_str = str(raw_inc).strip()
+            if not inc_str or "${" in inc_str or "$env{" in inc_str or "$penv{" in inc_str:
+                include_error = True
+                return
+            inc_p = Path(inc_str)
+            target = inc_p if inc_p.is_absolute() else (p_res.parent / inc_p)
+            if not target.is_file():
+                include_error = True
+                return
+            _load_preset_file(target)
+            if include_error:
+                return
         for bp in data.get("buildPresets") or []:
             name = str(bp.get("name") or "").strip()
             if name:
                 presets_by_name[name] = bp
 
+    for fname in ("CMakePresets.json", "CMakeUserPresets.json"):
+        p = root_res / fname
+        if p.is_file():
+            _load_preset_file(p)
+            if include_error:
+                return None
+
     visiting: set[str] = set()
 
-    def _find_cp(name: str) -> str | None:
+    def _find_cp(name: str) -> tuple[str | None, bool]:
+        """Return (configurePreset, ok). ok is False if a referenced parent preset is missing or cyclic."""
         if name in visiting or name not in presets_by_name:
-            return None
+            return None, False
         visiting.add(name)
-        bp = presets_by_name[name]
-        cp = str(bp.get("configurePreset") or "").strip()
-        if cp:
-            return cp
-        inh = bp.get("inherits")
-        parents = [inh] if isinstance(inh, str) else (list(inh) if isinstance(inh, list) else [])
-        for parent in parents:
-            res = _find_cp(str(parent).strip())
-            if res:
-                return res
-        return None
+        try:
+            bp = presets_by_name[name]
+            cp = str(bp.get("configurePreset") or "").strip()
+            if cp:
+                return cp, True
+            inh = bp.get("inherits")
+            parents = [inh] if isinstance(inh, str) else (list(inh) if isinstance(inh, list) else [])
+            for parent in parents:
+                res, ok = _find_cp(str(parent).strip())
+                if not ok:
+                    return None, False
+                if res:
+                    return res, True
+            return None, True
+        finally:
+            visiting.discard(name)
 
-    return _find_cp(preset_name)
+    cp, ok = _find_cp(preset_name)
+    return cp if ok else None
 
 
 def _extract_cmake_configure_args(
@@ -288,7 +322,7 @@ def _query_ephemeral_cmake_codemodel(
     opaque_build_reason: str | None = None,
 ) -> tuple[dict[str, str], set[Path]]:
     """Configure an isolated temporary Release CMake File API tree for entry_dir without mutating root_res."""
-    if opaque_build_reason and entry_dir.resolve() == root_res.resolve():
+    if opaque_build_reason:
         raise Refusal(
             f"cannot verify staged distribution under {entry_dir} without a configured Release "
             f"CMake build tree: {opaque_build_reason}"
@@ -1239,8 +1273,6 @@ def run(
             cmake_lists = cfg["cmake_lists"]
     cli_cmake_args, _ = _extract_cmake_configure_args(cmake_args, is_cli_args=True)
     eff_cmake_args = build_cmd_cmake_args + cli_cmake_args
-    if cli_cmake_args:
-        opaque_build_reason = None
     profile_path = SDK_ROOT / "docs" / "conformance-profile.md"
     text = profile_text if profile_text is not None else profile_path.read_text(encoding="utf-8")
     clauses, exceptions = parse_profile(text)
