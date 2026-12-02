@@ -145,7 +145,7 @@ Every consumer repository (the Resolute launcher or a standalone tool repository
 | `tools.<Name>.tidy_target` | yes | Matching target name in `todo/.tidy-baseline` (or `null` when not yet baselined). |
 | `tools.<Name>.shipped` | yes | Non-empty list of shipped relative paths (must include `exe`). |
 | `tools.<Name>.surfaces` | yes | Object with `about` and `preferences`, each `{ "present": bool, "command_id": int?, "menu": [str, ...]?, "title_contains": str? }` (`command_id` is required when `preferences.present` is `true`; `menu` is the ordered Win32 menu path verified enabled and bound to `command_id`; `title_contains` is the expected dialog title substring). |
-| `cmake_lists` | no | Optional explicit list of consumer `CMakeLists.txt` files verified to exist; whenever `CMakeLists.txt` (or `cmake_lists`) is present, `conformance-check.py` requires a configured Release CMake build tree (`codemodel-v2`) to enumerate targets authoritatively (failing closed if none exists). |
+| `cmake_lists` | no | Optional explicit list of consumer `CMakeLists.txt` entry points to scan via CMake File API `codemodel-v2`. |
 | `test_artifacts` | no | Optional list of test-only executable (`.exe`) or test-support library (`.dll`) paths verified via Release CMake File API `codemodel-v2` (requires a configured Release build tree), excluded from shipped checks. |
 | `build_command` | no | Optional argv list run by `conformance-check.py --repro-check` to build Release. |
 | `build_dirs` | no | Optional list of build directories removed before each `--repro-check` build. |

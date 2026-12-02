@@ -2547,14 +2547,34 @@ class SmokeCliTests(unittest.TestCase):
         finally:
             _CONF_MOD.subprocess.run = orig_sub_run
 
-        # Class regression (Recon 16 #16/#17/#18): real CMake File API codemodel-v2 handles
-        # (a) list(APPEND CMAKE_MODULE_PATH ...) + include(Tools) WITH a decoy root-level Tools.cmake
-        #     (must resolve cmake/Tools.cmake -> ModuleHelper, not shadowed by root Tools.cmake),
-        # (b) direct-filename include(cmake/Direct.cmake) -> DirectHelper,
-        # (c) include(MissingExt OPTIONAL) with unreferenced examples/MissingExt.cmake declaring ExampleTool
-        #     (must NOT invent an obligation to ship ExampleTool), and
-        # (d) fail-closed refusal whenever CMakeLists.txt exists with NO configured Release CMake build tree
-        #     (or only an unnamed single-config tree with empty CMAKE_BUILD_TYPE=).
+        # Class regression (#16, #17, #18, #19):
+        # 1. Secondary explicit cmake_lists entry point outside root codemodel (#19) is reconciled by ephemeral CMake File API.
+        (c / "extra_entry").mkdir(parents=True, exist_ok=True)
+        (c / "extra_entry" / "sec.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+        (c / "extra_entry" / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(Secondary LANGUAGES CXX)\n"
+            "add_executable(SecondaryTool WIN32 sec.cpp)\n",
+            encoding="utf-8",
+        )
+        cfg["cmake_lists"] = ["CMakeLists.txt", "extra_entry/CMakeLists.txt"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_sec = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_sec.returncode, 0, r_sec.stdout + r_sec.stderr)
+        self.assertIn("SecondaryTool", r_sec.stdout + r_sec.stderr)
+        cfg["cmake_lists"] = ["CMakeLists.txt"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+
+        # 2. Staged distribution with NO configured Release CMake build tree (#16, #17, #18):
+        #    (a) list(APPEND CMAKE_MODULE_PATH ...) + include(Tools) WITH decoy root Tools.cmake -> discovers ModuleHelper,
+        #    (b) direct include(cmake/Direct.cmake) -> discovers DirectHelper,
+        #    (c) include(MissingExt OPTIONAL) with unreferenced examples/MissingExt.cmake -> does NOT invent ExampleTool,
+        #    (d) removing ModuleHelper/DirectHelper leaves a correct staged distribution that PASSES (exit 0) without a Release tree!
+        shutil.rmtree(c / "out")
+        (c / "dist" / "widget_hook.dll").unlink(missing_ok=True)
+        cfg["test_artifacts"] = []
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         (c / "cmake").mkdir(parents=True, exist_ok=True)
         (c / "Tools.cmake").write_text("# decoy root-level Tools.cmake\n", encoding="utf-8")
         (c / "cmake" / "Tools.cmake").write_text(
@@ -2590,7 +2610,7 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("BuildHelper", r_mod.stdout + r_mod.stderr)
         self.assertNotIn("ExampleTool", r_mod.stdout + r_mod.stderr)
 
-        # Optional absent include alone passes cleanly even with examples/MissingExt.cmake present.
+        # Correct staged distribution with absent optional include and unreferenced examples/MissingExt.cmake PASSES without a Release tree!
         (c / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
@@ -2603,13 +2623,15 @@ class SmokeCliTests(unittest.TestCase):
         r_opt = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertEqual(r_opt.returncode, 0, r_opt.stdout + r_opt.stderr)
 
-        # With NO configured Release CMake build tree, conformance-check MUST fail closed.
-        shutil.rmtree(c / "out")
+        # 3. #5 + #8: test_artifacts with NO configured Release tree (or an unnamed single-config tree) MUST still fail closed!
+        (c / "dist" / "renamed_hook.dll").write_bytes(b"STALE-RENAMED")
+        cfg["test_artifacts"] = ["dist/renamed_hook.dll"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         r89 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r89.returncode, 0, r89.stdout + r89.stderr)
+        self.assertIn("renamed_hook.dll", r89.stdout + r89.stderr)
         self.assertIn("configured Release CMake build tree", r89.stdout + r89.stderr)
 
-        # #8 (Reconcile 9): an unnamed single-config tree (empty CMAKE_BUILD_TYPE=) MUST NOT satisfy Release!
         unnamed_bdir = c / "out" / "unnamed"
         unnamed_bdir.mkdir(parents=True, exist_ok=True)
         (unnamed_bdir / "CMakeCache.txt").write_text(
@@ -2620,6 +2642,7 @@ class SmokeCliTests(unittest.TestCase):
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         r8_unnamed = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertNotEqual(r8_unnamed.returncode, 0, r8_unnamed.stdout + r8_unnamed.stderr)
+        self.assertIn("renamed_hook.dll", r8_unnamed.stdout + r8_unnamed.stderr)
         self.assertIn("configured Release CMake build tree", r8_unnamed.stdout + r8_unnamed.stderr)
 
     def test_elevated_smoke_readback_public_cli_absent(self) -> None:

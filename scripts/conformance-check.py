@@ -63,6 +63,131 @@ SELF_SECTION = "D07 T01 \u00a73"
 _TEST_SUBDIRS = frozenset({"tests", "test"})
 
 
+def _parse_codemodel_reply(
+    reply_dir: Path, source_root: Path, root_res: Path, bdir: Path
+) -> tuple[dict[str, str], set[str], set[str], set[Path]]:
+    """Parse a CMake File API codemodel-v2 reply for its Release configuration."""
+    norm_cmp = (lambda s: s.lower()) if sys.platform == "win32" else (lambda s: s)
+    cm_files = sorted(reply_dir.glob("codemodel-v2-*.json"))
+    if not cm_files:
+        raise Refusal(f"CMake File API refresh did not produce codemodel-v2 reply in {bdir}")
+    try:
+        cm_data = json.loads(cm_files[-1].read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise Refusal(f"CMake File API codemodel-v2 reply unreadable in {bdir}: {exc}") from None
+    configs = cm_data.get("configurations") or []
+    if not configs:
+        raise Refusal(f"CMake File API codemodel-v2 reply in {bdir} contains no configurations")
+    chosen_cfg = next(
+        (c for c in configs if str(c.get("name") or "").strip().lower() == "release"),
+        None,
+    )
+    if chosen_cfg is None:
+        raise Refusal(
+            f"CMake File API codemodel-v2 reply in {bdir} has no Release configuration after refresh"
+        )
+    covered_dirs: set[Path] = {source_root.resolve()}
+    for dentry in chosen_cfg.get("directories") or []:
+        d_raw = str(dentry.get("source") or ".").strip() or "."
+        dp = Path(d_raw)
+        covered_dirs.add(dp.resolve() if dp.is_absolute() else (source_root / dp).resolve())
+    prod_exes: dict[str, str] = {}
+    test_exes: set[str] = set()
+    test_dlls: set[str] = set()
+    skip_ext = frozenset({"sdk", "third_party", "external", "_deps"})
+    for tref in chosen_cfg.get("targets") or []:
+        jf = tref.get("jsonFile")
+        if not jf:
+            raise Refusal(f"CMake File API codemodel-v2 target entry missing jsonFile in {bdir}")
+        tp = reply_dir / jf
+        if not tp.is_file():
+            raise Refusal(f"CMake File API target reply missing: {tp}")
+        try:
+            tdata = json.loads(tp.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise Refusal(f"CMake File API target reply unreadable ({tp}): {exc}") from None
+        tname = str(tdata.get("name") or "")
+        ttype = str(tdata.get("type") or "")
+        src_rel = str((tdata.get("paths") or {}).get("source") or ".")
+        src_p = Path(src_rel)
+        src_path = src_p.resolve() if src_p.is_absolute() else (source_root / src_p).resolve()
+        try:
+            rel_from_root = src_path.relative_to(root_res)
+        except ValueError:
+            continue
+        parts_low = [p.lower() for p in rel_from_root.parts]
+        if any(p in skip_ext for p in parts_low):
+            continue
+        in_test = any(p in _TEST_SUBDIRS for p in parts_low)
+        cm_loc = (rel_from_root / "CMakeLists.txt").as_posix() if rel_from_root.parts else "CMakeLists.txt"
+        art_rels: set[str] = set()
+        for a in tdata.get("artifacts") or []:
+            raw_ap = str(a.get("path") or "").strip()
+            if not raw_ap:
+                continue
+            ap = Path(raw_ap)
+            resolved_ap = ap.resolve() if ap.is_absolute() else (bdir / ap).resolve()
+            try:
+                art_rels.add(norm_cmp(resolved_ap.relative_to(root_res).as_posix()))
+            except ValueError:
+                continue
+        if in_test:
+            if ttype == "EXECUTABLE":
+                test_exes.update(art_rels)
+            elif ttype in {"SHARED_LIBRARY", "MODULE_LIBRARY"}:
+                test_dlls.update(art_rels)
+        else:
+            if ttype == "EXECUTABLE":
+                prod_exes[tname] = cm_loc
+    return prod_exes, test_exes, test_dlls, covered_dirs
+
+
+def _query_ephemeral_cmake_codemodel(entry_dir: Path, root_res: Path) -> tuple[dict[str, str], set[Path]]:
+    """Configure an isolated temporary Release CMake File API tree for entry_dir without mutating root_res."""
+    sdk_candidates = [
+        Path(__file__).resolve().parents[1],
+        Path(__file__).resolve().parents[2],
+        root_res / "sdk",
+        root_res,
+    ]
+    cmake_exe = next((c / "reskit" / "cmake" / "bin" / "cmake.exe" for c in sdk_candidates if (c / "reskit" / "cmake" / "bin" / "cmake.exe").is_file()), None)
+    ninja_exe = next((c / "reskit" / "ninja" / "ninja.exe" for c in sdk_candidates if (c / "reskit" / "ninja" / "ninja.exe").is_file()), None)
+    cxx_exe = next((c / "reskit" / "llvm-mingw" / "bin" / "clang++.exe" for c in sdk_candidates if (c / "reskit" / "llvm-mingw" / "bin" / "clang++.exe").is_file()), None)
+    c_exe = next((c / "reskit" / "llvm-mingw" / "bin" / "clang.exe" for c in sdk_candidates if (c / "reskit" / "llvm-mingw" / "bin" / "clang.exe").is_file()), None)
+    cmake_bin = str(cmake_exe) if cmake_exe else (shutil.which("cmake") or "")
+    if not cmake_bin:
+        raise Refusal(
+            f"cannot evaluate CMakeLists.txt under {entry_dir}: no configured Release CMake build tree "
+            "exists and cmake is not available on PATH or in reskit/"
+        )
+    cmd = [cmake_bin, "-S", str(entry_dir), "-B", "", "-DCMAKE_BUILD_TYPE=Release"]
+    if ninja_exe or shutil.which("ninja"):
+        ninja_bin = ninja_exe.as_posix() if ninja_exe else Path(shutil.which("ninja")).as_posix()
+        cmd.extend(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja_bin}"])
+    if cxx_exe or shutil.which("clang++") or shutil.which("g++"):
+        cxx_bin = cxx_exe.as_posix() if cxx_exe else Path(shutil.which("clang++") or shutil.which("g++")).as_posix()
+        cmd.extend([f"-DCMAKE_CXX_COMPILER={cxx_bin}", "-DCMAKE_CXX_COMPILER_WORKS=1"])
+    if c_exe or shutil.which("clang") or shutil.which("gcc"):
+        c_bin = c_exe.as_posix() if c_exe else Path(shutil.which("clang") or shutil.which("gcc")).as_posix()
+        cmd.extend([f"-DCMAKE_C_COMPILER={c_bin}", "-DCMAKE_C_COMPILER_WORKS=1"])
+    with tempfile.TemporaryDirectory(prefix="resolute-cmake-api-") as td:
+        tmp_build = Path(td)
+        cmd[4] = str(tmp_build)
+        qdir = tmp_build / ".cmake" / "api" / "v1" / "query"
+        qdir.mkdir(parents=True, exist_ok=True)
+        (qdir / "codemodel-v2").write_text("", encoding="utf-8")
+        creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        proc = subprocess.run(cmd, cwd=entry_dir, capture_output=True, text=True, creationflags=creationflags)
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout or "").strip()
+            raise Refusal(f"CMake File API evaluation failed for {entry_dir}: {detail}")
+        reply_dir = tmp_build / ".cmake" / "api" / "v1" / "reply"
+        prod_exes, _test_exes, _test_dlls, covered_dirs = _parse_codemodel_reply(
+            reply_dir, entry_dir.resolve(), root_res, tmp_build
+        )
+        return prod_exes, covered_dirs
+
+
 def _query_cmake_codemodel(
     root: Path,
     tools: dict,
@@ -233,72 +358,10 @@ def _query_cmake_codemodel(
                 f"CMake File API refresh failed in {bdir} (exit {proc.returncode}): "
                 f"{(proc.stderr or proc.stdout).strip()[-400:]}"
             )
-        cm_files = sorted(reply_dir.glob("codemodel-v2-*.json")) if reply_dir.is_dir() else []
-        if not cm_files:
-            raise Refusal(f"CMake File API codemodel-v2 reply missing in {bdir}")
-        try:
-            cm_data = json.loads(cm_files[-1].read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise Refusal(f"CMake File API codemodel-v2 reply unreadable in {bdir}: {exc}") from None
-        configs = cm_data.get("configurations") or []
-        if not configs:
-            raise Refusal(f"CMake File API codemodel-v2 reply in {bdir} contains no configurations")
-        chosen_cfg = next(
-            (c for c in configs if str(c.get("name") or "").strip().lower() == "release"),
-            None,
+        prod_exes, test_exes, test_dlls, covered_dirs = _parse_codemodel_reply(
+            reply_dir, root_res, root_res, bdir
         )
-        if chosen_cfg is None:
-            raise Refusal(
-                f"CMake File API codemodel-v2 reply in {bdir} has no Release configuration after refresh"
-            )
-        prod_exes: dict[str, str] = {}
-        test_exes: set[str] = set()
-        test_dlls: set[str] = set()
-        skip_ext = frozenset({"sdk", "third_party", "external", "_deps"})
-        for tref in chosen_cfg.get("targets") or []:
-            jf = tref.get("jsonFile")
-            if not jf:
-                raise Refusal(f"CMake File API codemodel-v2 target entry missing jsonFile in {bdir}")
-            tp = reply_dir / jf
-            if not tp.is_file():
-                raise Refusal(f"CMake File API target reply missing: {tp}")
-            try:
-                tdata = json.loads(tp.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
-                raise Refusal(f"CMake File API target reply unreadable ({tp}): {exc}") from None
-            tname = str(tdata.get("name") or "")
-            ttype = str(tdata.get("type") or "")
-            src_rel = str((tdata.get("paths") or {}).get("source") or ".")
-            src_path = (root_res / src_rel).resolve()
-            try:
-                rel_from_root = src_path.relative_to(root_res)
-            except ValueError:
-                continue
-            parts_low = [p.lower() for p in rel_from_root.parts]
-            if any(p in skip_ext for p in parts_low):
-                continue
-            in_test = any(p in _TEST_SUBDIRS for p in parts_low)
-            cm_loc = (rel_from_root / "CMakeLists.txt").as_posix() if rel_from_root.parts else "CMakeLists.txt"
-            art_rels: set[str] = set()
-            for a in tdata.get("artifacts") or []:
-                raw_ap = str(a.get("path") or "").strip()
-                if not raw_ap:
-                    continue
-                ap = Path(raw_ap)
-                resolved_ap = ap.resolve() if ap.is_absolute() else (bdir / ap).resolve()
-                try:
-                    art_rels.add(norm_cmp(resolved_ap.relative_to(root_res).as_posix()))
-                except ValueError:
-                    continue
-            if in_test:
-                if ttype == "EXECUTABLE":
-                    test_exes.update(art_rels)
-                elif ttype in {"SHARED_LIBRARY", "MODULE_LIBRARY"}:
-                    test_dlls.update(art_rels)
-            else:
-                if ttype == "EXECUTABLE":
-                    prod_exes[tname] = cm_loc
-        return prod_exes, test_exes, test_dlls, True
+        return prod_exes, test_exes, test_dlls, True, covered_dirs
     return None
 
 
@@ -311,14 +374,22 @@ def _discover_cmake_targets(
 ) -> tuple[dict[str, str], set[str], set[str], bool]:
     if not start_files and not release_build_dir:
         return {}, set(), set(), False
+    root_res = root.resolve()
     cm_model = _query_cmake_codemodel(root, tools, build_dirs=build_dirs, release_build_dir=release_build_dir)
-    if cm_model is None:
-        raise Refusal(
-            "CMakeLists.txt is present but no configured Release CMake build tree was found; "
-            "configure a Release build tree (or set release_build_dir in conformance.json) "
-            "so CMake File API codemodel-v2 can authoritatively enumerate targets"
-        )
-    return cm_model
+    if cm_model is not None:
+        prod_exes, test_exes, test_dlls, exact_paths, covered_dirs = cm_model
+    else:
+        prod_exes, test_exes, test_dlls, exact_paths, covered_dirs = {}, set(), set(), False, set()
+    for sf in start_files:
+        if not sf.is_file():
+            continue
+        sf_dir = sf.parent.resolve()
+        if sf_dir in covered_dirs:
+            continue
+        extra_prod, extra_dirs = _query_ephemeral_cmake_codemodel(sf_dir, root_res)
+        prod_exes.update(extra_prod)
+        covered_dirs.update(extra_dirs)
+    return prod_exes, test_exes, test_dlls, exact_paths
 
 
 CLAUSE_RE = re.compile(
@@ -473,10 +544,11 @@ def shipped_set_problems(root: Path, tools: dict, test_artifacts=None, build_dir
     problems = []
     valid_test_artifacts: set[str] = set()
     if test_artifacts:
-        root_cm = root / "CMakeLists.txt"
-        _prod, test_exe_targets, test_lib_targets, exact_paths = _discover_cmake_targets(
-            root, tools, [root_cm] if root_cm.is_file() else [], build_dirs=build_dirs, release_build_dir=release_build_dir
-        )
+        cm_model = _query_cmake_codemodel(root, tools, build_dirs=build_dirs, release_build_dir=release_build_dir)
+        if cm_model is not None:
+            _prod, test_exe_targets, test_lib_targets, exact_paths, _covered = cm_model
+        else:
+            test_exe_targets, test_lib_targets, exact_paths = set(), set(), False
         if not exact_paths:
             for rel in sorted(test_artifacts):
                 problems.append(
