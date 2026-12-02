@@ -2737,6 +2737,24 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("package-list", r_plist.stdout + r_plist.stderr)
         self.assertNotIn("Traceback", r_plist.stdout + r_plist.stderr)
 
+        # #27: UTF-16 encoded included preset file MUST return a named refusal (never a UnicodeDecodeError traceback).
+        (c / "presets" / "bad-utf16.json").write_bytes('{"version": 4}'.encode("utf-16"))
+        (c / "CMakePresets.json").write_text(
+            json.dumps({
+                "version": 4,
+                "include": ["presets/bad-utf16.json"],
+                "buildPresets": [{"name": "package-utf16", "configurePreset": "release-std"}],
+            }),
+            encoding="utf-8",
+        )
+        cfg["build_command"] = ["cmake", "--build", "--preset", "package-utf16"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_putf16 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_putf16.returncode, 0, r_putf16.stdout + r_putf16.stderr)
+        self.assertIn("package-utf16", r_putf16.stdout + r_putf16.stderr)
+        self.assertNotIn("Traceback", r_putf16.stdout + r_putf16.stderr)
+
         cfg["build_command"] = ["cmake", "--build", "--preset", "package-missing"]
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         r_pmiss = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)

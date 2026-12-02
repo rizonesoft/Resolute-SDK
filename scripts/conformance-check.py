@@ -73,7 +73,7 @@ def _parse_codemodel_reply(
         raise Refusal(f"CMake File API refresh did not produce codemodel-v2 reply in {bdir}")
     try:
         cm_data = json.loads(cm_files[-1].read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise Refusal(f"CMake File API codemodel-v2 reply unreadable in {bdir}: {exc}") from None
     configs = cm_data.get("configurations") or []
     if not configs:
@@ -104,7 +104,7 @@ def _parse_codemodel_reply(
             raise Refusal(f"CMake File API target reply missing: {tp}")
         try:
             tdata = json.loads(tp.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, UnicodeError, json.JSONDecodeError) as exc:
             raise Refusal(f"CMake File API target reply unreadable ({tp}): {exc}") from None
         tname = str(tdata.get("name") or "")
         ttype = str(tdata.get("type") or "")
@@ -170,7 +170,7 @@ def _resolve_build_preset_to_configure_preset(root_res: Path | None, preset_name
         visited_files.add(p_res)
         try:
             data = json.loads(p_res.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeError, json.JSONDecodeError):
             include_error = True
             return
         if not isinstance(data, dict):
