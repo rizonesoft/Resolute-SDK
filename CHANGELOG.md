@@ -6,6 +6,7 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for the rule on recording compatible an
 
 ## Entries
 
+- **2026-12-02** (`742c60d`): `gates`: traverse `include()` CMake modules (including `CMAKE_MODULE_PATH` and dynamic `include(${...})` fallback scanning) in `scripts/conformance-check.py` `_evaluate_cmake_tree` so production executables declared in included modules are discovered on the source-only fallback path.
 - **2026-12-01** (`60c66ae`): `gates`: fail closed in `scripts/conformance-check.py` `_query_cmake_codemodel` whenever a refreshed `codemodel-v2` reply contains no `Release` configuration (preventing fallback to source traversal if a tree changes to Debug-only during refresh).
 - **2026-12-01** (`c504a69`): `gates`: fail closed in `scripts/conformance-check.py` `_query_cmake_codemodel` whenever an explicit `release_build_dir` in `conformance.json` lacks `CMakeCache.txt` or is not a Release build tree for the consumer (never silently falling back to source traversal).
 - **2026-12-01** (`1e718ba`): `gates`: unconditionally refresh CMake File API `codemodel-v2` via `cmake <bdir>` on every qualifying Release build tree in `scripts/conformance-check.py` `_query_cmake_codemodel` (removing mtime and `CMakeFiles/` heuristics so partially cleaned or archive-restored build trees can never serve stale replies).
