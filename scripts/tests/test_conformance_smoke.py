@@ -2615,6 +2615,10 @@ class SmokeCliTests(unittest.TestCase):
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
             "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "option(BUILD_HELPER \"enable builder helper\" OFF)\n"
+            "if(BUILD_HELPER)\n"
+            "  add_subdirectory(src/builders)\n"
+            "endif()\n"
             "include(MissingExt OPTIONAL)\n"
             "add_subdirectory(tests)\n",
             encoding="utf-8",
@@ -2622,6 +2626,23 @@ class SmokeCliTests(unittest.TestCase):
         _sync_hashes()
         r_opt = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
         self.assertEqual(r_opt.returncode, 0, r_opt.stdout + r_opt.stderr)
+
+        # #20: Staged distribution with NO Release tree and nondefault -DBUILD_HELPER=ON carried by
+        # (a) conformance.json build_command, or (b) CLI --cmake-arg=-DBUILD_HELPER=ON MUST discover BuildHelper by name!
+        cfg["build_command"] = ["cmake", "-S", ".", "-B", "out/release", "-DBUILD_HELPER=ON"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r_bc = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_bc.returncode, 0, r_bc.stdout + r_bc.stderr)
+        self.assertIn("BuildHelper", r_bc.stdout + r_bc.stderr)
+        cfg.pop("build_command", None)
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        r_cli_arg = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DBUILD_HELPER=ON"],
+            cwd=self.third_cwd,
+        )
+        self.assertNotEqual(r_cli_arg.returncode, 0, r_cli_arg.stdout + r_cli_arg.stderr)
+        self.assertIn("BuildHelper", r_cli_arg.stdout + r_cli_arg.stderr)
 
         # 3. #5 + #8: test_artifacts with NO configured Release tree (or an unnamed single-config tree) MUST still fail closed!
         (c / "dist" / "renamed_hook.dll").write_bytes(b"STALE-RENAMED")

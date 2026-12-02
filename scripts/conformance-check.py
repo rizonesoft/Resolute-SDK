@@ -142,7 +142,56 @@ def _parse_codemodel_reply(
     return prod_exes, test_exes, test_dlls, covered_dirs
 
 
-def _query_ephemeral_cmake_codemodel(entry_dir: Path, root_res: Path) -> tuple[dict[str, str], set[Path]]:
+_PROTECTED_CMAKE_CACHE_KEYS = frozenset({
+    "CMAKE_BUILD_TYPE",
+    "CMAKE_MAKE_PROGRAM",
+    "CMAKE_C_COMPILER",
+    "CMAKE_CXX_COMPILER",
+    "CMAKE_C_COMPILER_WORKS",
+    "CMAKE_CXX_COMPILER_WORKS",
+})
+
+
+def _extract_cmake_configure_args(argv: list[str] | tuple[str, ...] | None) -> list[str]:
+    """Extract -D/-U/--preset CMake cache/preset arguments from a build_command or --cmake-arg list."""
+    if not argv:
+        return []
+    out: list[str] = []
+    i = 0
+    n = len(argv)
+    while i < n:
+        tok = str(argv[i])
+        if tok in {"-D", "-U"} and i + 1 < n:
+            val = str(argv[i + 1])
+            key = val.split("=", 1)[0].split(":", 1)[0].strip().upper()
+            if key and key not in _PROTECTED_CMAKE_CACHE_KEYS:
+                out.append(f"{tok}{val}")
+            i += 2
+            continue
+        if (tok.startswith("-D") or tok.startswith("-U")) and len(tok) > 2:
+            val = tok[2:]
+            key = val.split("=", 1)[0].split(":", 1)[0].strip().upper()
+            if key and key not in _PROTECTED_CMAKE_CACHE_KEYS:
+                out.append(tok)
+            i += 1
+            continue
+        if tok == "--preset" and i + 1 < n:
+            out.extend(["--preset", str(argv[i + 1])])
+            i += 2
+            continue
+        if tok.startswith("--preset=") and len(tok) > len("--preset="):
+            out.append(tok)
+            i += 1
+            continue
+        i += 1
+    return out
+
+
+def _query_ephemeral_cmake_codemodel(
+    entry_dir: Path,
+    root_res: Path,
+    cmake_args: list[str] | tuple[str, ...] | None = None,
+) -> tuple[dict[str, str], set[Path]]:
     """Configure an isolated temporary Release CMake File API tree for entry_dir without mutating root_res."""
     sdk_candidates = [
         Path(__file__).resolve().parents[1],
@@ -170,6 +219,8 @@ def _query_ephemeral_cmake_codemodel(entry_dir: Path, root_res: Path) -> tuple[d
     if c_exe or shutil.which("clang") or shutil.which("gcc"):
         c_bin = c_exe.as_posix() if c_exe else Path(shutil.which("clang") or shutil.which("gcc")).as_posix()
         cmd.extend([f"-DCMAKE_C_COMPILER={c_bin}", "-DCMAKE_C_COMPILER_WORKS=1"])
+    if cmake_args:
+        cmd.extend(cmake_args)
     with tempfile.TemporaryDirectory(prefix="resolute-cmake-api-") as td:
         tmp_build = Path(td)
         cmd[4] = str(tmp_build)
@@ -371,6 +422,7 @@ def _discover_cmake_targets(
     start_files: list[Path],
     build_dirs: list[str] | None = None,
     release_build_dir: str | None = None,
+    cmake_args: list[str] | tuple[str, ...] | None = None,
 ) -> tuple[dict[str, str], set[str], set[str], bool]:
     if not start_files and not release_build_dir:
         return {}, set(), set(), False
@@ -386,7 +438,7 @@ def _discover_cmake_targets(
         sf_dir = sf.parent.resolve()
         if sf_dir in covered_dirs:
             continue
-        extra_prod, extra_dirs = _query_ephemeral_cmake_codemodel(sf_dir, root_res)
+        extra_prod, extra_dirs = _query_ephemeral_cmake_codemodel(sf_dir, root_res, cmake_args=cmake_args)
         prod_exes.update(extra_prod)
         covered_dirs.update(extra_dirs)
     return prod_exes, test_exes, test_dlls, exact_paths
@@ -482,7 +534,7 @@ def owner_status(root: Path, cache: dict, todo_root: Path | None = None):
     return status
 
 
-def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=None, release_build_dir=None):
+def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=None, release_build_dir=None, cmake_args=None):
     """CMake executable targets (tests excluded by directory) must be
     exactly the registered tools, each with artifact and budget."""
     problems = []
@@ -514,7 +566,7 @@ def reconcile_inventory(root: Path, tools: dict, cmake_lists=None, build_dirs=No
             continue
         existing_cm.append(f)
     found, _test_exes, _test_dlls, _exact = _discover_cmake_targets(
-        root, tools, existing_cm, build_dirs=build_dirs, release_build_dir=release_build_dir
+        root, tools, existing_cm, build_dirs=build_dirs, release_build_dir=release_build_dir, cmake_args=cmake_args
     )
     registered = {spec["target"]: name for name, spec in tools.items()}
     for target, where in sorted(found.items()):
@@ -1044,25 +1096,36 @@ def run(
     test_artifacts=None,
     cmake_lists=None,
     todo_root: Path | None = None,
+    cmake_args: list[str] | tuple[str, ...] | None = None,
 ) -> int:
     build_dirs = None
     release_build_dir = None
+    build_cmd_cmake_args: list[str] = []
     if tools is None:
         cfg = load_consumer_config(root)
         tools = cfg["tools"]
         build_dirs = cfg.get("build_dirs")
         release_build_dir = cfg.get("release_build_dir")
+        build_cmd_cmake_args = _extract_cmake_configure_args(cfg.get("build_command"))
         if test_artifacts is None:
             test_artifacts = cfg["test_artifacts"]
         if cmake_lists is None:
             cmake_lists = cfg["cmake_lists"]
+    eff_cmake_args = build_cmd_cmake_args + _extract_cmake_configure_args(cmake_args)
     profile_path = SDK_ROOT / "docs" / "conformance-profile.md"
     text = profile_text if profile_text is not None else profile_path.read_text(encoding="utf-8")
     clauses, exceptions = parse_profile(text)
     status = status_fn if status_fn is not None else owner_status(root, {}, todo_root=todo_root)
 
     problems = []
-    problems += reconcile_inventory(root, tools, cmake_lists=cmake_lists, build_dirs=build_dirs, release_build_dir=release_build_dir)
+    problems += reconcile_inventory(
+        root,
+        tools,
+        cmake_lists=cmake_lists,
+        build_dirs=build_dirs,
+        release_build_dir=release_build_dir,
+        cmake_args=eff_cmake_args,
+    )
     problems += shipped_set_problems(root, tools, test_artifacts=test_artifacts, build_dirs=build_dirs, release_build_dir=release_build_dir)
     dup_problems, subject_count = repair_duplicate_problems(root)
     problems += dup_problems
@@ -2083,6 +2146,12 @@ def main(argv=None) -> int:
         default=None,
         help="Optional Resolute repo root for live owner resolution via todo-graph.py",
     )
+    ap.add_argument(
+        "--cmake-arg",
+        action="append",
+        default=[],
+        help="Repeatable CMake configure flag (-D/-U/--preset) forwarded when evaluating CMakeLists.txt without a configured Release tree",
+    )
     args = ap.parse_args(argv)
     if args.self_test:
         return self_test()
@@ -2091,7 +2160,10 @@ def main(argv=None) -> int:
     try:
         if args.repro_check:
             return repro_check(root)
-        return run(root, args.tidy_log, tidy_result=args.tidy_result, todo_root=todo_root)
+        for ca in args.cmake_arg:
+            if not (ca.startswith("-D") or ca.startswith("-U") or ca.startswith("--preset=")):
+                raise Refusal(f"--cmake-arg '{ca}' must start with -D, -U, or --preset=")
+        return run(root, args.tidy_log, tidy_result=args.tidy_result, todo_root=todo_root, cmake_args=args.cmake_arg)
     except Refusal as exc:
         print(f"conformance: FAILED: {exc}")
         return 1
