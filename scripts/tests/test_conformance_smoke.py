@@ -2610,7 +2610,41 @@ class SmokeCliTests(unittest.TestCase):
         self.assertIn("BuildHelper", r_mod.stdout + r_mod.stderr)
         self.assertNotIn("ExampleTool", r_mod.stdout + r_mod.stderr)
 
-        # Correct staged distribution with absent optional include and unreferenced examples/MissingExt.cmake PASSES without a Release tree!
+        # Correct staged distribution with absent optional include and unreferenced examples/MissingExt.cmake
+        # PASSES without a Release tree (tests/RENAME_HOOK=OFF adds no production executables).
+        (c / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(WidgetTool LANGUAGES CXX)\n"
+            "add_executable(WidgetTool WIN32 src/main.cpp)\n"
+            "include(MissingExt OPTIONAL)\n"
+            "add_subdirectory(tests)\n",
+            encoding="utf-8",
+        )
+        _sync_hashes()
+        r_opt = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertEqual(r_opt.returncode, 0, r_opt.stdout + r_opt.stderr)
+
+        # #21: cmake --build --preset package (build preset only, referring to configurePreset 'release')
+        # MUST NOT pass '--preset package' to configure and MUST pass a valid staged distribution!
+        (c / "CMakePresets.json").write_text(
+            json.dumps({
+                "version": 3,
+                "configurePresets": [{"name": "release", "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}}],
+                "buildPresets": [{"name": "package", "configurePreset": "release"}],
+            }),
+            encoding="utf-8",
+        )
+        cfg["build_command"] = ["cmake", "--build", "--preset", "package"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_bpreset = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertEqual(r_bpreset.returncode, 0, r_bpreset.stdout + r_bpreset.stderr)
+        (c / "CMakePresets.json").unlink()
+
+        # #20: Staged distribution with NO Release tree and option(BUILD_HELPER ... OFF) gating BuildHelper:
+        # (a) Opaque build script (e.g. pwsh build.ps1) with no literal -DBUILD_HELPER=... MUST fail closed naming BUILD_HELPER and BuildHelper!
+        # (b) Explicit -DBUILD_HELPER=OFF via --cmake-arg PASSES;
+        # (c) Explicit -DBUILD_HELPER=ON via build_command or --cmake-arg discovers BuildHelper by name!
         (c / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
@@ -2623,12 +2657,21 @@ class SmokeCliTests(unittest.TestCase):
             "add_subdirectory(tests)\n",
             encoding="utf-8",
         )
+        cfg["build_command"] = ["pwsh", "scripts/build.ps1"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         _sync_hashes()
-        r_opt = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
-        self.assertEqual(r_opt.returncode, 0, r_opt.stdout + r_opt.stderr)
+        r_opaque = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_opaque.returncode, 0, r_opaque.stdout + r_opaque.stderr)
+        self.assertIn("BUILD_HELPER", r_opaque.stdout + r_opaque.stderr)
+        self.assertIn("BuildHelper", r_opaque.stdout + r_opaque.stderr)
 
-        # #20: Staged distribution with NO Release tree and nondefault -DBUILD_HELPER=ON carried by
-        # (a) conformance.json build_command, or (b) CLI --cmake-arg=-DBUILD_HELPER=ON MUST discover BuildHelper by name!
+        r_pinned_off = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DBUILD_HELPER=OFF"],
+            cwd=self.third_cwd,
+        )
+        self.assertEqual(r_pinned_off.returncode, 0, r_pinned_off.stdout + r_pinned_off.stderr)
+
         cfg["build_command"] = ["cmake", "-S", ".", "-B", "out/release", "-DBUILD_HELPER=ON"]
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         r_bc = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
@@ -2648,7 +2691,11 @@ class SmokeCliTests(unittest.TestCase):
         (c / "dist" / "renamed_hook.dll").write_bytes(b"STALE-RENAMED")
         cfg["test_artifacts"] = ["dist/renamed_hook.dll"]
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        r89 = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        r89 = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DBUILD_HELPER=OFF"],
+            cwd=self.third_cwd,
+        )
         self.assertNotEqual(r89.returncode, 0, r89.stdout + r89.stderr)
         self.assertIn("renamed_hook.dll", r89.stdout + r89.stderr)
         self.assertIn("configured Release CMake build tree", r89.stdout + r89.stderr)
@@ -2661,7 +2708,11 @@ class SmokeCliTests(unittest.TestCase):
         )
         cfg["build_dirs"] = ["out/unnamed"]
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
-        r8_unnamed = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        r8_unnamed = _run_py(
+            CONFORMANCE_SCRIPT,
+            ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p), "--cmake-arg=-DBUILD_HELPER=OFF"],
+            cwd=self.third_cwd,
+        )
         self.assertNotEqual(r8_unnamed.returncode, 0, r8_unnamed.stdout + r8_unnamed.stderr)
         self.assertIn("renamed_hook.dll", r8_unnamed.stdout + r8_unnamed.stderr)
         self.assertIn("configured Release CMake build tree", r8_unnamed.stdout + r8_unnamed.stderr)
