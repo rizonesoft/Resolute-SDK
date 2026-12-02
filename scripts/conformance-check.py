@@ -567,6 +567,16 @@ def _evaluate_cmake_tree(
                     var_name = args[0].strip()
                     if var_name:
                         cmake_vars[var_name] = _expand_cmake_vars(args[1], root_res, cm_res.parent, cmake_vars)
+                elif cmd == "list" and len(args) >= 3 and args[0].strip().upper() == "APPEND":
+                    var_name = args[1].strip()
+                    if var_name:
+                        added = [
+                            _expand_cmake_vars(v, root_res, cm_res.parent, cmake_vars)
+                            for v in args[2:]
+                            if v.strip()
+                        ]
+                        prev = cmake_vars.get(var_name, "")
+                        cmake_vars[var_name] = ";".join([p for p in [prev, *added] if p])
                 elif cmd == "option" and len(args) >= 1:
                     var_name = args[0].strip()
                     default_val = args[2].strip() if len(args) >= 3 else "OFF"
@@ -706,6 +716,24 @@ def _evaluate_cmake_tree(
                             continue
                         if not any(p in skip_external for p in i_parts):
                             _eval_file(found_inc, cmake_vars, allow_test_record=allow_test_record)
+                    else:
+                        # Unresolved module name (e.g., via computed CMAKE_MODULE_PATH): scan non-external
+                        # consumer modules matching the requested filename so local modules cannot be missed.
+                        skip_dyn = {".git", "sdk", "reskit", "third_party", "external", "build"}
+                        want_names = {cn.name.lower() for cn in inc_names}
+                        for cand in sorted(root_res.rglob("*.cmake")):
+                            if cand.name.lower() not in want_names:
+                                continue
+                            cand_res = cand.resolve()
+                            if cand_res == cm_res:
+                                continue
+                            try:
+                                c_parts = [p.lower() for p in cand_res.parent.relative_to(root_res).parts]
+                            except ValueError:
+                                continue
+                            if any(p in skip_dyn or p in _TEST_SUBDIRS for p in c_parts):
+                                continue
+                            _eval_file(cand_res, cmake_vars, allow_test_record=False)
         finally:
             visiting.discard(cm_res)
 

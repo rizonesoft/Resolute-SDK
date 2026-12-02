@@ -2546,7 +2546,8 @@ class SmokeCliTests(unittest.TestCase):
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(WidgetTool LANGUAGES CXX)\n"
             "add_executable(WidgetTool WIN32 src/main.cpp)\n"
-            "include(cmake/Tools.cmake)\n"
+            'list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")\n'
+            "include(Tools)\n"
             "add_subdirectory(${UNKNOWN_BUILDER_SUBDIR})\n"
             "add_subdirectory(tests)\n",
             encoding="utf-8",
