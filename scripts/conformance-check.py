@@ -587,14 +587,13 @@ def _query_ephemeral_cmake_codemodel(
     elif (
         (not has_make_program)
         and (ninja_exe or shutil.which("ninja"))
-        and (
-            (explicit_generator is not None and "ninja" in explicit_generator.lower())
-            or (has_preset and explicit_generator is None)
-        )
+        and (explicit_generator is not None and "ninja" in explicit_generator.lower())
     ):
         ninja_bin = ninja_exe.as_posix() if ninja_exe else Path(shutil.which("ninja")).as_posix()
         cmd.append(f"-DCMAKE_MAKE_PROGRAM={ninja_bin}")
     sub_env = dict(_os.environ)
+    if ninja_exe is not None:
+        sub_env["PATH"] = str(ninja_exe.parent) + _os.pathsep + sub_env.get("PATH", "")
     if (not has_cxx_compiler) and (not has_toolchain) and (not has_initial_cache):
         if cxx_exe or shutil.which("clang++") or shutil.which("g++"):
             cxx_bin = cxx_exe.as_posix() if cxx_exe else Path(shutil.which("clang++") or shutil.which("g++")).as_posix()
