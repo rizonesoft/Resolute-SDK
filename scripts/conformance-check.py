@@ -144,9 +144,6 @@ def _parse_codemodel_reply(
 
 _PROTECTED_CMAKE_CACHE_KEYS = frozenset({
     "CMAKE_BUILD_TYPE",
-    "CMAKE_MAKE_PROGRAM",
-    "CMAKE_C_COMPILER",
-    "CMAKE_CXX_COMPILER",
     "CMAKE_C_COMPILER_WORKS",
     "CMAKE_CXX_COMPILER_WORKS",
 })
@@ -550,7 +547,33 @@ def _query_ephemeral_cmake_codemodel(
         filtered_args.append(raw_args[idx])
         idx += 1
     has_preset = any(str(a).startswith("--preset") for a in filtered_args)
-    has_generator = any(str(a) == "-G" or str(a).startswith("-G") for a in filtered_args)
+    explicit_generator: str | None = None
+    for gi, ga in enumerate(filtered_args):
+        if ga == "-G" and gi + 1 < len(filtered_args):
+            explicit_generator = str(filtered_args[gi + 1])
+        elif str(ga).startswith("-G") and len(str(ga)) > 2:
+            explicit_generator = str(ga)[2:]
+    has_generator = explicit_generator is not None
+    has_make_program = any(
+        str(a).startswith("-DCMAKE_MAKE_PROGRAM=") or str(a).startswith("-DCMAKE_MAKE_PROGRAM:")
+        for a in filtered_args
+    )
+    has_cxx_compiler = any(
+        str(a).startswith("-DCMAKE_CXX_COMPILER=") or str(a).startswith("-DCMAKE_CXX_COMPILER:")
+        for a in filtered_args
+    )
+    has_c_compiler = any(
+        str(a).startswith("-DCMAKE_C_COMPILER=") or str(a).startswith("-DCMAKE_C_COMPILER:")
+        for a in filtered_args
+    )
+    has_toolchain = any(
+        str(a) == "--toolchain"
+        or str(a).startswith("--toolchain=")
+        or str(a).startswith("-DCMAKE_TOOLCHAIN_FILE=")
+        or str(a).startswith("-DCMAKE_TOOLCHAIN_FILE:")
+        for a in filtered_args
+    )
+    has_initial_cache = any(str(a) == "-C" or str(a).startswith("-C") for a in filtered_args)
     cmd = [cmake_bin]
     if filtered_args:
         cmd.extend(filtered_args)
@@ -558,16 +581,30 @@ def _query_ephemeral_cmake_codemodel(
     bdir_idx = cmd.index("-B") + 1
     if (not has_preset) and (not has_generator) and (ninja_exe or shutil.which("ninja")):
         ninja_bin = ninja_exe.as_posix() if ninja_exe else Path(shutil.which("ninja")).as_posix()
-        cmd.extend(["-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={ninja_bin}"])
-    elif (has_preset or has_generator) and (ninja_exe or shutil.which("ninja")):
+        cmd.extend(["-G", "Ninja"])
+        if not has_make_program:
+            cmd.append(f"-DCMAKE_MAKE_PROGRAM={ninja_bin}")
+    elif (
+        (not has_make_program)
+        and (ninja_exe or shutil.which("ninja"))
+        and (
+            (explicit_generator is not None and "ninja" in explicit_generator.lower())
+            or (has_preset and explicit_generator is None)
+        )
+    ):
         ninja_bin = ninja_exe.as_posix() if ninja_exe else Path(shutil.which("ninja")).as_posix()
         cmd.append(f"-DCMAKE_MAKE_PROGRAM={ninja_bin}")
-    if cxx_exe or shutil.which("clang++") or shutil.which("g++"):
-        cxx_bin = cxx_exe.as_posix() if cxx_exe else Path(shutil.which("clang++") or shutil.which("g++")).as_posix()
-        cmd.extend([f"-DCMAKE_CXX_COMPILER={cxx_bin}", "-DCMAKE_CXX_COMPILER_WORKS=1"])
-    if c_exe or shutil.which("clang") or shutil.which("gcc"):
-        c_bin = c_exe.as_posix() if c_exe else Path(shutil.which("clang") or shutil.which("gcc")).as_posix()
-        cmd.extend([f"-DCMAKE_C_COMPILER={c_bin}", "-DCMAKE_C_COMPILER_WORKS=1"])
+    sub_env = dict(_os.environ)
+    if (not has_cxx_compiler) and (not has_toolchain) and (not has_initial_cache):
+        if cxx_exe or shutil.which("clang++") or shutil.which("g++"):
+            cxx_bin = cxx_exe.as_posix() if cxx_exe else Path(shutil.which("clang++") or shutil.which("g++")).as_posix()
+            sub_env.setdefault("CXX", cxx_bin)
+            cmd.append("-DCMAKE_CXX_COMPILER_WORKS=1")
+    if (not has_c_compiler) and (not has_toolchain) and (not has_initial_cache):
+        if c_exe or shutil.which("clang") or shutil.which("gcc"):
+            c_bin = c_exe.as_posix() if c_exe else Path(shutil.which("clang") or shutil.which("gcc")).as_posix()
+            sub_env.setdefault("CC", c_bin)
+            cmd.append("-DCMAKE_C_COMPILER_WORKS=1")
     with tempfile.TemporaryDirectory(prefix="resolute-cmake-api-") as td:
         tmp_build = Path(td)
         cmd[bdir_idx] = str(tmp_build)
@@ -575,7 +612,7 @@ def _query_ephemeral_cmake_codemodel(
         qdir.mkdir(parents=True, exist_ok=True)
         (qdir / "codemodel-v2").write_text("", encoding="utf-8")
         creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-        proc = subprocess.run(cmd, cwd=entry_dir, capture_output=True, text=True, creationflags=creationflags)
+        proc = subprocess.run(cmd, cwd=entry_dir, env=sub_env, capture_output=True, text=True, creationflags=creationflags)
         if proc.returncode != 0:
             detail = (proc.stderr or proc.stdout or "").strip()
             raise Refusal(f"CMake File API evaluation failed for {entry_dir}: {detail}")

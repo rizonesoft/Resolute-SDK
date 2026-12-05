@@ -2857,7 +2857,11 @@ class SmokeCliTests(unittest.TestCase):
         pkg_dir.mkdir(exist_ok=True)
         (pkg_dir / "pkg.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
         (pkg_dir / "CMakeLists.txt").write_text(
-            "cmake_minimum_required(VERSION 3.25)\nproject(PkgProj LANGUAGES CXX)\nadd_executable(PackagingTool pkg.cpp)\n",
+            "cmake_minimum_required(VERSION 3.25)\nproject(PkgProj LANGUAGES CXX)\n"
+            "if(CMAKE_CXX_COMPILER MATCHES \"custom-cxx\")\n  add_executable(CustomCompilerTool pkg.cpp)\nendif()\n"
+            "if(CMAKE_GENERATOR STREQUAL \"MinGW Makefiles\" AND CMAKE_MAKE_PROGRAM MATCHES \"ninja\")\n"
+            "  message(FATAL_ERROR \"ninja injected into MinGW Makefiles\")\nendif()\n"
+            "add_executable(PackagingTool pkg.cpp)\n",
             encoding="utf-8",
         )
         saved_cm_lists = cfg.pop("cmake_lists", None)
@@ -2868,6 +2872,19 @@ class SmokeCliTests(unittest.TestCase):
             r_pkg = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
             self.assertNotEqual(r_pkg.returncode, 0, r_pkg.stdout + r_pkg.stderr)
             self.assertIn("PackagingTool", r_pkg.stdout + r_pkg.stderr)
+        # #20: Consumer-supplied -DCMAKE_CXX_COMPILER must not be overridden by checker defaults.
+        cfg["build_command"] = ["cmake", "-S", "packaging", "-B", "build/release", "-DCMAKE_CXX_COMPILER=custom-cxx"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_cc = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotEqual(r_cc.returncode, 0, r_cc.stdout + r_cc.stderr)
+        self.assertIn("custom-cxx", r_cc.stdout + r_cc.stderr)
+        # #35: Non-Ninja generator (-G "MinGW Makefiles") must NOT receive -DCMAKE_MAKE_PROGRAM=<ninja>.
+        cfg["build_command"] = ["cmake", "-S", "packaging", "-B", "build/release", "-G", "MinGW Makefiles"]
+        (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
+        _sync_hashes()
+        r_mm = _run_py(CONFORMANCE_SCRIPT, ["--root", str(c), "--tidy-log", str(log_p), "--tidy-result", str(res_p)], cwd=self.third_cwd)
+        self.assertNotIn("ninja injected into MinGW Makefiles", r_mm.stdout + r_mm.stderr)
         cfg["build_command"] = ["cmake", "-S", "../outside", "-B", "build/release"]
         (c / "conformance.json").write_text(json.dumps(cfg), encoding="utf-8")
         _sync_hashes()
