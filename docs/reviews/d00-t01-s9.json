@@ -1,257 +1,105 @@
-## Round 1: astra (`gpt-6.2-astra` via `codex`)
-
-- Writer: agy
-- Run: 2026-12-01T07:10:37Z
-- Candidate: 42dd401f9d1436777050757f9d00f60604b00097
-- Effort: medium
-- Lenses: adversarial, integration, source-defect, consistency, quality, optimization
-- Lines: 41
-- Digest: c985ee5f4b6e02d8
-
-## Adversarial: needs-attention
-
-1. **P1 | `scripts/smoke-run.py:1444` | Elevated smoke writes through unchecked output paths.** Path: An operator runs smoke from a checkout whose `build` or `build/smoke` directory is a Windows junction. Evidence: traced. The runner derives `SMOKE_DIR` directly from the checkout at `scripts/smoke-run.py:86` and writes reports and captures through it at lines 1163, 1444 and 1565. Manifest validation checks the declared inputs, but never checks these output destinations. Even a refused run can overwrite a `smoke-report.md` outside the consumer with the task’s elevated permissions.
-2. **P1 | `tools/elevated-smoke.ps1:259` | The elevated task can consume different manifest bytes from the ones it verified.** Path: A checkout update replaces `conformance.json` while a registered task starts. Evidence: traced. Line 259 hashes the checkout file, lines 260 and 261 snapshot the Python drivers, and line 262 passes the live checkout to Python. `scripts/smoke-run.py:94` then reopens the manifest. A change in that interval can alter which surfaces the task tests under an existing registration. The separate executable hash check does not bind the surface declarations.
-3. **P2 | `scripts/lib/conformance_config.py:199` | A malformed `kind` escapes the named-refusal path.** Path: A maintainer supplies an array or object for `kind` in `conformance.json`. Evidence: traced. Membership testing against `ALLOWED_KINDS` raises `TypeError` for either JSON type. The smoke CLI catches only `ConfigError` at `scripts/smoke-run.py:1491`, so `--list-tools` produces a traceback without naming the invalid field.
-
-## Integration: needs-attention
-
-1. **P1 | `scripts/conformance-check.py:481` | RegStudio cannot satisfy C24 with the SDK ratchet’s result.** Path: A standalone RegStudio checkout uses the SDK ratchet, then passes its `--result-json` output to conformance. Evidence: traced. RegStudio has no local `scripts/tidy-ratchet.py`, so `scripts/conformance-check.py:639` selects the SDK implementation. Its producer at `scripts/tidy-ratchet.py:650` emits counts and hashes but no `artifacts`, `build_config`, `build_targets` or `build_inputs_sha256`. The checker rejects the missing artifact digest at line 481. The integration fixture conceals the incompatibility by manufacturing those fields at `scripts/tests/test_conformance_smoke.py:139`.
-2. **P1 | `scripts/conformance-check.py:911` | RegStudio’s supported `--repro-check` removes both builds before discovering it cannot rebuild them.** Path: A maintainer runs the public repro command after building RegStudio. Evidence: traced. RegStudio’s manifest provides no `build_command`, and its checkout has no `scripts/build.ps1`. Lines 902 to 905 select that missing script. Lines 911 to 945 unlink the executable and remove `build/release` and `build/debug` before line 957 attempts the command. The result is a failed check and loss of both existing builds.
-3. **P2 | `scripts/smoke-run.py:312` | UAC relaunch resolves a relative `--root` twice.** Path: From a third directory, an operator runs attended smoke with `--root RegStudio --elevate`. Evidence: traced. Line 1485 resolves `RegStudio` in the parent. Lines 286 and 310 forward the original relative argument, while line 312 sets the child’s working directory to the already-resolved consumer. The child looks for `RegStudio/RegStudio/conformance.json` after consent.
-4. **P2 | `tools/elevated-smoke.ps1:674` | One consumer’s smoke run prevents another consumer from confirming cleanup.** Path: Two registered consumers run concurrently and one times out or is removed. Evidence: traced. `Stop-OwnedTask` passes the obsolete checkout driver path at line 726, while line 674 treats *any* Python command line containing `smoke-run.py` as belonging to the task being stopped. A healthy driver in the other consumer’s protected staging directory keeps cleanup unconfirmed until timeout.
-
-## Source-defect: needs-attention
-
-1. **P1 | `scripts/conformance-check.py:395` | The launcher’s old `src` exemption disables a shipped clause for standalone tools.** Path: RegStudio declares `source_dir: "src"`, as a standalone consumer normally can. Evidence: traced. C23 requires checking for shared-layer files in the tool tree at `docs/conformance-profile.md:56`. With that source directory, line 395 skips every candidate before checking `SHARED_BASENAMES`. A private `src/settings.cpp` therefore receives `PASS` at line 417 if there is no separate cross-include violation.
-2. **P1 | `todo/00-workspace/TODO-01-standalone-sdk.md:271` | The checked RegStudio acceptance item conflicts with the available smoke report.** Path: A maintainer relies on the checked item as proof that Help > About opened and dismissed on the standalone build. Evidence: ran `rg -n 'about|Suite verdict' D:/GitHub/Resolute_Bin/RegStudio/build/smoke/smoke-report.md`. Line 10 records `about | blocked` because launch required elevation. Line 14 records `Suite verdict: **blocked**`. That run observed neither opening nor dismissal.
-3. **P1 | `scripts/smoke-run.py:1179` | A different dialog can satisfy the About or Preferences requirement.** Path: A consumer command opens an error message box instead of its declared surface. Evidence: traced. `wait_window` at line 540 accepts any visible `#32770` window belonging to the process. The caller records About as passed at line 1198 when that window dismisses. Preferences uses the same logic at lines 1213 and 1231. The loader even accepts `title_contains` at `scripts/lib/conformance_config.py:128`, but the driver never compares it with the title it reads.
-
-## Consistency: needs-attention
-
-1. **P2 | `scripts/conformance-check.py:731` | The checker cannot consume the documented `tidy_target: null` setting.** Path: A consumer follows `docs/conformance-profile.md:145` for a tool without a baseline. Evidence: traced. The loader explicitly accepts `null` at `scripts/lib/conformance_config.py:207`. With another baselined tool present, line 731 sorts `None` with a string and raises `TypeError`. With only the unbaselined tool, C24 still requires a count for `None` at line 506.
-2. **P2 | `scripts/tests/test_conformance_smoke.py:50` | The CLI test timeout only kills the direct child.** Path: The repro fixture’s checker starts a build subprocess and the 60-second test timeout expires. Evidence: traced. `_run_py` uses `subprocess.run(timeout=60)` at lines 50 to 57, and the checker starts its own build at `scripts/conformance-check.py:957`. There is no process-tree teardown around this test, contrary to the repository’s explicit harness rule.
-
-## Quality: needs-attention
-
-1. **P2 | `scripts/tests/test_conformance_smoke.py:482` | The zero-reference test fails on its own committed source.** Path: The SDK test suite runs on a checkout of the candidate. Evidence: ran `git grep -n RegStudio 42dd401f -- scripts`. It returned lines 482 and 488 of this test. Line 488 asserts that the same search returns empty stdout, so the required checkpoint deterministically fails.
-2. **P2 | `scripts/tests/test_conformance_smoke.py:432` | The Debug regression stops before process launch.** Path: A future change drops the flavor argument when handing off from the CLI to `real_tools`. Evidence: traced. This test supplies `--list-tools`, which exits at `scripts/smoke-run.py:1505`, before the launch path at line 1573. It would still pass if an actual Debug run launched Release. Section 9 explicitly requires proving which binary starts when both exist.
-
-## Optimization: needs-attention
-
-1. **P3 | `scripts/smoke-run.py:1165` | Every successful main-window capture is PNG-encoded twice.** Lines 1163 and 1165 pass the same width, height and BGRA buffer to `png_encode` to write identical current and previous images. The observable cost is two full encodes per captured tool. Reusing the first byte string removes one encode without changing either file. No wall-clock target is specified.
-
-LENS adversarial: findings  
-LENS integration: findings  
-LENS source-defect: findings  
-LENS consistency: findings  
-LENS quality: findings  
-LENS optimization: findings  
-HIGHEST: P1  
-OVERALL: needs-attention
-
-## Completion review: astra (`gpt-6.2-astra` via `codex`)
-
-- Writer: agy
-- Run: 2026-12-01T07:29:32Z
-- Candidate: 86fa9dd161fd0e401c2ae730df37ce38cb67bd83
-- Effort: low
-- Lenses: plan-delivery, record
-- Lines: 29
-- Digest: 8be6cd2a44b17188
-
-## Part 1. Completeness
-
-1. `present` Shared profile, owner lookup, manifest validation and migration instructions. The public-CLI tests cover malformed manifests, a junction escape with an outside sentinel, and owner resolution from a consumer with a different TODO graph. Evidence: `docs/conformance-profile.md:145` and `scripts/tests/test_conformance_smoke.py:182`, `:226`, `:346`.
-2. `present` Manifest-driven conformance from a third working directory and from the consumer root. Tests cover size budgets, undeclared distribution files, repair clauses, reproducibility mismatches and preservation of existing builds when the builder is missing. Evidence: `scripts/tests/test_conformance_smoke.py:281`, `:301`, `:323`, `:383`, `:422`.
-3. `present` Smoke-driver and elevated-task implementation, including flavor selection, ignored commands, output containment, registration, removal and consumer isolation. Evidence: `scripts/tests/test_conformance_smoke.py:476`, `:507`, `:540`, `:566` and `tools/elevated-smoke.ps1:743`, `:834`, `:1267`. I inspected the tests; this read-only review did not rerun the write-producing suite.
-4. `present` SDK publication and local consumer wiring. SDK `origin/main` resolves locally to `86fa9dd`. Both consumers pin that full SHA at `sdk.json:4`. Resolute commit `6336d07a` removes the six moved files and updates the required callers, documentation and tests. RegStudio commit `3a367d0` supplies its standalone wiring. The section records a clean build and 47/47 conformance passes at `todo/00-workspace/TODO-01-standalone-sdk.md:271`.
-5. `missing-in-scope` **Real RegStudio smoke acceptance is still blocked.** Path: a maintainer runs the standalone executable, which requires elevation. Evidence: ran `rg -n "Suite verdict|about" ../Resolute_Bin/RegStudio/build/smoke/smoke-report.md`. Line 10 reports `about | blocked` and line 14 reports `Suite verdict: **blocked**`. The checked item at `todo/00-workspace/TODO-01-standalone-sdk.md:271` substitutes a fixture result, while step 2 at line 264 and the test checkpoint at line 274 still require the real run. The report identifies an owner for elevation, but the acceptance item was flipped before that work passed.
-6. `missing-in-scope` **RegStudio’s manifest cannot distinguish About from an error dialog.** Path: the installed tool handles command `4001` by displaying a dismissible error dialog. Evidence: traced `RegStudio/conformance.json:17`, which declares the command without `title_contains`, through `scripts/smoke-run.py:111` and `:1229`. At `:1243`, a missing expected title makes `title_ok` true for any title. Even an elevated rerun could therefore award the required About pass to the wrong window.
-7. `missing-in-scope` **The exact-pin Resolute CI result is unverified.** Path: a maintainer relies on the checked migration item before taking the SDK pin. Evidence: traced the green-workflow requirement at `todo/00-workspace/TODO-01-standalone-sdk.md:270` to consumer pin commit `5148c8eb`. The checked record gives no run ID or result for that commit. I queried `gh run list` for the exact HEAD and `gates` workflow, but the network proxy refused the connection. The CI outcome is unknown.
-
-## Part 2. Excellence
-
-The comparison is the existing Resolute-local checker and smoke driver described at `todo/00-workspace/TODO-01-standalone-sdk.md:255`, supplemented by an operator opening **Help > About RegStudio** in the actual executable. That direct check can establish both which dialog appeared and whether it dismissed.
-
-1. `in-scope` The delivered automation has yet to match the direct check on the real executable. **Target:** one elevated standalone report with passing start, main, About and exit rows, and a passing suite verdict.
-2. `in-scope` The direct check distinguishes About from an error message. **Target:** the actual RegStudio About title passes, and a dismissible wrong-title dialog produces a failed About row and a nonzero suite exit.
-
-## Consolidated gaps
-
-1. `missing-in-scope` **P1** Real RegStudio smoke is checked complete despite the recorded blocked run. Path and evidence: Part 1, item 5.
-2. `missing-in-scope` **P1** RegStudio’s About check can accept the wrong dialog. Path and evidence: Part 1, item 6.
-3. `missing-in-scope` **P2** The checked Resolute CI item lacks a verifiable result for `5148c8eb`. Path and evidence: Part 1, item 7.
-4. `in-scope` **P1** Match the direct smoke check on the elevated executable. Path and evidence: Part 1, item 5.
-5. `in-scope` **P1** Require the real About dialog to pass and a wrong-title dialog to fail. Path and evidence: Part 1, item 6.
-
-LENS plan-delivery: findings  
-LENS record: findings  
-HIGHEST: P1  
-COMPLETION: gaps
-
-## Reconciliation review: astra (`gpt-6.2-astra` via `codex`)
-
-- Writer: agy
-- Run: 2026-12-01T07:37:34Z
-- Candidate: 4ed0be6492a2431bccf532e5334e6ebd3f674d0d
-- Effort: low
-- Lenses: adversarial, integration, plan-delivery, record
-- Lines: 14
-- Digest: c45eb2ca7729b303
-
-1. **open (P1).** Path: A maintainer relies on the checked standalone acceptance item at `todo/00-workspace/TODO-01-standalone-sdk.md:272`. Evidence: ran `rg -n 'Suite verdict|about' ../Resolute_Bin/RegStudio/build/smoke/smoke-report.md`. The real About row is `blocked` at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10`, and the suite verdict is `blocked` at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:14`. The filing at `docs/reviews/00-workspace/D00-T01-s9.md:61` leaves this in-scope obligation open.
-2. **closed.** At RegStudio commit `6074ed8`, `../Resolute_Bin/RegStudio/conformance.json:20` requires `About RegStudio`, matching the caption at `../Resolute_Bin/RegStudio/src/main.cpp:915`. The driver checks that value at `scripts/smoke-run.py:1243`. The writer records the implementation at `docs/reviews/00-workspace/D00-T01-s9.md:62`.
-3. **closed.** The supplied successful Resolute runs for commit `5148c8eb`, `gates` run `46598271431` and `plan-gates` run `46598268001`, are recorded at `todo/00-workspace/TODO-01-standalone-sdk.md:271`. The corresponding implementation entry is at `docs/reviews/00-workspace/D00-T01-s9.md:63`.
-4. **open (P1).** Path: An operator runs smoke against the shipped executable, which requires elevation. Evidence: traced the required passing start, main, About, exit and suite results at `docs/reviews/d00-t01-s9.json:77` to the pending operator run at `todo/00-workspace/TODO-01-standalone-sdk.md:376`. The existing report still ends in `blocked` at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:14`. Filing the run under §14 does not establish those results for §9.
-5. **open (P1).** Path: A maintainer uses the public smoke command’s exit status to accept or reject a release. Evidence: traced the original target at `docs/reviews/d00-t01-s9.json:78` and the implementation claim at `docs/reviews/00-workspace/D00-T01-s9.md:62`. The new fixture proves a wrong-title **row** fails at `scripts/tests/test_conformance_smoke.py:683` and a matching fixture row passes at `scripts/tests/test_conformance_smoke.py:693`. It calls `drive_tool` directly and never observes the required nonzero suite exit for the wrong title. The actual RegStudio About row remains blocked at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10`.
-
-6. **New finding (P1).** Path: After a successful reconciliation, the normal stamp compares §9’s contract at the two candidates. Evidence: ran the repository’s `section_contract` comparison for `86fa9dd` and `4ed0be6`. Both contracts resolved and equality returned `False`. The repair appended CI evidence inside the acceptance sentence at `todo/00-workspace/TODO-01-standalone-sdk.md:271`. The stamp rejects that difference at `scripts/lib/todo_graph.py:1103`. Restore the original sentence and keep the run IDs in the implementation entry at `docs/reviews/00-workspace/D00-T01-s9.md:63`.
-
-LENS adversarial: findings
-LENS integration: findings
-LENS plan-delivery: findings
-LENS record: findings
-HIGHEST: P1
-RECONCILIATION: gaps
-
-## Reconciliation review: astra (`gpt-6.2-astra` via `codex`)
-
-- Writer: agy
-- Run: 2026-12-01T07:42:24Z
-- Candidate: 7625df6d01ece27084205b36c418e403034af457
-- Effort: low
-- Lenses: adversarial, integration, plan-delivery, record
-- Lines: 14
-- Digest: 8d58430188f94e78
-
-1. **open (P1).** Path: A maintainer accepts §9 using the checked RegStudio item at `todo/00-workspace/TODO-01-standalone-sdk.md:272`. Evidence: ran `rg -n 'Suite verdict|RegStudio' ../Resolute_Bin/RegStudio/build/smoke/smoke-report.md`. The suite verdict is `blocked` at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:14`. The writer filed the run at `docs/reviews/00-workspace/D00-T01-s9.md:74`. The passing real run required at `todo/00-workspace/TODO-01-standalone-sdk.md:275` remains outstanding.
-2. **closed.** At RegStudio commit `6074ed8`, `../Resolute_Bin/RegStudio/conformance.json:20` requires `About RegStudio`. The driver applies that title check at `scripts/smoke-run.py:1243`, and the writer records the implementation at `docs/reviews/00-workspace/D00-T01-s9.md:62`.
-3. **closed.** The writer’s entry at `docs/reviews/00-workspace/D00-T01-s9.md:63` and the acceptance record at `todo/00-workspace/TODO-01-standalone-sdk.md:271` identify both supplied successful runs for Resolute commit `5148c8eb`, `gates` run `46598271431` and `plan-gates` run `46598268001`.
-4. **open (P1).** Path: An operator runs standalone smoke against the shipped executable, which requires elevation. Evidence: the report inspection in #1 returned `blocked` for start, main, About and exit at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:8`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:9`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10` and `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:12`. The elevated run remains unchecked at `todo/00-workspace/TODO-01-standalone-sdk.md:376`. All four rows and the suite must pass under `docs/reviews/d00-t01-s9.json:77`.
-5. **open (P1).** Path: A maintainer uses the smoke result to verify Help > About in shipped RegStudio. Evidence: traced the two-part target at `docs/reviews/d00-t01-s9.json:78`. The writer’s repair at `docs/reviews/00-workspace/D00-T01-s9.md:72` now exercises the public entry point and checks exit 1 for the wrong title and exit 0 for the matching fixture at `scripts/tests/test_conformance_smoke.py:680` and `scripts/tests/test_conformance_smoke.py:694`. That closes the wrong-title regression. The actual RegStudio About row still reads `blocked` at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10`.
-6. **closed.** Ran the stamp’s `section_contract` comparison for §9 at `86fa9dd` and `7625df6`. The original contract was nonempty and equality returned `True`. The stamp enforces that comparison at `scripts/lib/todo_graph.py:1103`, and the writer records the repair at `docs/reviews/00-workspace/D00-T01-s9.md:73`.
-7. **New finding (P2).** Path: An operator with UAC consent uses the TODO runner to perform the outstanding proof. Evidence: ran `python -B scripts/todo-graph.py resolve 'D00 T01 §14'`. It returned exit 4 with §9 as an unmet dependency. The repair makes §14 depend on §9 at `todo/00-workspace/TODO-01-standalone-sdk.md:51`, while §9 requires the proof assigned to §14 before it can close at `todo/00-workspace/TODO-01-standalone-sdk.md:275`. This blocks the scheduled route to collecting the evidence even when an operator is available.
-
-LENS adversarial: clean  
-LENS integration: findings  
-LENS plan-delivery: findings  
-LENS record: findings  
-HIGHEST: P1  
-RECONCILIATION: gaps
-
-## Plan review: astra (`gpt-6.2-astra` via `codex`)
-
-- Writer: agy
-- Run: 2026-12-01T07:59:29Z
-- Candidate: dbb36557559729a49c910fc869c61aaf470a7230
-- Effort: medium
-- Lenses: plan
-- Lines: 24
-- Digest: 811e76dda6a86588
-
-1. **P1, §9 lines 267, 274 and 277.** The required `47/47 PASS` cannot be a RegStudio conformance result at this commit. **Path:** A maintainer signs off the standalone migration using the published SDK profile. **Evidence:** Traced `docs/conformance-profile.md:28`, `docs/conformance-owners.json:4` and `scripts/conformance-check.py:775`. The profile has 33 clauses. For RegStudio, 22 universal clauses have open owners, nine repair clauses do not apply, and only two universal clauses have shipped owners. The checker can exit zero with clauses marked `NYE`. Replace `47/47 PASS` with assertions on the actual matrix, the applicable shipped clauses and the process exit code. Record any self-test count separately.
-
-2. **P1, §9 lines 258, 270 and 272.** The distribution check can pass while an undeclared file sits beside the executable. **Path:** A consumer moves its Release output and updates `exe` and `shipped`, but leaves `dist_dir` pointing at an existing old output directory. **Evidence:** Traced `scripts/lib/conformance_config.py:201` and `scripts/conformance-check.py:203`. The loader validates the paths independently, and the scanner examines only `dist_dir`. Require the distribution root to cover the shipped executable and payload, and test a stale but valid directory with an undeclared sibling in the actual output.
-
-3. **P1, §9 lines 270, 272 and 277.** The reproducibility checkpoint can certify two relinks of the same cached objects as two clean builds. **Path:** A standalone consumer supplies a build command with an intermediate directory outside the launcher's `build/release` and `build/debug` layout. **Evidence:** Traced `scripts/conformance-check.py:934` and `scripts/tests/test_conformance_smoke.py:383`. Cleanup uses fixed directory names, while the positive fixture writes constant bytes directly to the executable. Require two independent clean Release build trees and a test that fails if the second build reuses the first compilation.
-
-4. **P1, §9 lines 258, 271, 272 and 277.** Smoke can pass Help > About when the user cannot reach it from Help. **Path:** A consumer removes, disables or miswires the menu item while retaining its command handler. **Evidence:** Traced `scripts/lib/conformance_config.py:118`, `scripts/smoke-run.py:1228` and `scripts/tests/test_conformance_smoke.py:641`. The loader accepts a menu declaration, the driver posts the command ID directly, and the passing Win32 fixture has a handler without a menu. Require a check of the declared menu path, enabled state and command binding before driving the dialog. Removing or misbinding the fixture item must produce a failed row and nonzero exit.
-
-5. **P2, §9 lines 267, 270 and 274.** The named standalone consumer cannot run the advertised `--repro-check`. **Path:** A RegStudio release maintainer invokes the SDK command against the migrated repository. **Evidence:** Ran `python -B scripts/conformance-check.py --root D:/GitHub/Resolute_Bin/RegStudio --repro-check`. It exited 1 because RegStudio has neither `build_command` nor `scripts/build.ps1`. Wire its real Release build command into the manifest, document that field, and exercise it through the consumer’s SDK pin.
-
-6. **P2, §9 lines 271, 272 and 277.** The checkpoint never establishes that a declared Preferences surface works. **Path:** A consumer sets `surfaces.preferences.present` to true. **Evidence:** Traced `scripts/tests/test_conformance_smoke.py:127`, `scripts/tests/test_conformance_smoke.py:612` and `scripts/smoke-run.py:1265`. The fixture declares Preferences absent, and the title and dismissal test exercises only About. Require a Preferences fixture that proves the configured command opens the expected dialog, dismissal closes it, and an ignored command, wrong title or failed dismissal yields a failed Preferences row and nonzero exit. Validate a missing required command ID before launching the tool.
-
-7. **P2, §9 lines 266, 272 and 277.** Passing the self-tests once does not put them under the SDK’s one-command regression gate. **Path:** A later SDK change breaks the elevated registration self-test or one of the three CLI self-tests before a consumer bumps its pin. **Evidence:** Traced `todo/00-workspace/TODO-01-standalone-sdk.md:27` and `scripts/check-all.ps1:191` and `:284`. The SDK gate runs the ratchet self-test and discovers Python unit tests, but does not invoke the four §9 self-test entry points. Wire them into the SDK gate on a suitable Windows runner and verify a failure propagates to the gate result.
-
-8. **P2, §9 lines 269, 270 and 277.** The standalone owner-status snapshot has no freshness check against the suite graph. **Path:** A suite owner ships before the next SDK release, but its snapshot entry remains `open`. Standalone consumers continue treating its failure as advisory. **Evidence:** Traced `scripts/lib/conformance_config.py:320` and `:358`, `scripts/conformance-check.py:785`, and `scripts/tests/test_conformance_smoke.py:346`. The test proves independence from an unrelated consumer graph. It does not compare the published snapshot with its source. Record the source revision and verify the statuses and moved destinations against that revision when publishing the profile.
-
-9. **P2, §9 lines 269 and 270.** A malformed manifest encoding escapes the promised named configuration refusal. **Path:** A Windows consumer saves its user-edited `conformance.json` as UTF-16. **Evidence:** Traced `scripts/lib/conformance_config.py:154` and `scripts/conformance-check.py:1494`. UTF-8 decoding happens before JSON parsing, the read handler catches only `OSError`, and the CLI handles `Refusal`. Require a diagnostic naming the manifest and expected encoding, a nonzero exit without a traceback, and a test through both public consumers of the loader.
-
-10. **P2, §9 lines 267, 274 and 277.** The final checkpoint omits the real unelevated RegStudio smoke run that line 274 requires. Its operator-facing refusal also points to a different owner from the one named by the plan. **Path:** A developer runs RegStudio smoke without elevation and follows the report to the deferred elevated proof. **Evidence:** Ran `Get-Content D:/GitHub/Resolute_Bin/RegStudio/build/smoke/smoke-report.md -TotalCount 15`. The saved report has four `blocked` rows and Preferences `absent`, but directs the reader to `D07 T01 S5`. Require a fresh report from the pinned driver, verify its verdict and rows, and identify `D00 T01 §14` in the RegStudio handoff. The consented run can remain in §14.
-
-LENS plan: findings  
-HIGHEST: P1  
-PLAN: gaps  
-OVERALL: needs-attention
-
-## Round 2: astra (`gpt-6.2-astra` via `codex`)
-
-- Writer: agy
-- Run: 2026-12-01T08:21:17Z
-- Candidate: d2e05eb9319933320667efcb15131c3b6de9fd66
-- Effort: medium
-- Lenses: adversarial, integration, source-defect, consistency, quality, optimization
-- Lines: 39
-- Digest: 66c65032a0a00b6a
-
-### adversarial: needs-attention
-
-1. **P1** `scripts/lib/conformance_config.py:312` accepts a source directory as a recursive deletion target. **Path:** A consumer maintainer sets `build_dirs` to `["src"]` in `conformance.json` and runs `--repro-check`. The first cleanup deletes the source tree, including uncommitted files, before the build starts. **Evidence:** ran a read-only `python -B` probe against RegStudio’s manifest with that substitution in memory. The loader returned `accepted ['src']`. Traced the accepted value from `scripts/conformance-check.py:938` to `shutil.rmtree` at line 962. No deletion was executed.
-2. **P2** `scripts/conformance-check.py:938` reuses paths validated before the first build. **Path:** A build command recreates an intermediate directory as a junction to a shared output location. If a declared build directory lies beneath that junction, the second cleanup can delete a directory outside the consumer root. **Evidence:** traced validation at `scripts/lib/conformance_config.py:312`, the build invocation at `scripts/conformance-check.py:984`, and the consecutive `build_and_hash()` calls at lines 994 and 995. The second cleanup reconstructs the path without rechecking containment.
-
-### integration: needs-attention
-
-3. **P1** `scripts/profile-check.py:365` checks only owners already present in the snapshot. **Path:** A profile maintainer adds a clause owner or omits a required owner while refreshing the snapshot. `--check-owners` can certify the snapshot even though a standalone consumer cannot resolve that owner. **Evidence:** ran `profile-check.py`’s `main(["--check-owners", "--todo-root", "."])` in a read-only Python harness with a snapshot entry omitted and graph responses supplied in memory. It printed `docs/conformance-owners.json matches live graph` and returned `0`. The second check at line 414 resolves profile references against the live graph again, so it cannot detect missing snapshot coverage.
-4. **P2** `scripts/lib/conformance_config.py:231` compares Windows paths as case-sensitive strings. **Path:** A consumer changes only the capitalization of `dist_dir` on a default Windows checkout. Both CLIs then reject the manifest before running their checks. **Evidence:** ran the loader against RegStudio’s manifest with only the directory spelling changed to `BUILD/RELEASE/BIN` for the coverage check. It reported that the directory `does not cover shipped path 'build/release/bin/RegStudio.exe'`.
-5. **P2** `scripts/lib/conformance_config.py:249` accepts `command_id: null` for present Preferences because it checks key membership. **Path:** A consumer enables Preferences while leaving its nullable command field empty. Conformance accepts the declaration, and smoke discovers the missing command only after launch. **Evidence:** ran the loader with `{"present": true, "command_id": null}`. It returned `{'present': True, 'command_id': None}`. `scripts/smoke-run.py:1356` substitutes zero, leading to the late failure at line 1360.
-6. **P2** `scripts/smoke-run.py:140` removes literal ampersands from displayed menu labels. **Path:** A tool uses a Win32 menu label such as `R&&D`, displayed as `R&D`. A stale manifest declaring `RD` can pass binding verification if the command ID matches. **Evidence:** ran the candidate’s `_norm_menu_label` on `R&&D` and `RD`. Both returned `rd`, which the comparison at line 182 treats as a match.
-
-### source-defect: needs-attention
-
-7. **P3** `todo/00-workspace/TODO-01-standalone-sdk.md:256` still specifies “15 gates total.” The base already has 14 gates, and the candidate adds four. Compare that sentence with the 18-gate contract in `AGENTS.md` and the four new entries starting at `scripts/check-all.ps1:280`.
-
-### consistency: needs-attention
-
-8. **P2** `scripts/profile-check.py:359` parses the owner snapshot outside the shared loader’s error handling. **Path:** A partial write truncates `docs/conformance-owners.json`, or Windows denies the read. The freshness command emits a traceback instead of the named refusal used for the same file by standalone resolution. **Evidence:** traced `read_text` and `json.loads` at line 359 to the caller at line 398, which catches only `ConfigError`. Compare the handling of `OSError` and `JSONDecodeError` in `scripts/lib/conformance_config.py:385`.
-9. **P3** `scripts/check-all.ps1:30` still describes `-ListGates` as printing a 14-gate plan. Reading the parameter help and listing the gates gives two different counts.
-10. **P3** `docs/conformance-profile.md:147` presents `command_id` as optional for both surfaces. A consumer following that table can declare Preferences present without the command that the loader now requires. Compare the table with `scripts/lib/conformance_config.py:249`.
-
-### quality: needs-attention
-
-11. **P2** `scripts/tests/test_conformance_smoke.py:895` omits the required failed-dismissal case for Preferences. **Path:** Smoke can regress to reporting success when a correctly titled Preferences dialog remains open. **Evidence:** traced the fixture modes through line 900. They cover an ignored command and a wrong title, but no mode opens a matching dialog that resists dismissal. Changing the unsuccessful-dismissal verdict at `scripts/smoke-run.py:1393` to `pass` would leave these assertions green. Section 9 explicitly requires this case through `main()`.
-12. **P3** `scripts/smoke-run.py:131` handles a string-valued menu path that the shared loader rejects at `scripts/lib/conformance_config.py:120`. A consumer using `"Help > About"` fails validation before reaching that branch. The fallback makes the accepted manifest format harder to determine.
-
-### optimization: needs-attention
-
-13. **P3** `scripts/profile-check.py:414` creates a second live resolver immediately after freshness verification. Both resolvers cache separately, and each cache miss launches a Python graph process. A read-only call-count probe of `main(["--check-owners", "--todo-root", "."])` measured **47 subprocess requests for 24 distinct snapshot owners** on the current profile. Sharing the resolver would eliminate 23 repeat requests on each successful check.
-
-LENS adversarial: findings  
-LENS integration: findings  
-LENS source-defect: findings  
-LENS consistency: findings  
-LENS quality: findings  
-LENS optimization: findings  
-HIGHEST: P1  
-OVERALL: needs-attention
-
-## Reconciliation review: astra (`gpt-6.2-astra` via `codex`)
-
-- Writer: agy
-- Run: 2026-12-01T09:07:55Z
-- Candidate: 56b9054089ec04bff777861e22b0d732ec5613bf
-- Effort: low
-- Lenses: adversarial, integration, plan-delivery, record
-- Lines: 20
-- Digest: 4fa9183126dfccac
-
-1. **open (P1).** Path: A maintainer signs off the checked standalone RegStudio acceptance item. Evidence: ran `rg -n 'blocked|Suite verdict' ../Resolute_Bin/RegStudio/build/smoke/smoke-report.md`. About and the suite both returned `blocked`. The writer filed the elevated proof under §14, but the original review required it in §9. `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:14`, `todo/00-workspace/TODO-01-standalone-sdk.md:274`, `docs/reviews/00-workspace/D00-T01-s9-chain1.md:74`.
-2. **closed.** RegStudio declares `About RegStudio` as the expected title. The driver compares the observed caption and fails the About row on a mismatch. The writer recorded the implementation. `../Resolute_Bin/RegStudio/conformance.json:24`, `scripts/smoke-run.py:1334`, `scripts/smoke-run.py:1343`, `docs/reviews/00-workspace/D00-T01-s9-chain1.md:62`.
-3. **closed.** The writer recorded the successful `gates` and `plan-gates` runs for the originally disputed Resolute commit `5148c8eb`, IDs `46598271431` and `46598268001`. The record also identifies both successful runs for the later pin. `docs/reviews/00-workspace/D00-T01-s9-chain1.md:63`, `todo/00-workspace/TODO-01-standalone-sdk.md:273`.
-4. **open (P1).** Path: An operator verifies the shipped executable through standalone smoke. Evidence: the report inspection in item 1 returned `blocked` for all four required observations: start, main, About and exit. The consented run remains unchecked. `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:8`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:9`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10`, `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:12`, `todo/00-workspace/TODO-01-standalone-sdk.md:378`.
-5. **open (P1).** Path: A maintainer uses the smoke verdict to verify Help > About in shipped RegStudio. Evidence: traced the two-part target at `docs/reviews/d00-t01-s9.json:78`. The public-entry-point fixture covers wrong-title failure and matching-title success, as recorded at `scripts/tests/test_conformance_smoke.py:700` and `docs/reviews/00-workspace/D00-T01-s9-chain1.md:72`. The actual executable still has no passing About observation at `../Resolute_Bin/RegStudio/build/smoke/smoke-report.md:10`.
-6. **open (P1), reopened by the newest repair.** Path: The dispatcher stamps §9 against the failed completion candidate. Evidence: ran the stamp’s `section_contract` comparison for `86fa9dd` and `56b9054`. The original contract was nonempty and equality returned `False`. The earlier restoration recorded at `docs/reviews/00-workspace/D00-T01-s9-chain1.md:73` was undone. The revised build order and checkpoint now accept blocked unelevated smoke and move the passing run to §14. `scripts/lib/todo_graph.py:1103`, `todo/00-workspace/TODO-01-standalone-sdk.md:267`, `todo/00-workspace/TODO-01-standalone-sdk.md:277`.
-7. **open (P2).** Path: An operator with UAC consent selects §14 through the TODO runner to collect the proof §9 needs. Evidence: ran `python -B scripts/todo-graph.py resolve 'D00 T01 §14'`. It returned exit 4 with `D00 T01 §9` as the unmet dependency. The scheduled route still requires §9 to close first. `todo/00-workspace/TODO-01-standalone-sdk.md:51`, `todo/00-workspace/TODO-01-standalone-sdk.md:378`.
-
-**New findings from the repair**
-
-8. **open (P2).** Path: A Windows consumer changes only the capitalization of `dist_dir`. Evidence: ran `shipped_set_problems` against the real RegStudio output with only `dist_dir` uppercased in memory. It reported `undeclared file in the shipped set: BUILD/RELEASE/BIN/RegStudio.exe`. The loader now accepts that spelling, but the scanner still compares enumerated paths against case-sensitive strings. A declared executable therefore fails conformance. `scripts/lib/conformance_config.py:251`, `scripts/conformance-check.py:210`, `scripts/conformance-check.py:221`.
-9. **open (P2).** Path: A profile publisher refreshes the owner snapshot against a suite checkout at a different revision from the recorded source. Evidence: traced `source_commit` at `docs/conformance-owners.json:4` into the freshness check. The checker validates the snapshot schema and compares owner states with the supplied live graph, but never reads the recorded revision. Matching owner states can therefore certify a snapshot whose claimed provenance is wrong. `scripts/profile-check.py:381`, `scripts/profile-check.py:387`, `scripts/profile-check.py:395`.
-10. **open (P1).** Path: A consumer uses a Windows junction for an in-checkout build parent and declares a build directory beneath it. That parent can point into a tracked source tree in the same checkout. Evidence: traced the containment check, which permits links resolving inside the root and returns the lexical path, to the Git check, which asks `ls-files` about that lexical alias. Tracked files under the destination’s real name do not match the alias. Recursive cleanup of the child directory then traverses the intermediate junction and can delete source files, including local edits. `scripts/lib/conformance_config.py:93`, `scripts/lib/conformance_config.py:120`, `scripts/lib/conformance_config.py:127`, `scripts/conformance-check.py:940`, `scripts/conformance-check.py:978`.
-
-LENS adversarial: findings  
-LENS integration: findings  
-LENS plan-delivery: findings  
-LENS record: findings  
-HIGHEST: P1  
-RECONCILIATION: gaps
+{
+  "ref": "D00 T01 \u00a79",
+  "title": "Conformance and Smoke Checks for Any Tool",
+  "implementation_sha": "03b7bf721d38f412e049e7d0178cb6c137a326db",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/00-workspace/D00-T01-s9.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "conformance & smoke self-tests + test_conformance_smoke (28/28 OK) + hosted gates.yml 47582415642 + Resolute fdbde064 (47582434692/47582434636) + RegStudio 1f28cb6 -> all pass"
+  ],
+  "completion": {
+    "report": "docs/reviews/00-workspace/D00-T01-s9.md",
+    "verdict": "capped",
+    "candidate": "40f3eeef79ce42f3f1c97dd0411451aa3d0d3f0f",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/00-workspace/D00-T01-s9.md",
+    "candidate": "804eb104584d7ed61899dba2df5386101053406f",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "804eb104584d7ed61899dba2df5386101053406f",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 33,
+  "pass_cap": 33
+}

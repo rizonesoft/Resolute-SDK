@@ -27,7 +27,7 @@ Sections: 12 | Checklist items: 63
 | [x]    | D00 T01 §4  | Gate Script and CI Workflow                     | windows-host                  | 5     |
 | [x]    | D00 T01 §5  | Language Servers on the Pinned clangd           | windows-host                  | 4     |
 | [x]    | D00 T01 §7  | Brand Asset Check in the Gates                  | none                          | 3     |
-| [ ]    | D00 T01 §9  | Conformance and Smoke Checks for Any Tool       | windows-host, display-session | 7     |
+| [x]    | D00 T01 §9  | Conformance and Smoke Checks for Any Tool       | windows-host, display-session | 7     |
 | [ ]    | D00 T01 §10 | Memory-Safety Hardening Policy                  | windows-host                  | 11    |
 | [ ]    | D00 T01 §11 | AddressSanitizer Preset and Probe               | windows-host, display-session | 9     |
 | [ ]    | D00 T01 §12 | Preserve Caller ErrorActionPreference in README | none                          | 2     |
@@ -128,6 +128,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 7/80 verified sections, 13 ready to run now.
+Progress: 8/80 verified sections, 13 ready to run now.
 
-Checklist: 45/453 items completed (includes Commit items).
+Checklist: 46/453 items completed (includes Commit items).
