@@ -169,12 +169,13 @@ void Sidebar::RebuildIconCache() {
     if (!m_rt) return;
     int displaySz = IconSize();
     uint32_t color = Theme::IconColor();
-    // White icons for selected state (pure white in dark mode, dark in light mode)
-    uint32_t selectedColor = Theme::IsDark() ? 0xFFFFFF : 0x191919;
+    uint32_t selectedColor = Theme::SelectedIconColor();
+    uint64_t paletteGen = Theme::PaletteGeneration();
 
     bool needsRebuild = (displaySz != m_cachedIconSize) ||
                         (color != m_cachedIconColor) ||
-                        (selectedColor != m_cachedAccentColor);
+                        (selectedColor != m_cachedAccentColor) ||
+                        (paletteGen != m_cachedPaletteGen);
     if (!needsRebuild) return;
 
     for (int i = 0; i < kCategoryCount; i++) {
@@ -198,6 +199,7 @@ void Sidebar::RebuildIconCache() {
     m_cachedIconSize = displaySz;
     m_cachedIconColor = color;
     m_cachedAccentColor = selectedColor;
+    m_cachedPaletteGen = paletteGen;
 }
 
 // ── Animation Triggers ──────────────────────────────────────
@@ -467,7 +469,7 @@ void Sidebar::OnPaint() {
         }
         float iconY = (top + bot - fIconSz) * 0.5f;
 
-        uint32_t iconColor = Theme::IconColor();
+        uint32_t iconColor = isSelected ? Theme::SelectedIconColor() : Theme::IconColor();
 
         // m_iconScale repurposed as brightness (1.0 = normal, >1 = bright)
         float brightness = m_iconScale[i];
@@ -492,7 +494,8 @@ void Sidebar::OnPaint() {
         if (m_widthFactor > 0.6f) {
             float labelAlpha = alpha * ((m_widthFactor - 0.6f) / 0.4f);
 
-            D2D1_COLOR_F textColor = ToD2DColor(c.text, labelAlpha);
+            D2D1_COLOR_F textColor = ToD2DColor(
+                isSelected ? Theme::SelectedTextColor() : c.text, labelAlpha);
 
             ComPtr<ID2D1SolidColorBrush> animTextBrush;
             m_rt->CreateSolidColorBrush(textColor, &animTextBrush);
@@ -625,7 +628,7 @@ void Sidebar::OnPaint() {
         D2D1_RECT_F gIconRc = D2D1::RectF(gIconX, gIconY, gIconX + fIconSz, gIconY + fIconSz);
 
         uint32_t ghostIconColor = (di == m_selected)
-            ? (Theme::IsDark() ? 0xFFFFFF : 0x191919)
+            ? Theme::SelectedIconColor()
             : Theme::IconColor();
 
         if (!RenderContext::DrawSvgIcon(m_rt.Get(), m_items[di].iconName,

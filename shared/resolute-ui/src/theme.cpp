@@ -1,7 +1,9 @@
 #include <resolute/theme.h>
 #include <resolute/animation.h>
+#include <resolute/render.h>
 #include <algorithm>
 #include <cmath>
+#include <cwchar>
 
 namespace rui {
 
@@ -133,9 +135,66 @@ Theme::Mode Theme::s_mode = Theme::Mode::System;
 ColorPalette Theme::s_fromPalette{};
 ColorPalette Theme::s_toPalette{};
 ColorPalette Theme::s_blendedPalette{};
+ColorPalette Theme::s_highContrastPalette{};
 float        Theme::s_transitionT = -1.0f;
 uint32_t     Theme::s_transitionAnimId = 0;
+uint64_t     Theme::s_paletteGeneration = 1;
 Theme::RepaintFn Theme::s_repaintFn = nullptr;
+Theme::HighContrastQueryFn Theme::s_hcQueryFn = nullptr;
+Theme::SysColorQueryFn     Theme::s_sysColorQueryFn = nullptr;
+
+static bool DefaultHighContrastQuery() {
+    HIGHCONTRASTW hc{};
+    hc.cbSize = sizeof(hc);
+    if (!SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0)) {
+        return false;
+    }
+    return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+}
+
+static COLORREF QuerySysColor(int index, Theme::SysColorQueryFn hook) {
+    return hook ? hook(index) : ::GetSysColor(index);
+}
+
+void Theme::RebuildHighContrastPalette() {
+    const COLORREF window        = QuerySysColor(COLOR_WINDOW,        s_sysColorQueryFn);
+    const COLORREF windowText    = QuerySysColor(COLOR_WINDOWTEXT,    s_sysColorQueryFn);
+    const COLORREF highlight     = QuerySysColor(COLOR_HIGHLIGHT,     s_sysColorQueryFn);
+    const COLORREF btnText       = QuerySysColor(COLOR_BTNTEXT,       s_sysColorQueryFn);
+    const COLORREF btnFace       = QuerySysColor(COLOR_BTNFACE,       s_sysColorQueryFn);
+    const COLORREF grayText      = QuerySysColor(COLOR_GRAYTEXT,      s_sysColorQueryFn);
+    const COLORREF hotlight      = QuerySysColor(COLOR_HOTLIGHT,      s_sysColorQueryFn);
+
+    s_highContrastPalette = ColorPalette{
+        window,      // background
+        btnFace,     // surface
+        btnFace,     // surfaceHover (pairs with text/btnText)
+        highlight,   // surfaceActive
+        btnFace,     // toolbar
+        windowText,  // text
+        grayText,    // textSecondary
+        btnText,     // border
+        highlight,   // accent
+        btnFace,     // statusBar
+        btnText,     // statusBarText
+
+        hotlight,    // accentHover
+        highlight,   // accentPressed
+        highlight,   // accentSubtle (selected fill, pairs with COLOR_HIGHLIGHTTEXT)
+
+        windowText,  // success
+        hotlight,    // warning
+        highlight,   // error
+        hotlight,    // info
+
+        window,      // surfaceBase
+        window,      // surfaceLow
+        btnFace,     // surfaceMid
+        btnFace,     // surfaceHigh
+
+        window,      // scrim
+    };
+}
 
 // ── Core ────────────────────────────────────────────────────
 bool Theme::IsDarkMode() {
@@ -151,6 +210,10 @@ bool Theme::IsDarkMode() {
 }
 
 const ColorPalette& Theme::Colors() {
+    if (IsHighContrast()) {
+        RebuildHighContrastPalette();
+        return s_highContrastPalette;
+    }
     if (s_transitionT >= 0.0f && s_transitionT <= 1.0f)
         return s_blendedPalette;
     return s_dark ? DarkPalette : LightPalette;
@@ -201,9 +264,13 @@ void Theme::Toggle() {
     case Mode::Light:  s_mode = Mode::System; s_dark = IsDarkMode();  break;
     case Mode::System: s_mode = Mode::Dark;   s_dark = true;          break;
     }
+    ++s_paletteGeneration;
 }
 
-void Theme::SetDark(bool dark) { s_dark = dark; }
+void Theme::SetDark(bool dark) {
+    s_dark = dark;
+    ++s_paletteGeneration;
+}
 
 void Theme::ApplyToWindow(HWND hwnd) {
     BOOL dark = s_dark ? TRUE : FALSE;
@@ -228,6 +295,22 @@ uint32_t Theme::SecondaryIconColor() {
 uint32_t Theme::AccentIconColor() {
     auto& c = Colors();
     return (GetRValue(c.accent) << 16) | (GetGValue(c.accent) << 8) | GetBValue(c.accent);
+}
+
+COLORREF Theme::SelectedTextColor() {
+    if (IsHighContrast()) {
+        return QuerySysColor(COLOR_HIGHLIGHTTEXT, s_sysColorQueryFn);
+    }
+    return Colors().text;
+}
+
+uint32_t Theme::SelectedIconColor() {
+    const COLORREF cr = SelectedTextColor();
+    return (GetRValue(cr) << 16) | (GetGValue(cr) << 8) | GetBValue(cr);
+}
+
+uint64_t Theme::PaletteGeneration() {
+    return s_paletteGeneration;
 }
 
 // ── Contrast Helpers ────────────────────────────────────────
@@ -336,6 +419,7 @@ void Theme::ApplySystemAccent(std::optional<COLORREF> systemAccent) {
         LightPalette.accentPressed = AdjustLightness(kDefaultLightPalette.accent, -0.12f);
         LightPalette.accentSubtle  = kDefaultLightPalette.accentSubtle;
     }
+    ++s_paletteGeneration;
 }
 
 void Theme::ReadSystemAccent() {
@@ -357,10 +441,47 @@ void Theme::ReadSystemAccent() {
 
 // ── High Contrast ───────────────────────────────────────────
 bool Theme::IsHighContrast() {
-    HIGHCONTRASTW hc{};
-    hc.cbSize = sizeof(hc);
-    SystemParametersInfoW(SPI_GETHIGHCONTRAST, sizeof(hc), &hc, 0);
-    return (hc.dwFlags & HCF_HIGHCONTRASTON) != 0;
+    return s_hcQueryFn ? s_hcQueryFn() : DefaultHighContrastQuery();
+}
+
+void Theme::SetSystemQueryHooks(HighContrastQueryFn hcQuery, SysColorQueryFn sysColorQuery) {
+    s_hcQueryFn = hcQuery;
+    s_sysColorQueryFn = sysColorQuery;
+    RefreshHighContrast();
+}
+
+void Theme::RefreshHighContrast() {
+    if (IsHighContrast()) {
+        if (s_transitionAnimId) {
+            AnimationManager::Instance().Cancel(s_transitionAnimId);
+            s_transitionAnimId = 0;
+        }
+        s_transitionT = -1.0f;
+        RebuildHighContrastPalette();
+    }
+    RenderContext::ClearSvgCache();
+    ++s_paletteGeneration;
+    if (s_repaintFn) {
+        s_repaintFn();
+    }
+}
+
+bool Theme::IsSystemSettingChangeMessage(UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (msg == WM_SYSCOLORCHANGE || msg == WM_THEMECHANGED) {
+        return true;
+    }
+    if (msg == WM_SETTINGCHANGE) {
+        if (wParam == SPI_SETHIGHCONTRAST) {
+            return true;
+        }
+        if (lParam != 0) {
+            const auto* name = reinterpret_cast<const wchar_t*>(lParam);
+            if (wcscmp(name, L"ImmersiveColorSet") == 0) {
+                return true;
+            }
+        }
+    }
+    return false;
 }
 
 float Theme::ScrimOpacity() {
@@ -373,6 +494,9 @@ void Theme::SetRepaintCallback(RepaintFn fn) {
 }
 
 bool Theme::IsTransitioning() {
+    if (IsHighContrast()) {
+        return false;
+    }
     return s_transitionT >= 0.0f && s_transitionT < 1.0f;
 }
 
@@ -393,6 +517,17 @@ void Theme::AnimateToggle(float durationMs) {
         s_transitionAnimId = 0;
     }
 
+    if (IsHighContrast()) {
+        // Advance the underlying mode once, clear any transition state, and repaint
+        // immediately without crossfading over system colours.
+        s_transitionT = -1.0f;
+        Toggle();
+        RebuildHighContrastPalette();
+        RenderContext::ClearSvgCache();
+        if (s_repaintFn) s_repaintFn();
+        return;
+    }
+
     // Snapshot current colors as the "from" palette
     const auto& current = Colors();
     s_fromPalette = current;
@@ -411,6 +546,15 @@ void Theme::AnimateToggle(float durationMs) {
     s_transitionAnimId = AnimationManager::Instance().Animate(
         0.0f, 1.0f, durationMs, ease::OutCubic,
         [](float val, const Animation&) {
+            if (IsHighContrast()) {
+                s_transitionT = -1.0f;
+                if (s_transitionAnimId) {
+                    AnimationManager::Instance().Cancel(s_transitionAnimId);
+                    s_transitionAnimId = 0;
+                }
+                if (s_repaintFn) s_repaintFn();
+                return;
+            }
             s_transitionT = val;
             BlendPalettes(val);
             if (s_repaintFn) s_repaintFn();

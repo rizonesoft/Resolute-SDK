@@ -68,6 +68,18 @@ public:
     static uint32_t SecondaryIconColor();
     static uint32_t AccentIconColor();
 
+    /// Foreground text color for selected/active items (COLOR_HIGHLIGHTTEXT in high contrast,
+    /// Colors().text in normal mode).
+    static COLORREF SelectedTextColor();
+
+    /// Foreground icon color (0xRRGGBB) for selected/active items (COLOR_HIGHLIGHTTEXT in high
+    /// contrast, IconColor() in normal mode).
+    static uint32_t SelectedIconColor();
+
+    /// Monotonically increasing counter incremented on every palette, theme, accent, or
+    /// high-contrast refresh so controls invalidate cached coloured icon bitmaps automatically.
+    static uint64_t PaletteGeneration();
+
     /// Read system accent color from DWM registry and derive variants.
     static void ReadSystemAccent();
 
@@ -85,8 +97,25 @@ public:
     /// falls back to pure white or pure black, whichever achieves higher contrast.
     static COLORREF EnsureContrast(COLORREF fg, COLORREF bg, float minRatio);
 
-    /// Check if Windows High Contrast mode is active.
+    /// Check if Windows High Contrast mode is active (returns false if query fails).
     static bool IsHighContrast();
+
+    /// Query hooks beneath IsHighContrast() and GetSysColor() for deterministic testing
+    /// through the production code path. Pass nullptr to restore live Windows queries.
+    using HighContrastQueryFn = bool(*)();
+    using SysColorQueryFn     = COLORREF(*)(int nIndex);
+    static void SetSystemQueryHooks(HighContrastQueryFn hcQuery, SysColorQueryFn sysColorQuery);
+
+    /// Refresh cached high-contrast state and system-colour palette, cancel any in-flight
+    /// theme crossfade when high contrast is active, clear cached SVGs, bump PaletteGeneration,
+    /// and invoke the registered repaint callback. Consumers should call this on
+    /// IsSystemSettingChangeMessage(...) notifications.
+    static void RefreshHighContrast();
+
+    /// Returns true for Windows messages that signal a high-contrast, system-colour, or
+    /// theme change (WM_SYSCOLORCHANGE, WM_THEMECHANGED, and WM_SETTINGCHANGE for
+    /// SPI_SETHIGHCONTRAST or ImmersiveColorSet).
+    static bool IsSystemSettingChangeMessage(UINT msg, WPARAM wParam, LPARAM lParam);
 
     /// Scrim overlay opacity (0.5 dark, 0.3 light).
     static float ScrimOpacity();
@@ -109,11 +138,16 @@ private:
     static ColorPalette s_fromPalette;
     static ColorPalette s_toPalette;
     static ColorPalette s_blendedPalette;
+    static ColorPalette s_highContrastPalette;
     static float        s_transitionT;
     static uint32_t     s_transitionAnimId;
+    static uint64_t     s_paletteGeneration;
     static RepaintFn    s_repaintFn;
+    static HighContrastQueryFn s_hcQueryFn;
+    static SysColorQueryFn     s_sysColorQueryFn;
 
     static void BlendPalettes(float t);
+    static void RebuildHighContrastPalette();
 };
 
 } // namespace rui

@@ -124,6 +124,7 @@ private:
     int      m_cachedIconSize    = 0;
     uint32_t m_cachedIconColor   = 0;
     uint32_t m_cachedAccentColor = 0;
+    uint64_t m_cachedPaletteGen  = 0;
 
     // ── Animation State ─────────────────────────────────────
     // Hover glow (per-item opacity 0..1)

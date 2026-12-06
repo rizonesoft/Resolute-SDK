@@ -90,11 +90,13 @@ void Toolbar::RebuildIconCache() {
     if (!m_rt) return;
     int sz = IconSize();
     uint32_t color = Theme::IconColor();
-    uint32_t accentColor = Theme::AccentIconColor();
+    uint32_t accentColor = Theme::SelectedIconColor();
+    uint64_t paletteGen = Theme::PaletteGeneration();
 
     bool needsRebuild = (sz != m_cachedIconSize) ||
                         (color != m_cachedIconColor) ||
-                        (accentColor != m_cachedAccentColor);
+                        (accentColor != m_cachedAccentColor) ||
+                        (paletteGen != m_cachedPaletteGen);
     if (!needsRebuild) return;
 
     for (int i = 0; i < kItemCount; i++) {
@@ -126,6 +128,7 @@ void Toolbar::RebuildIconCache() {
     m_cachedIconSize = sz;
     m_cachedIconColor = color;
     m_cachedAccentColor = accentColor;
+    m_cachedPaletteGen = paletteGen;
 }
 
 // ── Layout ──────────────────────────────────────────────────
@@ -377,10 +380,8 @@ void Toolbar::OnPaint() {
     m_rt->CreateSolidColorBrush(ToD2DColor(c.accent), &accentBrush);
     m_rt->CreateSolidColorBrush(ToD2DColor(c.surfaceHover), &hoverBgBrush);
 
-    // Active button text: white in dark mode, dark in light mode
-    D2D1_COLOR_F activeColor = Theme::IsDark()
-        ? D2D1::ColorF(1.0f, 1.0f, 1.0f)
-        : D2D1::ColorF(0.1f, 0.1f, 0.1f);
+    // Active button text: selected foreground token (COLOR_HIGHLIGHTTEXT in high contrast)
+    D2D1_COLOR_F activeColor = ToD2DColor(Theme::SelectedTextColor());
     m_rt->CreateSolidColorBrush(activeColor, &activeBrush);
 
     // ── Items ───────────────────────────────────────────────
@@ -468,7 +469,7 @@ void Toolbar::OnPaint() {
             iconName = CurrentThemeIcon();
 
         uint32_t iconColor = active
-            ? (Theme::IsDark() ? 0xFFFFFF : 0x191919)
+            ? Theme::SelectedIconColor()
             : Theme::IconColor();
 
         if (hasLabel) {
