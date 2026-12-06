@@ -265,7 +265,7 @@ class CheckAllTests(unittest.TestCase):
             "-GateOverridesJson", str(ov),
         ])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("check-all: 13 gate(s) ok, 5 skipped (-SkipBuild)", proc.stdout)
+        self.assertIn("check-all: 13 gate(s) ok, 6 skipped (-SkipBuild)", proc.stdout)
         for g in SKIP_BUILD_GATES:
             self.assertRegex(proc.stdout, rf"{re.escape(g)}\s+skipped\s+0\.0s\s+-SkipBuild")
 
@@ -484,7 +484,7 @@ class CheckAllTests(unittest.TestCase):
             "-GateOverridesJson", str(ov),
         ])
         self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
-        self.assertIn("check-all: 13 gate(s) ok, 5 skipped (-SkipBuild)", good.stdout)
+        self.assertIn("check-all: 13 gate(s) ok, 6 skipped (-SkipBuild)", good.stdout)
         self.assertRegex(good.stdout, r"brand assets\s+ok")
 
     def test_brand_check_fails_when_expected_asset_omitted_or_unexpected(self):

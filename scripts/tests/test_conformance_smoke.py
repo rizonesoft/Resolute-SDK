@@ -102,6 +102,36 @@ def _configure_cmake_tree(
         raise AssertionError(f"cmake configure failed:\n{proc.stdout}\n{proc.stderr}")
 
 
+_HARDENED_PE_CACHE: bytes | None = None
+
+
+def _hardened_pe_bytes() -> bytes:
+    """Build a minimal real hardened PE once per process so C34 passes on synthetic consumers."""
+    global _HARDENED_PE_CACHE
+    if _HARDENED_PE_CACHE is not None:
+        return _HARDENED_PE_CACHE
+    clang = Path(__file__).resolve().parents[2] / "reskit" / "llvm-mingw" / "bin" / "clang++.exe"
+    if not clang.is_file():
+        _HARDENED_PE_CACHE = _CONF_MOD.make_pe(["KERNEL32.dll"])
+        return _HARDENED_PE_CACHE
+    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    with tempfile.TemporaryDirectory(prefix="resolute-hardened-pe-") as td:
+        tmp = Path(td)
+        src = tmp / "stub.cpp"
+        out = tmp / "stub.exe"
+        src.write_text("int main() { return 0; }\n", encoding="utf-8")
+        proc = subprocess.run(
+            [str(clang), "-O2", "-mguard=cf", "-Wl,-Xlink=-cetcompat", str(src), "-o", str(out)],
+            capture_output=True,
+            text=True,
+            creationflags=creationflags,
+        )
+        if proc.returncode != 0 or not out.is_file():
+            raise AssertionError(f"failed to link hardened stub PE:\n{proc.stdout}\n{proc.stderr}")
+        _HARDENED_PE_CACHE = out.read_bytes()
+    return _HARDENED_PE_CACHE
+
+
 def _make_consumer_fixture(
     root: Path,
     *,
@@ -128,12 +158,13 @@ def _make_consumer_fixture(
     (root / "todo" / ".tidy-baseline").write_text(
         f"count: 0\ntarget {tool_name}: 0\n", encoding="utf-8"
     )
+    exe_bytes = _hardened_pe_bytes()
     exe_path = root / exe_rel
     exe_path.parent.mkdir(parents=True, exist_ok=True)
-    exe_path.write_bytes(_CONF_MOD.make_pe(["KERNEL32.dll"]))
+    exe_path.write_bytes(exe_bytes)
     debug_exe_path = root / debug_exe_rel
     debug_exe_path.parent.mkdir(parents=True, exist_ok=True)
-    debug_exe_path.write_bytes(_CONF_MOD.make_pe(["KERNEL32.dll"]))
+    debug_exe_path.write_bytes(exe_bytes)
 
     (root / "build" / "release").mkdir(parents=True, exist_ok=True)
     if configure_cmake:
