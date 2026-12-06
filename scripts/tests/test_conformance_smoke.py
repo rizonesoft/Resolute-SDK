@@ -112,22 +112,28 @@ def _hardened_pe_bytes() -> bytes:
         return _HARDENED_PE_CACHE
     clang = Path(__file__).resolve().parents[2] / "reskit" / "llvm-mingw" / "bin" / "clang++.exe"
     if not clang.is_file():
-        _HARDENED_PE_CACHE = _CONF_MOD.make_pe(["KERNEL32.dll"])
-        return _HARDENED_PE_CACHE
+        raise AssertionError(f"pinned compiler missing for hardened stub PE fixture: {clang}")
     creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
     with tempfile.TemporaryDirectory(prefix="resolute-hardened-pe-") as td:
         tmp = Path(td)
         src = tmp / "stub.cpp"
         out = tmp / "stub.exe"
         src.write_text("int main() { return 0; }\n", encoding="utf-8")
-        proc = subprocess.run(
+        proc = subprocess.Popen(
             [str(clang), "-O2", "-mguard=cf", "-Wl,-Xlink=-cetcompat", str(src), "-o", str(out)],
-            capture_output=True,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             text=True,
             creationflags=creationflags,
         )
+        try:
+            stdout, stderr = proc.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            _kill_tree(proc.pid)
+            proc.communicate()
+            raise AssertionError(f"timed out linking hardened stub PE with {clang}")
         if proc.returncode != 0 or not out.is_file():
-            raise AssertionError(f"failed to link hardened stub PE:\n{proc.stdout}\n{proc.stderr}")
+            raise AssertionError(f"failed to link hardened stub PE:\n{stdout}\n{stderr}")
         _HARDENED_PE_CACHE = out.read_bytes()
     return _HARDENED_PE_CACHE
 

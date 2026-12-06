@@ -47,6 +47,7 @@ SKIP_BUILD_GATES = {
     "tidy ratchet",
     "tests debug",
     "tests release",
+    "hardening",
 }
 
 
