@@ -1180,8 +1180,28 @@ TEST_CASE("Chart axis labels handle locale, midnight rollover, DST repeated hour
     longB.points = {{kBaseTimeMs, 30.0}, {kBaseTimeMs + 60000, 50.0}};
     narrowLegend.AddSeries(longA);
     narrowLegend.AddSeries(longB);
-    RenderChartOffscreen(narrowLegend, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
+    const auto narrowBase = RenderChartOffscreen(narrowLegend, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
     REQUIRE(narrowLegend.LastLegendItemCount() == 2);
+    const auto& slots = narrowLegend.LastLegendSlots();
+    REQUIRE(slots.size() == 2);
+    REQUIRE(slots[0].truncated);
+    REQUIRE(slots[1].truncated);
+
+    // Hovering a truncated legend slot displays a full-text tooltip and paints the tooltip pill.
+    const int s0x = static_cast<int>(std::round((slots[0].bounds.left + slots[0].bounds.right) * 0.5f));
+    const int s0y = static_cast<int>(std::round((slots[0].bounds.top + slots[0].bounds.bottom) * 0.5f));
+    SendMessageW(narrowLegend.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(s0x, s0y));
+    REQUIRE(narrowLegend.ActiveLegendTooltip().find(L"Arbeitsspeicher Auslastung (Privat)") != std::wstring::npos);
+    const auto narrowTip = RenderChartOffscreen(narrowLegend, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
+    REQUIRE(DiffPixelCount(narrowBase, narrowTip) > 50);
+
+    const int s1x = static_cast<int>(std::round((slots[1].bounds.left + slots[1].bounds.right) * 0.5f));
+    const int s1y = static_cast<int>(std::round((slots[1].bounds.top + slots[1].bounds.bottom) * 0.5f));
+    SendMessageW(narrowLegend.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(s1x, s1y));
+    REQUIRE(narrowLegend.ActiveLegendTooltip().find(L"Zugesicherter Virtueller Speicher") != std::wstring::npos);
+
+    SendMessageW(narrowLegend.Handle(), WM_MOUSELEAVE, 0, 0);
+    REQUIRE(narrowLegend.ActiveLegendTooltip().empty());
 }
 
 // ── 9. Offscreen goldens + independent oracles + mutation proof ─

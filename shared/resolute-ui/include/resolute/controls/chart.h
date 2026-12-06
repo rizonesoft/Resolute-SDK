@@ -79,6 +79,12 @@ struct ChartAxisLabel {
     bool         isDateRollover = false;
 };
 
+struct ChartLegendSlot {
+    std::wstring fullText;
+    D2D1_RECT_F  bounds{};
+    bool         truncated = false;
+};
+
 struct ChartPlotMetrics {
     D2D1_RECT_F plotRect{};
     int64_t     minTimestampMs = 0;
@@ -149,6 +155,8 @@ public:
     const std::vector<ChartAxisLabel>& LastXAxisLabels() const { return m_lastXLabels; }
     const std::vector<ChartAxisLabel>& LastYAxisLabels() const { return m_lastYLabels; }
     int                                LastLegendItemCount() const { return m_lastLegendItemCount; }
+    const std::vector<ChartLegendSlot>& LastLegendSlots() const { return m_lastLegendSlots; }
+    std::wstring                       ActiveLegendTooltip() const;
 
     // ── Reduced Motion ──────────────────────────────────────────
     using ReducedMotionQueryFn = bool(*)();
@@ -194,8 +202,9 @@ private:
     std::vector<ChartSeries>    m_series;
     ChartTimeConfig             m_timeConfig;
     ChartPlotMetrics            m_lastMetrics;
-    std::vector<ChartAxisLabel> m_lastXLabels;
-    std::vector<ChartAxisLabel> m_lastYLabels;
+    std::vector<ChartAxisLabel>  m_lastXLabels;
+    std::vector<ChartAxisLabel>  m_lastYLabels;
+    std::vector<ChartLegendSlot> m_lastLegendSlots;
 
     int64_t m_timeWindowMs  = 300000;  // 5 minutes default
     int64_t m_customStartMs = 0;
@@ -211,8 +220,9 @@ private:
     int      m_formatDpi         = 0;
     int      m_focusedSeries     = -1;
     int      m_focusedPoint      = -1;
-    int      m_hoveredSeries     = -1;
-    int      m_hoveredPoint      = -1;
+    int      m_hoveredSeries       = -1;
+    int      m_hoveredPoint        = -1;
+    int      m_hoveredLegendIndex  = -1;
     int      m_animSeriesIndex   = -1;
     int      m_lastPlotWidthPx   = 0;
     int      m_lastLegendItemCount = 0;

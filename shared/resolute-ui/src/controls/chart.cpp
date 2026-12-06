@@ -746,9 +746,11 @@ void Chart::ClearSeries() {
     m_series.clear();
     m_focusedSeries = -1;
     m_focusedPoint  = -1;
-    m_hoveredSeries = -1;
-    m_hoveredPoint  = -1;
-    m_hasHover      = false;
+    m_hoveredSeries      = -1;
+    m_hoveredPoint       = -1;
+    m_hoveredLegendIndex = -1;
+    m_hasHover           = false;
+    m_lastLegendSlots.clear();
     m_lastMetrics.valid = false;
     if (m_uiaProvider) {
         m_uiaProvider->ClearChildren();
@@ -1187,6 +1189,15 @@ ChartReadout Chart::ActiveReadout() const {
     return {};
 }
 
+std::wstring Chart::ActiveLegendTooltip() const {
+    if (m_hoveredLegendIndex >= 0 &&
+        m_hoveredLegendIndex < static_cast<int>(m_lastLegendSlots.size()) &&
+        m_lastLegendSlots[static_cast<size_t>(m_hoveredLegendIndex)].truncated) {
+        return m_lastLegendSlots[static_cast<size_t>(m_hoveredLegendIndex)].fullText;
+    }
+    return {};
+}
+
 // ── UIA Helpers ─────────────────────────────────────────────────
 
 std::wstring Chart::UiaRootValue() const {
@@ -1324,6 +1335,30 @@ void Chart::FocusSeries(int seriesIndex) {
 
 void Chart::UpdateHoverAt(int x, int y) {
     m_hoverPos = {x, y};
+
+    // Check truncated legend slots first so hovering an ellipsized name shows its full-text tooltip.
+    const float hfx = static_cast<float>(x);
+    const float hfy = static_cast<float>(y);
+    int hitLegend = -1;
+    for (int i = 0; i < static_cast<int>(m_lastLegendSlots.size()); ++i) {
+        const auto& slot = m_lastLegendSlots[static_cast<size_t>(i)];
+        if (slot.truncated &&
+            hfx >= slot.bounds.left && hfx <= slot.bounds.right &&
+            hfy >= slot.bounds.top && hfy <= slot.bounds.bottom) {
+            hitLegend = i;
+            break;
+        }
+    }
+    if (hitLegend >= 0) {
+        m_hoveredLegendIndex = hitLegend;
+        m_hasHover           = false;
+        m_hoveredSeries      = -1;
+        m_hoveredPoint       = -1;
+        Repaint();
+        return;
+    }
+    m_hoveredLegendIndex = -1;
+
     int64_t startMs = 0, endMs = 0;
     double minVal = 0.0, maxVal = 1.0;
     D2D1_RECT_F plot = D2D1::RectF(0, 0, 0, 0);
@@ -1532,6 +1567,7 @@ void Chart::OnPaint() {
 
     m_lastDrawnPoints     = 0;
     m_lastLegendItemCount = 0;
+    m_lastLegendSlots.clear();
     m_lastXLabels.clear();
     m_lastYLabels.clear();
 
@@ -1633,6 +1669,7 @@ void Chart::OnPaint() {
             return Dpi::ScaleF(48.0f, m_dpi);
         };
 
+        std::vector<std::wstring> fullLabels(static_cast<size_t>(nSeries));
         std::vector<std::wstring> labels(static_cast<size_t>(nSeries));
         std::vector<float>        widths(static_cast<size_t>(nSeries), 0.0f);
         float totalNaturalW = 0.0f;
@@ -1645,8 +1682,9 @@ void Chart::OnPaint() {
                 fullLabel += L"  ";
                 fullLabel += FormatValue(series.points[static_cast<size_t>(last)].value, EffectiveUnit(s));
             }
-            labels[static_cast<size_t>(s)] = std::move(fullLabel);
-            widths[static_cast<size_t>(s)] = measureText(labels[static_cast<size_t>(s)]);
+            fullLabels[static_cast<size_t>(s)] = fullLabel;
+            labels[static_cast<size_t>(s)]     = std::move(fullLabel);
+            widths[static_cast<size_t>(s)]     = measureText(labels[static_cast<size_t>(s)]);
             totalNaturalW += swatchW + gap + widths[static_cast<size_t>(s)] + 2.0f;
             if (s > 0) totalNaturalW += itemGap;
         }
@@ -1720,6 +1758,9 @@ void Chart::OnPaint() {
                                m_captionFmt.Get(), tr, m_solidBrush.Get());
             }
 
+            const D2D1_RECT_F slotRc = D2D1::RectF(lx, ly, lx + swatchW + gap + maxTextW, ly + legendRowH);
+            const bool isTruncated = (maxTextW < naturalTextW) || (label != fullLabels[static_cast<size_t>(s)]);
+            m_lastLegendSlots.push_back(ChartLegendSlot{fullLabels[static_cast<size_t>(s)], slotRc, isTruncated});
             ++m_lastLegendItemCount;
             lx += swatchW + gap + maxTextW + compactGap;
         }
@@ -2147,6 +2188,49 @@ void Chart::OnPaint() {
         m_rt->PopAxisAlignedClip();
     }
 
+    // ── Truncated Legend Full-Text Tooltip (DESIGN.md §4) ───────
+    if (m_captionFmt && m_hoveredLegendIndex >= 0 &&
+        m_hoveredLegendIndex < static_cast<int>(m_lastLegendSlots.size()) &&
+        m_lastLegendSlots[static_cast<size_t>(m_hoveredLegendIndex)].truncated) {
+        const auto& slot = m_lastLegendSlots[static_cast<size_t>(m_hoveredLegendIndex)];
+        const float tipPad = Dpi::ScaleF(6.0f, m_dpi);
+        const float maxTipW = (std::max)(Dpi::ScaleF(40.0f, m_dpi), size.width - padOuter * 2.0f - tipPad * 2.0f);
+        float tipTextW = maxTipW;
+        float tipTextH = Dpi::ScaleF(16.0f, m_dpi);
+        ComPtr<IDWriteTextLayout> tipLayout;
+        if (RenderContext::DWrite() &&
+            SUCCEEDED(RenderContext::DWrite()->CreateTextLayout(
+                slot.fullText.c_str(), static_cast<UINT32>(slot.fullText.size()),
+                m_captionFmt.Get(), maxTipW, Dpi::ScaleF(48.0f, m_dpi), &tipLayout))) {
+            DWRITE_TEXT_METRICS tm{};
+            if (SUCCEEDED(tipLayout->GetMetrics(&tm))) {
+                tipTextW = (std::min)(maxTipW, std::ceil(tm.widthIncludingTrailingWhitespace) + 2.0f);
+                tipTextH = std::ceil(tm.height) + 2.0f;
+            }
+        }
+        const float boxW = tipTextW + tipPad * 2.0f;
+        const float boxH = tipTextH + tipPad;
+        float tx = slot.bounds.left;
+        if (tx + boxW > size.width - padOuter) tx = size.width - padOuter - boxW;
+        if (tx < padOuter) tx = padOuter;
+        const float ty = slot.bounds.bottom + Dpi::ScaleF(2.0f, m_dpi);
+        const D2D1_RECT_F tipRc = D2D1::RectF(tx, ty, tx + boxW, (std::min)(size.height - padOuter, ty + boxH));
+        const D2D1_ROUNDED_RECT tipRounded = D2D1::RoundedRect(tipRc, cardR, cardR);
+        m_solidBrush->SetColor(ToD2DColor(c.surfaceHigh));
+        m_rt->FillRoundedRectangle(tipRounded, m_solidBrush.Get());
+        m_solidBrush->SetColor(ToD2DColor(c.border, highContrast ? 1.0f : 0.85f));
+        m_rt->DrawRoundedRectangle(tipRounded, m_solidBrush.Get(), 1.0f);
+        m_solidBrush->SetColor(ToD2DColor(c.text));
+        m_captionFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        m_captionFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        m_captionFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+        const D2D1_RECT_F tipTextRc = D2D1::RectF(
+            tipRc.left + tipPad, tipRc.top + tipPad * 0.5f,
+            tipRc.right - tipPad, tipRc.bottom - tipPad * 0.5f);
+        m_rt->DrawText(slot.fullText.c_str(), static_cast<UINT32>(slot.fullText.size()),
+                       m_captionFmt.Get(), tipTextRc, m_solidBrush.Get());
+    }
+
     // ── Keyboard Focus Ring (DESIGN.md §9: 2px accent ring with 1px offset) ──
     if (m_hasFocus) {
         const float focusOff = Dpi::ScaleF(1.0f, m_dpi);
@@ -2259,9 +2343,10 @@ LRESULT CALLBACK Chart::ChartProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_MOUSELEAVE:
-        self->m_hasHover      = false;
-        self->m_hoveredSeries = -1;
-        self->m_hoveredPoint  = -1;
+        self->m_hasHover           = false;
+        self->m_hoveredSeries      = -1;
+        self->m_hoveredPoint       = -1;
+        self->m_hoveredLegendIndex = -1;
         self->Repaint();
         return 0;
     case WM_SETTINGCHANGE:
