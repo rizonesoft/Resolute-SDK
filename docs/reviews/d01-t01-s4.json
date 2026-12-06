@@ -1,0 +1,110 @@
+{
+  "ref": "D01 T01 \u00a74",
+  "title": "House-Style Contract Moved From Resolute",
+  "implementation_sha": "3d0cbbdad8ec0cea6fc07e7706bd0f4c35f003a3",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 2,
+      "report": "docs/reviews/01-design/D01-T01-s4.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "reskit\\cmake\\bin\\ctest.exe --preset debug -L housestyle -> 6/6 passed",
+    "reskit\\cmake\\bin\\ctest.exe --preset release -L housestyle -> 6/6 passed",
+    "live numeric mismatch (Sidebar::BASE_WIDTH 200 -> 201) -> FAILED exit 8 showing 201 == 200; restored -> 5/5 passed",
+    "Resolute b5a1fb77 (sdk.json=3d0cbbd): sdk.ps1 -Check -> ok, todo-claims.py -> 119/119 hold, ctest debug -> 31/31 passed",
+    "python scripts/design-lint.py -> exit 0",
+    "gates.yml 47682054747 -> passed (all 20 gates)"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s4.md",
+    "verdict": "complete",
+    "candidate": "3d0cbbdad8ec0cea6fc07e7706bd0f4c35f003a3",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 2,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s4.md",
+    "candidate": "d9e2a3a3cb99a6ad5572dca4ea47b0acf225390d",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "d9e2a3a3cb99a6ad5572dca4ea47b0acf225390d",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 3,
+  "pass_cap": 33
+}

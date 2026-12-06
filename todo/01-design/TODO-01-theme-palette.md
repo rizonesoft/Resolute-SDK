@@ -35,7 +35,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 1 | §1 | Palette values in the theme | -- | [x] |
 | 2 | §2 | Contrast floor test for token pairs | §1 | [x] |
 | 3 | §3 | Rendered goldens re-captured | §1, D00 T01 §3 | [x] |
-| 4 | §4 | House-style contract moved from Resolute | D00 T01 §3 | [ ] |
+| 4 | §4 | House-style contract moved from Resolute | D00 T01 §3 | [x] |
 | 5 | §5 | Chart control for values over time | §1 | [ ] |
 | 6 | §6 | Tool window layout as one shared control | §1 | [ ] |
 | 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [ ] |
@@ -146,6 +146,9 @@ The offscreen render goldens pin what each control looks like per theme and scal
 - [x] Commit: `design: the house-style contract lives with the controls it describes`
 
 **Test checkpoint:** Rebuild `debug` and `release`, run `reskit\cmake\bin\ctest.exe --preset debug -L housestyle -V` and `reskit\cmake\bin\ctest.exe --preset release -L housestyle -V` verifying all named cases (including committed duplicate-row and malformed-value regression tests) execute and pass, prove the live numeric mismatch check (`Sidebar::BASE_WIDTH` `200` -> `201` failing showing `201 == 200`, then restoring original bytes and rerunning green), push SDK implementation + `CHANGELOG.md` commit, and commit + verify Resolute's pinned `sdk.json` migration (`pwsh scripts/sdk.ps1 -Check`, build, `ctest`, `python scripts/todo-claims.py`).
+
+> **Verified:** 2026-12-06 | §4 | 3d0cbbdad8ec0cea6fc07e7706bd0f4c35f003a3
+> **Review:** `docs/reviews/d01-t01-s4.json`
 
 ## 5. Chart Control for Values Over Time
 
