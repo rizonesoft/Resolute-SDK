@@ -36,7 +36,7 @@ Sections: 12 | Checklist items: 63
 
 ### Phase 2: The design in code
 
-Sections: 11 | Checklist items: 51
+Sections: 12 | Checklist items: 53
 
 | Status | Reference   | Deliverable                                         | Needs                         | Items |
 | ------ | ----------- | --------------------------------------------------- | ----------------------------- | ----- |
@@ -48,9 +48,10 @@ Sections: 11 | Checklist items: 51
 | [ ]    | D01 T01 §7  | Control Lifetime, Re-entrancy, and Safety Hardening | windows-host                  | 6     |
 | [ ]    | D01 T01 §8  | Control Interaction, A11y, and Rendering Fixes      | windows-host, display-session | 5     |
 | [x]    | D01 T01 §9  | High Contrast System-Colour Palette Override        | windows-host                  | 4     |
-| [ ]    | D01 T01 §5  | Chart Control for Values Over Time                  | windows-host, display-session | 8     |
+| [x]    | D01 T01 §5  | Chart Control for Values Over Time                  | windows-host, display-session | 8     |
 | [ ]    | D01 T01 §10 | Adjacent-Pixel Inline-Edit Contrast Test            | windows-host                  | 2     |
 | [ ]    | D01 T01 §11 | In-Memory Golden Geometry Unit Tests                | windows-host                  | 2     |
+| [ ]    | D01 T01 §12 | Chart Headful UIA SetFocus and Review-Record Check  | windows-host, display-session | 2     |
 
 ### Phase 3: The framework
 
@@ -131,6 +132,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 17/83 verified sections, 13 ready to run now.
+Progress: 18/84 verified sections, 13 ready to run now.
 
-Checklist: 99/461 items completed (includes Commit items).
+Checklist: 99/463 items completed (includes Commit items).

@@ -36,13 +36,14 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 2 | §2 | Contrast floor test for token pairs | §1 | [x] |
 | 3 | §3 | Rendered goldens re-captured | §1, D00 T01 §3 | [x] |
 | 4 | §4 | House-style contract moved from Resolute | D00 T01 §3 | [x] |
-| 5 | §5 | Chart control for values over time | §1, §9 | [ ] |
+| 5 | §5 | Chart control for values over time | §1, §9 | [x] |
 | 6 | §6 | Tool window layout as one shared control | §1 | [ ] |
 | 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [ ] |
 | 8 | §8 | Control interaction, a11y, and rendering fixes | §1, D00 T01 §3 | [ ] |
 | 9 | §9 | High contrast system-colour palette override | §1 | [x] |
 | 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [ ] |
 | 11 | §11 | In-memory golden geometry unit tests | §3 | [ ] |
+| 12 | §12 | Chart headful UIA SetFocus and review-record check | §5 | [ ] |
 
 ## 1. Palette Values in the Theme
 
@@ -180,6 +181,9 @@ MemBoost and Firemin both show memory use over time, and the operator asked for 
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L chart` passes, with goldens for both themes and scales, and fails when a series value is changed.
 
+> **Verified:** 2026-12-06 | §5 | d22c6bc73d284acec406f8f0ae21176e0294c891
+> **Review:** `docs/reviews/d01-t01-s5.json`
+
 ## 6. Tool Window Layout as One Shared Control
 
 `DESIGN.md` section 16 makes every tool's window the same arrangement: sidebar, content header with actions, content, status bar. Seven tools chose it on 2026-11-15. Built once here as a host a tool fills with its sections, so no tool assembles it by hand and the eighty windows cannot drift.
@@ -312,6 +316,23 @@ Filed from `D01 T01 §3` Completion Review (`docs/reviews/01-design/D01-T01-s3.m
 - [ ] Commit: `tests: add in-memory golden geometry unit tests for read-only sandboxes`
 
 **Test checkpoint:** `python -m unittest scripts/tests/test_golden_geometry_check.py -v` passes with both in-memory and CLI test classes green.
+
+## 12. Chart Headful UIA SetFocus and Review-Record Check
+
+Filed from `D01 T01 §5` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s5.md`): verify the cleaned review history in `docs/reviews/01-design/D01-T01-s5.md` and add a headful-tier UIA `IUIAutomationElement::SetFocus()` test on `Chart` series children (so `UIAutomationCore`'s foreground activation is exercised in the headful focus-guard tier while default headless tests remain focus-safe).
+
+**Phase:** 2
+**Needs:** windows-host, display-session
+**Surface:** no
+
+**Build order:**
+
+1. Add a `[ui][chart][headful]` test case in `tests/chart_test.cpp` (or `tests/ui_headful_test.cpp`) exercising `IUIAutomationElement::SetFocus()` on a non-selected `Chart` series child and asserting `GetFocusedElement` / `FocusedSeriesIndex()` and value update. Done when: Debug and Release `-L headful` and `-L chart` pass with zero focus-guard violations.
+
+- [ ] Add a headful-tier UIA `SetFocus()` regression for `Chart` series children verifying `IUIAutomationElement::SetFocus()` selects the target series and updates UIA focus/value without default-tier foreground violations. Done when: `ctest --preset debug -L chart` and `-L headful` pass cleanly in Debug and Release. Cheaper substitute: skipping real `IUIAutomationElement::SetFocus()` coverage in headful tier.
+- [ ] Commit: `test(ui): add headful UIA SetFocus coverage for Chart series children`
+
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L chart` and `-L headful` pass in Debug and Release.
 
 ## Verification
 
