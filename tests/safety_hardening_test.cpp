@@ -490,9 +490,11 @@ TEST_CASE("Audit #7: ListView SetItemCount clamps selection, scroll, and edit st
     REQUIRE(lv.SelectedIndex() == 0);
     REQUIRE(selCmdCount == selBeforeKey + 1);
     REQUIRE(editCmdCount == 0);
-    // Next click on row 0 selects without triggering stale slow-double-click edit on removed row 2.
-    SendMessageW(lv.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 46));
-    REQUIRE(lv.SelectedIndex() == 0);
+    // Next click on row 1 delivers IDC_LISTVIEW_SELECT and selects row 1 without triggering stale edit on removed row 2.
+    const int selBeforeClick = selCmdCount;
+    SendMessageW(lv.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 74));
+    REQUIRE(lv.SelectedIndex() == 1);
+    REQUIRE(selCmdCount == selBeforeClick + 1);
     REQUIRE_FALSE(lv.IsEditing());
     REQUIRE(editCmdCount == 0);
 
@@ -525,8 +527,10 @@ TEST_CASE("Audit #7: ListView SetItemCount clamps selection, scroll, and edit st
     SendMessageW(lv.Handle(), WM_KEYDOWN, VK_UP, 0);
     REQUIRE(lv.SelectedIndex() == 0);
     REQUIRE(selCmdCount == gridSelBeforeKey + 1);
-    SendMessageW(lv.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(48, 40));
-    REQUIRE(lv.SelectedIndex() == 0);
+    const int gridSelBeforeClick = selCmdCount;
+    SendMessageW(lv.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(144, 40));
+    REQUIRE(lv.SelectedIndex() == 1);
+    REQUIRE(selCmdCount == gridSelBeforeClick + 1);
     REQUIRE_FALSE(lv.IsEditing());
     REQUIRE(editCmdCount == 0);
 
