@@ -68,18 +68,11 @@ const char* Toolbar::CurrentThemeIcon() const {
 
 // ── Create ──────────────────────────────────────────────────
 void Toolbar::Create(HWND parent, HINSTANCE hInst, int id) {
-    if (m_windowAlive) {
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        // Route replacement through WM_NCDESTROY teardown.
+        DestroyWindow(m_hwnd);
+    } else if (m_windowAlive) {
         *m_windowAlive = false;
-    }
-    if (m_hwnd) {
-        HWND old = m_hwnd;
-        m_hwnd = nullptr;
-        if (m_tooltipTimer) {
-            KillTimer(old, m_tooltipTimer);
-            m_tooltipTimer = 0;
-        }
-        SetWindowLongPtrW(old, GWLP_USERDATA, 0);
-        if (IsWindow(old)) DestroyWindow(old);
     }
     m_windowAlive = std::make_shared<bool>(true);
     m_parent = parent;

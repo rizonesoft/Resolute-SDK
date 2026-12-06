@@ -13,7 +13,7 @@ bool AnimationManager::EnsureUiThread(bool bindIfUnset) {
     const DWORD tid = GetCurrentThreadId();
     DWORD expected = m_uiThreadId.load(std::memory_order_acquire);
     if (expected == 0) {
-        if (!bindIfUnset) return true;
+        if (!bindIfUnset) return false;
         if (m_uiThreadId.compare_exchange_strong(expected, tid, std::memory_order_acq_rel)) {
             return true;
         }
@@ -55,9 +55,9 @@ int AnimationManager::ComputeCountOnUiThread() const {
             if (!Dropped((*m_activeTicking)[j])) ++count;
         }
     }
-    for (const auto& added : m_animations) {
-        if (!Dropped(added)) ++count;
-    }
+    // Newly queued animations in m_animations were added after any CancelAll()
+    // and unconditionally survive into the next frame.
+    count += static_cast<int>(m_animations.size());
     return count;
 }
 
@@ -92,10 +92,11 @@ void AnimationManager::Stop() {
     m_animations.clear();
     if (m_ticking) {
         m_cancelAll = true;
+        m_releaseUiThreadAfterTick = true;
     } else {
+        SyncLiveCount();
         m_uiThreadId.store(0, std::memory_order_release);
     }
-    SyncLiveCount();
 }
 
 void CALLBACK AnimationManager::TimerCallback(HWND, UINT, UINT_PTR, DWORD) {
@@ -151,6 +152,10 @@ void AnimationManager::TickAll(float dt) {
                 self->m_deadOwners.clear();
                 self->m_cancelAll        = false;
                 self->SyncLiveCount();
+                if (self->m_releaseUiThreadAfterTick) {
+                    self->m_releaseUiThreadAfterTick = false;
+                    self->m_uiThreadId.store(0, std::memory_order_release);
+                }
             }
         }
     } tickGuard{this};
@@ -161,14 +166,12 @@ void AnimationManager::TickAll(float dt) {
         auto& anim         = ticking[i];
         if (Dropped(anim)) continue;
         if (anim.Step(dt)) {
-            SyncLiveCount();
             if (anim.onUpdate) anim.onUpdate(anim.current, anim);
             // The update may have torn its own owner down: its completion
             // must not run against it (independent review of D00 T02 §7).
             if (Dropped(anim)) continue;
             if (anim.finished) {
                 m_activeInComplete = true;
-                SyncLiveCount();
                 if (anim.onComplete) anim.onComplete();
                 continue;
             }
@@ -194,6 +197,10 @@ void AnimationManager::TickAll(float dt) {
     m_deadOwners.clear();
     m_cancelAll = false;
     SyncLiveCount();
+    if (m_releaseUiThreadAfterTick) {
+        m_releaseUiThreadAfterTick = false;
+        m_uiThreadId.store(0, std::memory_order_release);
+    }
 }
 
 bool AnimationManager::Dropped(const Animation& a) const {
@@ -332,7 +339,7 @@ bool AnimationManager::IsAnimating() const {
 
 int AnimationManager::Count() const {
     const DWORD uiTid = m_uiThreadId.load(std::memory_order_acquire);
-    if (uiTid == 0 || uiTid == GetCurrentThreadId()) {
+    if (uiTid != 0 && uiTid == GetCurrentThreadId()) {
         return ComputeCountOnUiThread();
     }
     return m_liveCount.load(std::memory_order_acquire);

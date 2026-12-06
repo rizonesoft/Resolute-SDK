@@ -111,34 +111,65 @@ TEST_CASE("Audit #1: Sidebar, ListView, and Toolbar enforce unique ownership and
             sb.get(), 0.0f, 1.0f, 200.0f, rui::ease::Linear,
             [&](float, const rui::Animation&) { ++deadCallbacks; });
 
-        // Obtain root and child UIA providers before destroying Sidebar.
-        ComPtr<IRawElementProviderFragmentRoot> rootProv;
-        LRESULT objRes = SendMessageW(sbHwnd, WM_GETOBJECT, 0, static_cast<LPARAM>(UiaRootObjectId));
-        (void)objRes;
+        // Obtain root and child UIA providers BEFORE destroying Sidebar and require both!
         ComPtr<IUIAutomation> uia;
+        REQUIRE(SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))));
+        REQUIRE(uia != nullptr);
         ComPtr<IUIAutomationElement> sbElem;
+        REQUIRE(SUCCEEDED(uia->ElementFromHandle(sbHwnd, &sbElem)));
+        REQUIRE(sbElem != nullptr);
+        ComPtr<IUIAutomationTreeWalker> walker;
+        REQUIRE(SUCCEEDED(uia->get_ControlViewWalker(&walker)));
+        REQUIRE(walker != nullptr);
         ComPtr<IUIAutomationElement> firstChild;
-        if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) && uia) {
-            if (SUCCEEDED(uia->ElementFromHandle(sbHwnd, &sbElem)) && sbElem) {
-                ComPtr<IUIAutomationTreeWalker> walker;
-                if (SUCCEEDED(uia->get_ControlViewWalker(&walker)) && walker) {
-                    walker->GetFirstChildElement(sbElem.Get(), &firstChild);
-                }
-            }
-        }
+        REQUIRE(SUCCEEDED(walker->GetFirstChildElement(sbElem.Get(), &firstChild)));
+        REQUIRE(firstChild != nullptr);
 
         sb.reset();
         REQUIRE_FALSE(IsWindow(sbHwnd));
         rui::AnimationManager::Instance().Flush();
         REQUIRE(deadCallbacks == 0);
 
-        // Retained UIA element after teardown must fail cleanly (no UAF).
-        if (firstChild) {
+        // Both retained root and child UIA providers must fail with static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE) after teardown.
+        {
             BSTR nm = nullptr;
-            const HRESULT hr = firstChild->get_CurrentName(&nm);
+            const HRESULT hrChild = firstChild->get_CurrentName(&nm);
             if (nm) SysFreeString(nm);
-            REQUIRE(FAILED(hr));
+            REQUIRE(hrChild == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
         }
+        {
+            BSTR nm = nullptr;
+            const HRESULT hrRoot = sbElem->get_CurrentName(&nm);
+            if (nm) SysFreeString(nm);
+            REQUIRE(hrRoot == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
+        }
+    }
+
+    // 1b. Calling Sidebar::Create() twice routes old HWND through WM_NCDESTROY and disconnects old UIA provider.
+    {
+        rui::Sidebar sb;
+        sb.Create(host.hwnd, GetModuleHandleW(nullptr), 6009);
+        HWND firstHwnd = sb.Handle();
+        REQUIRE(firstHwnd != nullptr);
+        ComPtr<IUIAutomation> uia;
+        REQUIRE(SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))));
+        ComPtr<IUIAutomationElement> oldElem;
+        REQUIRE(SUCCEEDED(uia->ElementFromHandle(firstHwnd, &oldElem)));
+        REQUIRE(oldElem != nullptr);
+        ComPtr<IUIAutomationTreeWalker> walker;
+        REQUIRE(SUCCEEDED(uia->get_ControlViewWalker(&walker)));
+        ComPtr<IUIAutomationElement> oldChild;
+        REQUIRE(SUCCEEDED(walker->GetFirstChildElement(oldElem.Get(), &oldChild)));
+        REQUIRE(oldChild != nullptr);
+
+        sb.Create(host.hwnd, GetModuleHandleW(nullptr), 6009);
+        REQUIRE_FALSE(IsWindow(firstHwnd));
+        REQUIRE(sb.Handle() != nullptr);
+        REQUIRE(sb.Handle() != firstHwnd);
+        BSTR nm = nullptr;
+        const HRESULT hrOld = oldChild->get_CurrentName(&nm);
+        if (nm) SysFreeString(nm);
+        REQUIRE(hrOld == static_cast<HRESULT>(UIA_E_ELEMENTNOTAVAILABLE));
     }
 
     // 2. HWND destroyed BEFORE wrapper (with pending animation) -> Handle() becomes nullptr, animations cancelled.
@@ -276,7 +307,7 @@ TEST_CASE("Audit #2: Synchronous notifications and modal returns survive destruc
     REQUIRE(host.ready);
     st.parentHwnd = host.hwnd;
 
-    // 1. Sidebar destroyed inside WM_COMMAND during mouse click.
+    // 1. Sidebar destroyed inside WM_COMMAND during mouse click AND via public Select(idx, true).
     st.sb = std::make_unique<rui::Sidebar>();
     st.sb->Create(host.hwnd, GetModuleHandleW(nullptr), 6101);
     st.sb->UpdateDpi(96);
@@ -284,6 +315,14 @@ TEST_CASE("Audit #2: Synchronous notifications and modal returns survive destruc
     st.destroySbOnCmd = true;
     // Click item 1 (header 44px + row0 40px + mid row1 20px = 104px)
     SendMessageW(st.sb->Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 104));
+    REQUIRE(st.sb == nullptr);
+
+    // Public Sidebar::Select(1, true) destroying wrapper inside WM_COMMAND must NOT repaint freed this.
+    st.sb = std::make_unique<rui::Sidebar>();
+    st.sb->Create(host.hwnd, GetModuleHandleW(nullptr), 6101);
+    st.sb->UpdateDpi(96);
+    st.sb->Resize(0, 0, 200, 400);
+    st.sb->Select(1, true);
     REQUIRE(st.sb == nullptr);
 
     // 2. ListView row-click while editing: parent destroys ListView inside IDC_LISTVIEW_EDITED.
@@ -448,9 +487,24 @@ TEST_CASE("Audit #7: ListView SetItemCount clamps selection, scroll, and edit st
 
 // ── Audit #18: WM_CAPTURECHANGED and WM_CANCELMODE across Sidebar, ListView, Toolbar ──
 
+int* g_captureCmdCount = nullptr;
+WORD g_captureLastCmd  = 0;
+
+LRESULT CALLBACK CaptureParentProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_COMMAND && g_captureCmdCount) {
+        ++(*g_captureCmdCount);
+        g_captureLastCmd = LOWORD(wp);
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
 TEST_CASE("Audit #18: Capture loss and WM_CANCELMODE clear drag, resize, and press state cleanly", "[ui][safety]") {
     ScopedSafetyUi env;
-    uitest::HiddenHost host(L"ResoluteSafetyAudit18Host");
+    int cmdCount = 0;
+    g_captureCmdCount = &cmdCount;
+    g_captureLastCmd  = 0;
+    uitest::HiddenHost host(L"ResoluteSafetyAudit18Host", CaptureParentProc);
     REQUIRE(host.ready);
 
     // Secondary sibling window to steal capture legitimately
@@ -480,7 +534,8 @@ TEST_CASE("Audit #18: Capture loss and WM_CANCELMODE clear drag, resize, and pre
     REQUIRE_FALSE(lv.IsResizingColumn());
     REQUIRE(GetCapture() != lv.Handle());
 
-    // 2. Toolbar press: WM_CAPTURECHANGED & WM_CANCELMODE clear pressed state without firing command.
+    // 2. Toolbar press: WM_CAPTURECHANGED & WM_CANCELMODE clear pressed state,
+    //    subsequent button-up fires zero commands, and normal click + dropdown still work afterward.
     rui::Toolbar tb;
     tb.Create(host.hwnd, GetModuleHandleW(nullptr), 6302);
     tb.UpdateDpi(96);
@@ -491,12 +546,30 @@ TEST_CASE("Audit #18: Capture loss and WM_CANCELMODE clear drag, resize, and pre
     REQUIRE(tb.PressedIndex() == -1);
     REQUIRE(GetCapture() == otherWnd);
     ReleaseCapture();
+    SendMessageW(tb.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(125, 22));
+    REQUIRE(cmdCount == 0);
 
     SendMessageW(tb.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(125, 22));
     REQUIRE(tb.PressedIndex() >= 0);
     SendMessageW(tb.Handle(), WM_CANCELMODE, 0, 0);
     REQUIRE(tb.PressedIndex() == -1);
     REQUIRE(GetCapture() != tb.Handle());
+    SendMessageW(tb.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(125, 22));
+    REQUIRE(cmdCount == 0);
+
+    // Recovery: normal Refresh click and View dropdown still deliver commands cleanly.
+    SendMessageW(tb.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(125, 22));
+    SendMessageW(tb.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(125, 22));
+    REQUIRE(cmdCount == 1);
+    REQUIRE(g_captureLastCmd == rui::IDC_TB_REFRESH);
+
+    rui::Toolbar::SetModalChoiceHookForTest([](HWND, bool) -> WORD { return rui::IDC_TB_VIEW_DETAILS; });
+    SendMessageW(tb.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(30, 22));
+    SendMessageW(tb.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(30, 22));
+    rui::Toolbar::SetModalChoiceHookForTest(nullptr);
+    REQUIRE(cmdCount == 2);
+    REQUIRE(g_captureLastCmd == rui::IDC_TB_VIEW_DETAILS);
+    g_captureCmdCount = nullptr;
 
     // 3. Sidebar drag: WM_CAPTURECHANGED & WM_CANCELMODE clear drag state without reordering.
     rui::Sidebar sb;
@@ -677,6 +750,40 @@ TEST_CASE("Audit #10, #21, #22: AnimationManager thread affinity, in-callback qu
     REQUIRE(secondUpdateCalls == 1);
     REQUIRE(mgr.Count() == 0);
     REQUIRE_FALSE(mgr.IsAnimating());
+
+    // Audit #21b: CancelAll() + Add() inside onUpdate -> Count() reports 1 and replacement survives!
+    int countAfterReplace = -1;
+    int replacementRan    = 0;
+    mgr.Animate(
+        0.0f, 1.0f, 10.0f, rui::ease::Linear,
+        [&](float, const rui::Animation&) {
+            mgr.CancelAll();
+            mgr.Animate(0.0f, 1.0f, 10.0f, rui::ease::Linear,
+                        [&](float, const rui::Animation&) { ++replacementRan; });
+            countAfterReplace = mgr.Count();
+        });
+    mgr.Flush();
+    REQUIRE(countAfterReplace == 1);
+    REQUIRE(replacementRan == 1);
+    REQUIRE(mgr.Count() == 0);
+
+    // Audit #10b: Stop() inside a callback releases UI-thread affinity after the frame finishes
+    // so a replacement thread can subsequently bind and run animations.
+    mgr.Animate(
+        0.0f, 1.0f, 10.0f, rui::ease::Linear,
+        [&](float, const rui::Animation&) { mgr.Stop(); });
+    mgr.Flush();
+    REQUIRE(mgr.UiThreadId() == 0);
+    uint32_t newThreadAnimId = 0;
+    std::thread newUiThread([&]() {
+        newThreadAnimId = mgr.Animate(0.0f, 1.0f, 10.0f, rui::ease::Linear, [](float, const rui::Animation&) {});
+        mgr.Flush();
+        mgr.Stop();
+    });
+    newUiThread.join();
+    REQUIRE(newThreadAnimId != 0);
+    REQUIRE(mgr.UiThreadId() == 0);
+    mgr.Start(host.hwnd);
 
     // Audit #22: Zero/negative duration, negative delay/dt, and null easing pointer complete cleanly.
     rui::Animation zeroAnim;

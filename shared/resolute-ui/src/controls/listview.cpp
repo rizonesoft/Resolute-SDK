@@ -87,7 +87,7 @@ float ListView::TotalContentHeight() const {
     case ViewMode::SmallIcons: {
         int cols = GridCols();
         if (cols < 1) cols = 1;
-        int rows = (m_itemCount + cols - 1) / cols;
+        int rows = m_itemCount / cols + (m_itemCount % cols != 0 ? 1 : 0);
         return static_cast<float>(rows) * CellHeight();
     }
     case ViewMode::List: return static_cast<float>(m_itemCount) * RowHeight();
@@ -124,24 +124,16 @@ int ListView::GridCols() const {
 
 int ListView::GridRows() const {
     int cols = GridCols();
-    return (m_itemCount + cols - 1) / cols;
+    return m_itemCount / cols + (m_itemCount % cols != 0 ? 1 : 0);
 }
 
 // ── Create ──────────────────────────────────────────────────
 void ListView::Create(HWND parent, HINSTANCE hInst, int id) {
-    if (m_windowAlive) {
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        // Route replacement through WM_NCDESTROY teardown.
+        DestroyWindow(m_hwnd);
+    } else if (m_windowAlive) {
         *m_windowAlive = false;
-    }
-    if (m_hwnd) {
-        HWND old = m_hwnd;
-        m_hwnd = nullptr;
-        KillTimer(old, 0xAA01);
-        if (m_editClickTimer) {
-            KillTimer(old, m_editClickTimer);
-            m_editClickTimer = 0;
-        }
-        SetWindowLongPtrW(old, GWLP_USERDATA, 0);
-        if (IsWindow(old)) DestroyWindow(old);
     }
     m_windowAlive = std::make_shared<bool>(true);
     m_parent = parent;
@@ -327,6 +319,7 @@ void ListView::SetItemCount(int count) {
     }
     if (m_selected >= 0) {
         m_selHighlightY = static_cast<float>(m_selected) * RowHeight() + ContentTop();
+        m_selAlpha      = 1.0f;
     }
     if (m_hovered >= m_itemCount) {
         m_hovered = -1;

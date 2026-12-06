@@ -507,6 +507,7 @@ void Sidebar::Select(int idx, bool notify) {
     const int n = static_cast<int>(m_items.size());
     if (idx < 0 || idx >= n) return;
     if (idx != m_selected) {
+        const auto alive = m_windowAlive;
         AnimateSelection(idx);
         m_selected = idx;
         if (m_focused >= 0) {
@@ -516,6 +517,7 @@ void Sidebar::Select(int idx, bool notify) {
             SendMessageW(m_parent, WM_COMMAND,
                 MAKEWPARAM(GetDlgCtrlID(m_hwnd), m_selected),
                 reinterpret_cast<LPARAM>(m_hwnd));
+            if (alive && !*alive) return;
         }
         Repaint();
     }
@@ -571,14 +573,12 @@ void Sidebar::ApplyFilter() {
 
 // ── Create ──────────────────────────────────────────────────
 void Sidebar::Create(HWND parent, HINSTANCE hInst, int id) {
-    if (m_windowAlive) {
+    if (m_hwnd && IsWindow(m_hwnd)) {
+        // Route replacement through normal WM_NCDESTROY teardown (disconnects UIA,
+        // cancels animations, destroys tooltip, releases device resources, invalidates token).
+        DestroyWindow(m_hwnd);
+    } else if (m_windowAlive) {
         *m_windowAlive = false;
-    }
-    if (m_hwnd) {
-        HWND old = m_hwnd;
-        m_hwnd = nullptr;
-        SetWindowLongPtrW(old, GWLP_USERDATA, 0);
-        if (IsWindow(old)) DestroyWindow(old);
     }
     m_windowAlive = std::make_shared<bool>(true);
     m_parent = parent;

@@ -240,9 +240,10 @@ private:
     const std::vector<Animation>* m_activeTicking    = nullptr;
     const std::vector<Animation>* m_activeKept       = nullptr;
     size_t                        m_activeIndex      = 0;
-    bool                          m_ticking          = false;
-    bool                          m_cancelAll        = false;
-    bool                          m_activeInComplete = false;
+    bool                          m_ticking                 = false;
+    bool                          m_cancelAll               = false;
+    bool                          m_activeInComplete        = false;
+    bool                          m_releaseUiThreadAfterTick = false;
     std::vector<uint32_t>         m_cancelledIds;
     std::vector<const void*>      m_deadOwners;
 
