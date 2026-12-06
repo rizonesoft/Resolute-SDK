@@ -641,14 +641,14 @@ class CommandLineTests(CommandLine):
         self.assertIn("all servers were idle", exit_lines["0"])
         self.assertNotIn("every server that ran finished", exit_lines["0"])
         self.assertIn("threshold diagnostic", exit_lines["1"])
-        self.assertIn("not all servers were missing/skipped/failed", exit_lines["1"])
+        self.assertIn("any failed/partial server when not all servers were missing/skipped/failed", exit_lines["1"])
         self.assertIn("all requested servers were missing/skipped/failed", exit_lines["3"])
         self.assertIn("any missing/skipped with no 1 condition", exit_lines["3"])
 
         guide_lines = (repo_root / "docs" / "language-servers.md").read_text(encoding="utf-8").splitlines()
         table_rows = [ln for ln in guide_lines if ln.startswith("| ")]
         self.assertTrue(any("Every requested server with matching files finished clean, or all were idle" in r and r.endswith("| 0 |") for r in table_rows))
-        self.assertTrue(any("not all missing/skipped/failed" in r and r.endswith("| 1 |") for r in table_rows))
+        self.assertTrue(any("Threshold diagnostic, or failed/partial (not all missing/skipped/failed)" in r and r.endswith("| 1 |") for r in table_rows))
         self.assertTrue(any("Any server missing or skipped, with no `1` condition (incl. beside idle)" in r and r.endswith("| 3 |") for r in table_rows))
         self.assertTrue(any("All requested servers missing, skipped, or failed" in r and r.endswith("| 3 |") for r in table_rows))
         self.assertFalse(any(r.startswith("| Every server finished,") for r in table_rows))
