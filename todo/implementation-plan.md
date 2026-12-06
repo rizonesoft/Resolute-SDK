@@ -36,7 +36,7 @@ Sections: 12 | Checklist items: 63
 
 ### Phase 2: The design in code
 
-Sections: 11 | Checklist items: 50
+Sections: 11 | Checklist items: 51
 
 | Status | Reference   | Deliverable                                         | Needs                         | Items |
 | ------ | ----------- | --------------------------------------------------- | ----------------------------- | ----- |
@@ -48,7 +48,7 @@ Sections: 11 | Checklist items: 50
 | [ ]    | D01 T01 §6  | Tool Window Layout as One Shared Control            | windows-host, display-session | 7     |
 | [ ]    | D01 T01 §7  | Control Lifetime, Re-entrancy, and Safety Hardening | windows-host                  | 6     |
 | [ ]    | D01 T01 §8  | Control Interaction, A11y, and Rendering Fixes      | windows-host, display-session | 5     |
-| [ ]    | D01 T01 §9  | High Contrast System-Colour Palette Override        | windows-host                  | 3     |
+| [ ]    | D01 T01 §9  | High Contrast System-Colour Palette Override        | windows-host                  | 4     |
 | [ ]    | D01 T01 §10 | Adjacent-Pixel Inline-Edit Contrast Test            | windows-host                  | 2     |
 | [ ]    | D01 T01 §11 | In-Memory Golden Geometry Unit Tests                | windows-host                  | 2     |
 
@@ -133,4 +133,4 @@ Sections: 54 | Checklist items: 320
 
 Progress: 16/83 verified sections, 14 ready to run now.
 
-Checklist: 87/460 items completed (includes Commit items).
+Checklist: 87/461 items completed (includes Commit items).
