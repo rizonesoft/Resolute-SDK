@@ -203,13 +203,13 @@ MemBoost and Firemin both show memory use over time, and the operator asked for 
 1. Add `shared/resolute-ui/include/resolute/toolwindow.h` and `src/toolwindow.cpp`: a host taking a list of sections. Done when: a sample with two sections shows them above Activity, Settings and About.
 2. Add the content header's actions and the status text as section properties. Done when: switching sections changes the header, its buttons and the status bar.
 
-- [ ] Declare the host in `shared/resolute-ui/include/resolute/toolwindow.h`: sections with a name, an icon, a content view, header actions and a status text. Done when: a sample builds a window from two sections in under twenty lines. Cheaper substitute: exposing only the existing controls, which leaves the arrangement to each tool.
-- [ ] Implement it in `shared/resolute-ui/src/toolwindow.cpp`, placing the tool's sections first and Activity, Settings and About last. Done when: the sample's sidebar shows that order and the selection indicator slides.
-- [ ] Draw the content header: title left, actions right, the primary one last as the accent button. Done when: a section with two actions shows them in that order and they are reachable by Tab.
-- [ ] Collapse the sidebar to icons under 600 pixels of width. Done when: a driven resize collapses and expands it and the selected section stays selected.
-- [ ] Capture the sample in both themes and scales to `docs/captures/`. Done when: four captures are committed with their provenance.
-- [ ] Cover it in the suite. Done when: `reskit\cmake\bin\ctest.exe --preset debug -L toolwindow` passes, and fails when Activity is placed before a tool section.
-- [ ] Commit: `ui: the suite's tool window, declared by its sections`
+- [x] Declare the host in `shared/resolute-ui/include/resolute/toolwindow.h`: sections with a name, an icon, a content view, header actions and a status text. Done when: a sample builds a window from two sections in under twenty lines. Cheaper substitute: exposing only the existing controls, which leaves the arrangement to each tool.
+- [x] Implement it in `shared/resolute-ui/src/toolwindow.cpp`, placing the tool's sections first and Activity, Settings and About last. Done when: the sample's sidebar shows that order and the selection indicator slides.
+- [x] Draw the content header: title left, actions right, the primary one last as the accent button. Done when: a section with two actions shows them in that order and they are reachable by Tab.
+- [x] Collapse the sidebar to icons under 600 pixels of width. Done when: a driven resize collapses and expands it and the selected section stays selected.
+- [x] Capture the sample in both themes and scales to `docs/captures/`. Done when: four captures are committed with their provenance.
+- [x] Cover it in the suite. Done when: `reskit\cmake\bin\ctest.exe --preset debug -L toolwindow` passes, and fails when Activity is placed before a tool section.
+- [x] Commit: `ui: the suite's tool window, declared by its sections`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L toolwindow` passes and the four captures exist under `docs/captures/`.
 

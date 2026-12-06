@@ -16,8 +16,8 @@
 # still has to resolve until it is removed from the set.
 #
 # name	referrer [referrer ...]   (fields separated by tabs)
-view-list	shared/resolute-ui/include/resolute/controls/sidebar.h	shared/resolute-ui/include/resolute/controls/toolbar.h
-system	shared/resolute-ui/include/resolute/controls/sidebar.h
+view-list	shared/resolute-ui/include/resolute/controls/sidebar.h	shared/resolute-ui/include/resolute/controls/toolbar.h	shared/resolute-ui/src/toolwindow.cpp
+system	shared/resolute-ui/include/resolute/controls/sidebar.h	shared/resolute-ui/include/resolute/toolwindow.h	shared/resolute-ui/src/toolwindow.cpp
 network	shared/resolute-ui/include/resolute/controls/sidebar.h
 security	shared/resolute-ui/include/resolute/controls/sidebar.h
 display	shared/resolute-ui/include/resolute/controls/sidebar.h
@@ -26,12 +26,12 @@ view-large-icons	shared/resolute-ui/include/resolute/controls/toolbar.h
 view-small-icons	shared/resolute-ui/include/resolute/controls/toolbar.h
 view-details	shared/resolute-ui/include/resolute/controls/toolbar.h
 refresh	shared/resolute-ui/include/resolute/controls/toolbar.h
-settings	shared/resolute-ui/include/resolute/controls/toolbar.h
+settings	shared/resolute-ui/include/resolute/controls/toolbar.h	shared/resolute-ui/src/toolwindow.cpp
 theme-dark	shared/resolute-ui/include/resolute/controls/toolbar.h	shared/resolute-ui/src/controls/toolbar.cpp
 theme-light	shared/resolute-ui/src/controls/toolbar.cpp
 theme-system	shared/resolute-ui/src/controls/toolbar.cpp
 chevron-down	shared/resolute-ui/src/controls/toolbar.cpp
-ellipsis	shared/resolute-ui/src/controls/toolbar.cpp
+ellipsis	shared/resolute-ui/src/controls/toolbar.cpp	shared/resolute-ui/src/toolwindow.cpp
 folder-open	shared/resolute-ui/include/resolute/controls/contentview.h
 inbox	shared/resolute-ui/src/controls/contentview.cpp
 alert-triangle	shared/resolute-ui/src/controls/contentview.cpp	shared/resolute-ui/src/controls/statusbar.cpp
@@ -43,6 +43,7 @@ circle	shared/resolute-ui/src/controls/statusbar.cpp
 loader-2	shared/resolute-ui/src/controls/statusbar.cpp
 check	shared/resolute-ui/src/controls/statusbar.cpp
 square-dashed	shared/resolute-ui/include/resolute/icons.h
+badge-info	shared/resolute-ui/src/toolwindow.cpp
 #
 # Declared non-icon literals: !literal<TAB>file [file ...]
 # from: a word in a comment

@@ -12,7 +12,34 @@ namespace rui {
 namespace {
 // Avoid MinGW's TTTOOLINFOW_V2_SIZE (CCSIZEOF_STRUCT dereferences a null pointer, tripping UBSan).
 constexpr UINT kToolInfoV2Size = static_cast<UINT>(offsetof(TTTOOLINFOW, lParam) + sizeof(TTTOOLINFOW::lParam));
+
+bool DefaultSidebarReducedMotion() {
+    BOOL clientAreaAnim = TRUE;
+    if (!SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &clientAreaAnim, 0)) {
+        return false;
+    }
+    return clientAreaAnim == FALSE;
+}
 }  // namespace
+
+Sidebar::ReducedMotionQueryFn Sidebar::s_reducedMotionHook = nullptr;
+
+void Sidebar::SetReducedMotionQueryHook(ReducedMotionQueryFn hook) {
+    s_reducedMotionHook = hook;
+}
+
+bool Sidebar::IsReducedMotion() {
+    return s_reducedMotionHook ? s_reducedMotionHook() : DefaultSidebarReducedMotion();
+}
+
+Sidebar::Sidebar() {
+    std::vector<SidebarEntry> defaults;
+    defaults.reserve(kCategoryCount);
+    for (int i = 0; i < kCategoryCount; ++i) {
+        defaults.push_back(SidebarEntry{i, kCategories[i].label, kCategories[i].iconName});
+    }
+    SetItems(defaults);
+}
 
 Sidebar::~Sidebar() { AnimationManager::Instance().CancelOwner(this); }
 
@@ -23,11 +50,90 @@ int Sidebar::ScaledWidth() const {
 }
 HWND Sidebar::Handle() const { return m_hwnd; }
 int  Sidebar::Selected() const { return m_selected; }
+int  Sidebar::SelectedId() const { return ItemId(m_selected); }
+int  Sidebar::ItemCount() const { return static_cast<int>(m_items.size()); }
+std::wstring Sidebar::ItemLabel(int idx) const {
+    if (idx < 0 || idx >= static_cast<int>(m_items.size())) return {};
+    return m_items[static_cast<size_t>(idx)].label;
+}
+int Sidebar::ItemId(int idx) const {
+    if (idx < 0 || idx >= static_cast<int>(m_items.size())) return -1;
+    return m_items[static_cast<size_t>(idx)].id;
+}
+void Sidebar::SetReorderEnabled(bool enabled) { m_reorderEnabled = enabled; }
+void Sidebar::SetShowSelectionIndicator(bool show) {
+    m_showSelectionIndicator = show;
+    Repaint();
+}
+
+void Sidebar::SetItems(const std::vector<SidebarEntry>& items) {
+    AnimationManager::Instance().CancelOwner(this);
+    m_selAnimId      = 0;
+    m_collapseAnimId = 0;
+
+    m_items = items;
+    const size_t n = m_items.size();
+    m_badgeCounts.assign(n, 0);
+    m_searchVisible.assign(n, true);
+    m_iconBitmaps.assign(n, nullptr);
+    m_accentIconBitmaps.assign(n, nullptr);
+    m_hoverAlpha.assign(n, 0.0f);
+    m_hoverAnimId.assign(n, 0);
+    m_iconScale.assign(n, 1.0f);
+    m_enterAlpha.assign(n, m_entered ? 1.0f : 0.0f);
+
+    if (n == 0) {
+        m_selected = -1;
+        m_focused  = -1;
+    } else {
+        if (m_selected < 0 || m_selected >= static_cast<int>(n)) {
+            m_selected = 0;
+        }
+        if (m_focused >= static_cast<int>(n)) {
+            m_focused = m_selected;
+        }
+    }
+    m_hovered    = -1;
+    m_pressed    = -1;
+    m_dragging   = false;
+    m_dragSrc    = -1;
+    m_dragTarget = -1;
+    m_cachedIconSize = 0;
+    if (m_selected >= 0) {
+        m_selectionY = ItemYCenter(m_selected);
+        m_selectionTargetY = m_selectionY;
+    }
+    if (m_searchLen > 0) {
+        ApplyFilter();
+    } else {
+        Repaint();
+    }
+}
+
+void Sidebar::Select(int idx, bool notify) {
+    const int n = static_cast<int>(m_items.size());
+    if (idx < 0 || idx >= n) return;
+    if (idx != m_selected) {
+        AnimateSelection(idx);
+        m_selected = idx;
+        if (m_focused >= 0) {
+            m_focused = idx;
+        }
+        if (notify && m_parent && m_hwnd) {
+            SendMessageW(m_parent, WM_COMMAND,
+                MAKEWPARAM(GetDlgCtrlID(m_hwnd), m_selected),
+                reinterpret_cast<LPARAM>(m_hwnd));
+        }
+        Repaint();
+    }
+}
 int  Sidebar::ItemHeight() const { return Dpi::Scale(BASE_ITEM_HEIGHT, m_dpi); }
 int  Sidebar::PaddingX() const { return Dpi::Scale(BASE_PADDING_X, m_dpi); }
 int  Sidebar::IconSize() const { return Dpi::Scale(BASE_ICON_SIZE, m_dpi); }
 
-float Sidebar::YStart() const { return Dpi::ScaleF(44.0f, m_dpi); }
+float Sidebar::YStart() const {
+    return Dpi::ScaleF(m_showSelectionIndicator ? 8.0f : 44.0f, m_dpi);
+}
 float Sidebar::ItemYCenter(int idx) const {
     return YStart() + idx * static_cast<float>(ItemHeight()) +
            static_cast<float>(ItemHeight()) * 0.5f;
@@ -37,24 +143,26 @@ bool  Sidebar::IsCollapsed() const { return m_collapsed; }
 int   Sidebar::TargetWidth() const { return ScaledWidth(); }
 
 void Sidebar::SetBadge(int idx, int count) {
-    if (idx >= 0 && idx < kCategoryCount) {
-        m_badgeCounts[idx] = count;
+    if (idx >= 0 && idx < static_cast<int>(m_badgeCounts.size())) {
+        m_badgeCounts[static_cast<size_t>(idx)] = count;
         Repaint();
     }
 }
 int Sidebar::Badge(int idx) const {
-    return (idx >= 0 && idx < kCategoryCount) ? m_badgeCounts[idx] : 0;
+    return (idx >= 0 && idx < static_cast<int>(m_badgeCounts.size()))
+        ? m_badgeCounts[static_cast<size_t>(idx)] : 0;
 }
 
 void Sidebar::ApplyFilter() {
-    for (int i = 0; i < kCategoryCount; i++) {
+    const int n = static_cast<int>(m_items.size());
+    for (int i = 0; i < n; i++) {
         if (m_searchLen == 0) {
-            m_searchVisible[i] = true;
+            m_searchVisible[static_cast<size_t>(i)] = true;
             continue;
         }
         // Case-insensitive substring match
         wchar_t lower[64];
-        const wchar_t* label = m_items[i].label;
+        const wchar_t* label = m_items[static_cast<size_t>(i)].label.c_str();
         int len = static_cast<int>(wcslen(label));
         for (int j = 0; j < len && j < 63; j++) lower[j] = towlower(label[j]);
         lower[(std::min)(len, 63)] = 0;
@@ -63,7 +171,7 @@ void Sidebar::ApplyFilter() {
         for (int j = 0; j < m_searchLen && j < 63; j++) query[j] = towlower(m_searchText[j]);
         query[(std::min)(m_searchLen, 63)] = 0;
 
-        m_searchVisible[i] = wcsstr(lower, query) != nullptr;
+        m_searchVisible[static_cast<size_t>(i)] = wcsstr(lower, query) != nullptr;
     }
     Repaint();
 }
@@ -72,17 +180,11 @@ void Sidebar::ApplyFilter() {
 void Sidebar::Create(HWND parent, HINSTANCE hInst, int id) {
     m_parent = parent;
 
-    // Copy categories into mutable storage
-    for (int i = 0; i < kCategoryCount; i++) {
-        m_items[i] = kCategories[i];
-    }
-
-    // Init animation state
-    for (int i = 0; i < kCategoryCount; i++) {
-        m_hoverAlpha[i] = 0.0f;
-        m_iconScale[i]  = 1.0f;
-        m_enterAlpha[i] = 0.0f;
-    }
+    const size_t n = m_items.size();
+    m_hoverAlpha.assign(n, 0.0f);
+    m_hoverAnimId.assign(n, 0);
+    m_iconScale.assign(n, 1.0f);
+    m_enterAlpha.assign(n, 0.0f);
 
     WNDCLASSEXW wc{};
     wc.cbSize        = sizeof(wc);
@@ -178,10 +280,14 @@ void Sidebar::RebuildIconCache() {
                         (paletteGen != m_cachedPaletteGen);
     if (!needsRebuild) return;
 
-    for (int i = 0; i < kCategoryCount; i++) {
+    const size_t n = m_items.size();
+    if (m_iconBitmaps.size() != n) m_iconBitmaps.assign(n, nullptr);
+    if (m_accentIconBitmaps.size() != n) m_accentIconBitmaps.assign(n, nullptr);
+    for (size_t i = 0; i < n; i++) {
+        const char* iconName = m_items[i].iconName.c_str();
         // Normal icons — render at exact display size (1:1 pixel mapping)
         m_iconBitmaps[i].Reset();
-        auto* rgba = LucideIcons::Render(LucideIcons::Resolve(kCategories[i].iconName), displaySz, color);
+        auto* rgba = LucideIcons::Render(LucideIcons::Resolve(iconName), displaySz, color);
         if (rgba) {
             m_iconBitmaps[i] = RenderContext::CreateBitmapFromRGBA(
                 m_rt.Get(), rgba, displaySz, displaySz);
@@ -189,7 +295,7 @@ void Sidebar::RebuildIconCache() {
         }
         // Selected icons (white in dark, dark in light)
         m_accentIconBitmaps[i].Reset();
-        rgba = LucideIcons::Render(LucideIcons::Resolve(kCategories[i].iconName), displaySz, selectedColor);
+        rgba = LucideIcons::Render(LucideIcons::Resolve(iconName), displaySz, selectedColor);
         if (rgba) {
             m_accentIconBitmaps[i] = RenderContext::CreateBitmapFromRGBA(
                 m_rt.Get(), rgba, displaySz, displaySz);
@@ -206,11 +312,20 @@ void Sidebar::RebuildIconCache() {
 
 void Sidebar::AnimateSelection(int newIdx) {
     auto& mgr = AnimationManager::Instance();
-    if (m_selAnimId) mgr.Cancel(m_selAnimId);
+    if (m_selAnimId) {
+        mgr.Cancel(m_selAnimId);
+        m_selAnimId = 0;
+    }
 
     float fromY = m_selectionY;
     float toY   = ItemYCenter(newIdx);
     m_selectionTargetY = toY;
+
+    if (IsReducedMotion()) {
+        m_selectionY = toY;
+        Repaint();
+        return;
+    }
 
     m_selAnimId = mgr.AnimateFor(this, fromY, toY, 250.0f, ease::OutCubic,
         [this](float v, const Animation&) {
@@ -222,40 +337,52 @@ void Sidebar::AnimateSelection(int newIdx) {
 }
 
 void Sidebar::AnimateHover(int idx, bool entering) {
-    if (idx < 0 || idx >= kCategoryCount) return;
+    if (idx < 0 || idx >= static_cast<int>(m_hoverAlpha.size())) return;
     auto& mgr = AnimationManager::Instance();
-    if (m_hoverAnimId[idx]) mgr.Cancel(m_hoverAnimId[idx]);
+    if (m_hoverAnimId[static_cast<size_t>(idx)]) mgr.Cancel(m_hoverAnimId[static_cast<size_t>(idx)]);
 
-    float from = m_hoverAlpha[idx];
+    float from = m_hoverAlpha[static_cast<size_t>(idx)];
     float to   = entering ? 1.0f : 0.0f;
 
-    m_hoverAnimId[idx] = mgr.AnimateFor(this, from, to, 120.0f, ease::OutQuad,
+    m_hoverAnimId[static_cast<size_t>(idx)] = mgr.AnimateFor(this, from, to, 120.0f, ease::OutQuad,
         [this, idx](float v, const Animation&) {
-            m_hoverAlpha[idx] = v;
-            Repaint();
+            if (idx < static_cast<int>(m_hoverAlpha.size())) {
+                m_hoverAlpha[static_cast<size_t>(idx)] = v;
+                Repaint();
+            }
         },
-        [this, idx]() { m_hoverAnimId[idx] = 0; }
+        [this, idx]() {
+            if (idx < static_cast<int>(m_hoverAnimId.size())) {
+                m_hoverAnimId[static_cast<size_t>(idx)] = 0;
+            }
+        }
     );
 }
 
 void Sidebar::AnimateIconPulse(int idx) {
-    if (idx < 0 || idx >= kCategoryCount) return;
+    if (idx < 0 || idx >= static_cast<int>(m_iconScale.size())) return;
     auto& mgr = AnimationManager::Instance();
 
     // Opacity pulse: briefly brighten then settle back
     // (no scaling — scaling a bitmap always blurs)
     mgr.AnimateFor(this, 1.0f, 1.3f, 100.0f, ease::OutQuad,
         [this, idx](float v, const Animation&) {
-            m_iconScale[idx] = v;  // repurposed as brightness
-            Repaint();
+            if (idx < static_cast<int>(m_iconScale.size())) {
+                m_iconScale[static_cast<size_t>(idx)] = v;  // repurposed as brightness
+                Repaint();
+            }
         },
         [this, idx]() {
-            AnimationManager::Instance().AnimateFor(this, 
-                m_iconScale[idx], 1.0f, 200.0f, ease::OutQuad,
-                [this, idx](float v, const Animation&) {
-                    m_iconScale[idx] = v;
-                    Repaint();
-                });
+            if (idx < static_cast<int>(m_iconScale.size())) {
+                AnimationManager::Instance().AnimateFor(this,
+                    m_iconScale[static_cast<size_t>(idx)], 1.0f, 200.0f, ease::OutQuad,
+                    [this, idx](float v, const Animation&) {
+                        if (idx < static_cast<int>(m_iconScale.size())) {
+                            m_iconScale[static_cast<size_t>(idx)] = v;
+                            Repaint();
+                        }
+                    });
+            }
         }
     );
 }
@@ -264,12 +391,16 @@ void Sidebar::AnimateEnter() {
     if (m_entered) return;
     m_entered = true;
 
+    const int n = static_cast<int>(m_items.size());
+    if (n <= 0) return;
     auto& mgr = AnimationManager::Instance();
-    mgr.AnimateStaggeredFor(this, kCategoryCount, 0.0f, 1.0f, 250.0f, 30.0f,
+    mgr.AnimateStaggeredFor(this, n, 0.0f, 1.0f, 250.0f, 30.0f,
         ease::OutQuart,
         [this](int i, float v) {
-            m_enterAlpha[i] = v;
-            Repaint();
+            if (i >= 0 && i < static_cast<int>(m_enterAlpha.size())) {
+                m_enterAlpha[static_cast<size_t>(i)] = v;
+                Repaint();
+            }
         }
     );
 }
@@ -319,8 +450,8 @@ void Sidebar::OnPaint() {
         borderBrush.Get(), 1.0f
     );
 
-    // Header text (hide when collapsed)
-    if (m_widthFactor > 0.6f) {
+    // Header text + collapse chevron (standalone launcher sidebar only; omitted in ToolWindow per DESIGN.md §16)
+    if (!m_showSelectionIndicator && m_widthFactor > 0.6f) {
         float textAlpha = (m_widthFactor - 0.6f) / 0.4f;
         auto headerColor = ToD2DColor(c.textSecondary);
         headerColor.a = textAlpha;
@@ -340,8 +471,8 @@ void Sidebar::OnPaint() {
         }
     }
 
-    // Collapse/expand button — always visible
-    {
+    // Collapse/expand button (standalone launcher sidebar only; ToolWindow auto-collapses at 600 DIPs)
+    if (!m_showSelectionIndicator) {
         float iconSzF = Dpi::ScaleF(14.0f, m_dpi);
         float headerTop = Dpi::ScaleF(14.0f, m_dpi);
         float headerH = Dpi::ScaleF(20.0f, m_dpi);
@@ -395,7 +526,8 @@ void Sidebar::OnPaint() {
 
     // ── Items ───────────────────────────────────────────────
     int visIdx = 0;  // visible item counter for layout
-    for (int i = 0; i < kCategoryCount; i++) {
+    const int itemCount = static_cast<int>(m_items.size());
+    for (int i = 0; i < itemCount; i++) {
         if (!m_searchVisible[i]) continue;
         float alpha = m_enterAlpha[i];
         if (alpha <= 0.0f) { visIdx++; continue; }
@@ -447,12 +579,14 @@ void Sidebar::OnPaint() {
             m_rt->FillRoundedRectangle(
                 D2D1::RoundedRect(itemRc, 4.0f, 4.0f), selBgBrush.Get());
 
-            D2D1_COLOR_F selBorderColor = ToD2DColor(c.accent, 0.45f * alpha);
-            ComPtr<ID2D1SolidColorBrush> selBorderBrush;
-            m_rt->CreateSolidColorBrush(selBorderColor, &selBorderBrush);
-            m_rt->DrawRoundedRectangle(
-                D2D1::RoundedRect(itemRc, 4.0f, 4.0f),
-                selBorderBrush.Get(), 1.0f);
+            if (!m_showSelectionIndicator) {
+                D2D1_COLOR_F selBorderColor = ToD2DColor(c.accent, 0.45f * alpha);
+                ComPtr<ID2D1SolidColorBrush> selBorderBrush;
+                m_rt->CreateSolidColorBrush(selBorderColor, &selBorderBrush);
+                m_rt->DrawRoundedRectangle(
+                    D2D1::RoundedRect(itemRc, 4.0f, 4.0f),
+                    selBorderBrush.Get(), 1.0f);
+            }
         }
 
         // ── Active State Depth (darker on mousedown press) ──────
@@ -488,10 +622,10 @@ void Sidebar::OnPaint() {
             iconX, iconY, iconX + fIconSz, iconY + fIconSz);
 
         // Try native D2D SVG rendering, fall back to bitmap
-        if (!RenderContext::DrawSvgIcon(m_rt.Get(), m_items[i].iconName,
+        if (!RenderContext::DrawSvgIcon(m_rt.Get(), m_items[static_cast<size_t>(i)].iconName.c_str(),
                                          iconRc, iconColor, iconOpacity)) {
             // Bitmap fallback
-            auto& bmp = isSelected ? m_accentIconBitmaps[i] : m_iconBitmaps[i];
+            auto& bmp = isSelected ? m_accentIconBitmaps[static_cast<size_t>(i)] : m_iconBitmaps[static_cast<size_t>(i)];
             if (bmp) {
                 m_rt->DrawBitmap(bmp.Get(), iconRc, iconOpacity);
             }
@@ -509,8 +643,9 @@ void Sidebar::OnPaint() {
 
             float labelX = iconX + static_cast<float>(iconSz) + gap;
             D2D1_RECT_F labelRc = D2D1::RectF(labelX, top, size.width - margin - padX, bot);
-            m_rt->DrawText(m_items[i].label,
-                static_cast<UINT32>(wcslen(m_items[i].label)),
+            const auto& itemLbl = m_items[static_cast<size_t>(i)].label;
+            m_rt->DrawText(itemLbl.c_str(),
+                static_cast<UINT32>(itemLbl.size()),
                 itemFmt.Get(), labelRc, animTextBrush.Get());
 
             // Badge pill (right-aligned)
@@ -577,8 +712,27 @@ void Sidebar::OnPaint() {
 
 
 
+    // ── Sliding Accent Selection Indicator (ToolWindow / DESIGN.md §16) ──
+    if (m_showSelectionIndicator && m_selected >= 0 && m_selected < itemCount) {
+        const float barW = Dpi::ScaleF(3.0f, m_dpi);
+        const float barH = static_cast<float>(itemH) * 0.5f;
+        const float barTop = m_selectionY - barH * 0.5f;
+        const float barLeft = contentLeft;
+        const COLORREF indCol = Theme::IsHighContrast()
+            ? c.accent
+            : Theme::EnsureContrast(c.accent, c.surface, 3.0f);
+        ComPtr<ID2D1SolidColorBrush> indBrush;
+        m_rt->CreateSolidColorBrush(ToD2DColor(indCol), &indBrush);
+        if (indBrush) {
+            const float barR = barW * 0.5f;
+            const D2D1_ROUNDED_RECT barRounded = D2D1::RoundedRect(
+                D2D1::RectF(barLeft, barTop, barLeft + barW, barTop + barH), barR, barR);
+            m_rt->FillRoundedRectangle(barRounded, indBrush.Get());
+        }
+    }
+
     // ── Focus Ring (keyboard navigation only, not on click) ──
-    if (m_kbFocus && m_focused >= 0 && m_focused < kCategoryCount
+    if (m_kbFocus && m_focused >= 0 && m_focused < itemCount
         && m_focused != m_selected) {
         float focusTop = yStart + m_focused * static_cast<float>(itemH);
         float focusBotF = focusTop + static_cast<float>(itemH);
@@ -603,7 +757,7 @@ void Sidebar::OnPaint() {
     }
 
     // ── Drag Ghost Preview ──────────────────────────────────
-    if (m_dragging && m_dragSrc >= 0 && m_dragSrc < kCategoryCount) {
+    if (m_dragging && m_dragSrc >= 0 && m_dragSrc < itemCount) {
         float ghostTop = m_dragY - m_dragOffsetY;
         float ghostBot = ghostTop + static_cast<float>(itemH);
         D2D1_RECT_F ghostRc = D2D1::RectF(
@@ -638,7 +792,7 @@ void Sidebar::OnPaint() {
             ? Theme::SelectedIconColor()
             : Theme::IconColor();
 
-        if (!RenderContext::DrawSvgIcon(m_rt.Get(), m_items[di].iconName,
+        if (!RenderContext::DrawSvgIcon(m_rt.Get(), m_items[static_cast<size_t>(di)].iconName.c_str(),
                                          gIconRc, ghostIconColor, 0.6f)) {
             auto& ghostBmp = (di == m_selected) ? m_accentIconBitmaps[di] : m_iconBitmaps[di];
             if (ghostBmp) {
@@ -655,13 +809,14 @@ void Sidebar::OnPaint() {
             float gLabelX = ghostRc.left + static_cast<float>(padX) +
                             static_cast<float>(iconSz) + gap;
             D2D1_RECT_F gLabelRc = D2D1::RectF(gLabelX, ghostTop, size.width, ghostBot);
-            m_rt->DrawText(m_items[di].label,
-                static_cast<UINT32>(wcslen(m_items[di].label)),
+            const auto& ghostLbl = m_items[static_cast<size_t>(di)].label;
+            m_rt->DrawText(ghostLbl.c_str(),
+                static_cast<UINT32>(ghostLbl.size()),
                 itemFmt.Get(), gLabelRc, ghostTextBrush.Get());
         }
 
         // Drop target indicator line
-        if (m_dragTarget >= 0 && m_dragTarget < kCategoryCount && m_dragTarget != m_dragSrc) {
+        if (m_dragTarget >= 0 && m_dragTarget < itemCount && m_dragTarget != m_dragSrc) {
             float lineY = yStart + m_dragTarget * static_cast<float>(itemH);
             auto lineColor = ToD2DColor(c.accent);
             ComPtr<ID2D1SolidColorBrush> lineBrush;
@@ -695,7 +850,8 @@ int Sidebar::HitTest(int y) {
     int slot = (y - yStartI) / itemH;
 
     int vis = 0;
-    for (int i = 0; i < kCategoryCount; i++) {
+    const int n = static_cast<int>(m_items.size());
+    for (int i = 0; i < n; i++) {
         if (!m_searchVisible[i]) continue;
         if (vis == slot) return i;
         vis++;
@@ -776,11 +932,13 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             // Active depth press
             self->m_pressed = idx;
 
-            // Start drag tracking
-            self->m_dragSrc = idx;
-            self->m_dragY = clickY;
-            float yStartF = self->YStart();
-            self->m_dragOffsetY = clickY - (yStartF + idx * static_cast<float>(self->ItemHeight()));
+            // Start drag tracking only when reordering is enabled
+            if (self->m_reorderEnabled) {
+                self->m_dragSrc = idx;
+                self->m_dragY = clickY;
+                float yStartF = self->YStart();
+                self->m_dragOffsetY = clickY - (yStartF + idx * static_cast<float>(self->ItemHeight()));
+            }
 
             SetCapture(hwnd);
             InvalidateRect(hwnd, nullptr, FALSE);
@@ -804,13 +962,13 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     case WM_LBUTTONUP: {
         self->m_pressed = -1;
 
-        if (self->m_dragging && self->m_dragSrc >= 0 && self->m_dragTarget >= 0
+        if (self->m_reorderEnabled && self->m_dragging && self->m_dragSrc >= 0 && self->m_dragTarget >= 0
             && self->m_dragTarget != self->m_dragSrc) {
             int src = self->m_dragSrc;
             int dst = self->m_dragTarget;
 
             // Save the source item data
-            SidebarItem tmpItem = self->m_items[src];
+            SidebarEntry tmpItem = std::move(self->m_items[static_cast<size_t>(src)]);
             int tmpBadge = self->m_badgeCounts[src];
             bool tmpVis = self->m_searchVisible[src];
             auto tmpIcon = std::move(self->m_iconBitmaps[src]);
@@ -834,7 +992,7 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     self->m_accentIconBitmaps[j] = std::move(self->m_accentIconBitmaps[j - 1]);
                 }
             }
-            self->m_items[dst] = tmpItem;
+            self->m_items[static_cast<size_t>(dst)] = std::move(tmpItem);
             self->m_badgeCounts[dst] = tmpBadge;
             self->m_searchVisible[dst] = tmpVis;
             self->m_iconBitmaps[dst] = std::move(tmpIcon);
@@ -864,9 +1022,11 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_RBUTTONUP: {
+        if (!self->m_reorderEnabled) return 0;
+        const int nItems = static_cast<int>(self->m_items.size());
         int mouseY = GET_Y_LPARAM(lp);
         int idx = self->HitTest(mouseY);
-        if (idx < 0) return 0;
+        if (idx < 0 || idx >= nItems) return 0;
 
         HMENU popup = CreatePopupMenu();
         constexpr UINT IDM_CTX_MOVEUP   = 9001;
@@ -874,7 +1034,7 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
         if (idx > 0)
             AppendMenuW(popup, MF_STRING, IDM_CTX_MOVEUP,   L"Move Up");
-        if (idx < kCategoryCount - 1)
+        if (idx < nItems - 1)
             AppendMenuW(popup, MF_STRING, IDM_CTX_MOVEDOWN, L"Move Down");
 
         POINT pt;
@@ -884,22 +1044,31 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         DestroyMenu(popup);
 
         if (cmd == IDM_CTX_MOVEUP && idx > 0) {
-            // Swap with item above
-            std::swap(self->m_items[idx], self->m_items[idx - 1]);
-            std::swap(self->m_badgeCounts[idx], self->m_badgeCounts[idx - 1]);
-            std::swap(self->m_searchVisible[idx], self->m_searchVisible[idx - 1]);
-            std::swap(self->m_iconBitmaps[idx], self->m_iconBitmaps[idx - 1]);
-            std::swap(self->m_accentIconBitmaps[idx], self->m_accentIconBitmaps[idx - 1]);
+            const size_t curIdx  = static_cast<size_t>(idx);
+            const size_t prevIdx = curIdx - 1u;
+            std::swap(self->m_items[curIdx], self->m_items[prevIdx]);
+            std::swap(self->m_badgeCounts[curIdx], self->m_badgeCounts[prevIdx]);
+            const bool v0 = self->m_searchVisible[curIdx];
+            const bool v1 = self->m_searchVisible[prevIdx];
+            self->m_searchVisible[curIdx]  = v1;
+            self->m_searchVisible[prevIdx] = v0;
+            std::swap(self->m_iconBitmaps[curIdx], self->m_iconBitmaps[prevIdx]);
+            std::swap(self->m_accentIconBitmaps[curIdx], self->m_accentIconBitmaps[prevIdx]);
             if (self->m_selected == idx) self->m_selected = idx - 1;
             else if (self->m_selected == idx - 1) self->m_selected = idx;
             self->m_selectionY = self->ItemYCenter(self->m_selected);
             self->m_selectionTargetY = self->m_selectionY;
-        } else if (cmd == IDM_CTX_MOVEDOWN && idx < kCategoryCount - 1) {
-            std::swap(self->m_items[idx], self->m_items[idx + 1]);
-            std::swap(self->m_badgeCounts[idx], self->m_badgeCounts[idx + 1]);
-            std::swap(self->m_searchVisible[idx], self->m_searchVisible[idx + 1]);
-            std::swap(self->m_iconBitmaps[idx], self->m_iconBitmaps[idx + 1]);
-            std::swap(self->m_accentIconBitmaps[idx], self->m_accentIconBitmaps[idx + 1]);
+        } else if (cmd == IDM_CTX_MOVEDOWN && idx < nItems - 1) {
+            const size_t curIdx  = static_cast<size_t>(idx);
+            const size_t nextIdx = curIdx + 1u;
+            std::swap(self->m_items[curIdx], self->m_items[nextIdx]);
+            std::swap(self->m_badgeCounts[curIdx], self->m_badgeCounts[nextIdx]);
+            const bool v0 = self->m_searchVisible[curIdx];
+            const bool v1 = self->m_searchVisible[nextIdx];
+            self->m_searchVisible[curIdx]  = v1;
+            self->m_searchVisible[nextIdx] = v0;
+            std::swap(self->m_iconBitmaps[curIdx], self->m_iconBitmaps[nextIdx]);
+            std::swap(self->m_accentIconBitmaps[curIdx], self->m_accentIconBitmaps[nextIdx]);
             if (self->m_selected == idx) self->m_selected = idx + 1;
             else if (self->m_selected == idx + 1) self->m_selected = idx;
             self->m_selectionY = self->ItemYCenter(self->m_selected);
@@ -995,13 +1164,13 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         // Manual tooltip: show when collapsed and hovering an item
         if (self->m_tooltip) {
             int hovIdx = self->HitTest(mouseY);
-            if (self->m_widthFactor < 0.8f && hovIdx >= 0 && hovIdx < kCategoryCount) {
+            if (self->m_widthFactor < 0.8f && hovIdx >= 0 && hovIdx < static_cast<int>(self->m_items.size())) {
                 // Update tooltip text
                 TTTOOLINFOW ti{};
                 ti.cbSize   = kToolInfoV2Size;
                 ti.hwnd     = self->m_hwnd;
                 ti.uId      = 0;
-                ti.lpszText = const_cast<wchar_t*>(self->m_items[hovIdx].label);
+                ti.lpszText = const_cast<wchar_t*>(self->m_items[static_cast<size_t>(hovIdx)].label.c_str());
                 SendMessageW(self->m_tooltip, TTM_UPDATETIPTEXTW, 0,
                     reinterpret_cast<LPARAM>(&ti));
 
@@ -1080,7 +1249,7 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case VK_DOWN:
             self->m_kbFocus = true;
-            if (self->m_focused < kCategoryCount - 1) {
+            if (self->m_focused < static_cast<int>(self->m_items.size()) - 1) {
                 self->m_focused++;
             }
             InvalidateRect(hwnd, nullptr, FALSE);

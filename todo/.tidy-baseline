@@ -6,6 +6,6 @@
 # ResoluteUI_static and Lucide_static, excluding FetchContent dependencies.
 # The ratchet only goes down; an authorized raise requires a new
 # '# Raised <target|total> <old> -> <new> on <YYYY-MM-DD>: <reason>' line.
-count: 96
+count: 93
 target Lucide_static: 5
-target ResoluteUI_static: 91
+target ResoluteUI_static: 88

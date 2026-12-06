@@ -20,6 +20,7 @@ set(RESOLUTEUI_SOURCES
     src/controls/contentview.cpp
     src/controls/listview.cpp
     src/controls/chart.cpp
+    src/toolwindow.cpp
 )
 
 set(RESOLUTEUI_LIBS comctl32 dwmapi d2d1 dwrite ole32 oleaut32 msimg32 uiautomationcore)

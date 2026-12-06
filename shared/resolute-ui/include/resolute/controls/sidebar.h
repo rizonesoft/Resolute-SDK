@@ -7,6 +7,8 @@
 #include <wrl/client.h>
 #include <d2d1.h>
 #include <commctrl.h>
+#include <string>
+#include <vector>
 #include "../export.h"
 #include "../dpi.h"
 #include "../theme.h"
@@ -23,6 +25,12 @@ struct SidebarItem {
     const char*    iconName;
 };
 
+struct SidebarEntry {
+    int          id = 0;
+    std::wstring label;
+    std::string  iconName;
+};
+
 inline constexpr SidebarItem kCategories[] = {
     { L"All",        "view-list"  },
     { L"System",     "system"     },
@@ -35,6 +43,7 @@ inline constexpr int kCategoryCount = _countof(kCategories);
 
 class RESUI_API Sidebar {
 public:
+    Sidebar();
     // Cancels every animation whose callbacks reach this control, so
     // none runs against it after teardown (D00 T02 §7).
     ~Sidebar();
@@ -49,6 +58,8 @@ public:
     void Create(HWND parent, HINSTANCE hInst, int id);
     HWND Handle() const;
     int  Selected() const;
+    int  SelectedId() const;
+    void Select(int idx, bool notify = false);
     void Resize(int x, int y, int w, int h);
     void Repaint();
     // Paints the control's current state into `target` (an offscreen
@@ -56,6 +67,26 @@ public:
     // the window's own target is untouched. False when drawing failed.
     bool RenderTo(ID2D1RenderTarget* target);
     void UpdateDpi(int dpi);
+
+    // Dynamic items (defaults to kCategories when SetItems is never called).
+    void SetItems(const std::vector<SidebarEntry>& items);
+    int  ItemCount() const;
+    std::wstring ItemLabel(int idx) const;
+    int  ItemId(int idx) const;
+
+    // Reorder control (enabled by default; ToolWindow disables it to preserve fixed layout).
+    void SetReorderEnabled(bool enabled);
+    bool IsReorderEnabled() const { return m_reorderEnabled; }
+
+    // Sliding 3px left accent indicator bar (enabled by ToolWindow per DESIGN.md section 16).
+    void  SetShowSelectionIndicator(bool show);
+    float SelectionIndicatorY() const { return m_selectionY; }
+    bool  IsSelectionAnimating() const { return m_selAnimId != 0; }
+
+    // Reduced motion hook for deterministic testing of instant vs animated selection.
+    using ReducedMotionQueryFn = bool(*)();
+    static void SetReducedMotionQueryHook(ReducedMotionQueryFn hook);
+    static bool IsReducedMotion();
 
     // Badge counts
     void SetBadge(int idx, int count);
@@ -70,20 +101,20 @@ public:
 private:
     HWND m_hwnd     = nullptr;
     HWND m_parent   = nullptr;
-    HWND m_tooltip   = nullptr;
-    SidebarItem m_items[kCategoryCount] = {};  // mutable copy for reorder
+    HWND m_tooltip  = nullptr;
+    std::vector<SidebarEntry> m_items;
     int  m_selected = 0;
     int  m_hovered  = -1;
     int  m_focused  = -1;     // keyboard focus index
     bool m_kbFocus  = false;  // true when control has keyboard focus
     int  m_pressed  = -1;     // currently pressed item (mousedown)
     int  m_dpi      = 96;
-    int  m_badgeCounts[kCategoryCount] = {};
+    std::vector<int> m_badgeCounts;
 
     // Search/filter state
     wchar_t m_searchText[64] = {};
     int     m_searchLen = 0;
-    bool    m_searchVisible[kCategoryCount] = {true,true,true,true,true,true};
+    std::vector<bool> m_searchVisible;
     void    ApplyFilter();
     // The window's own target, and the one paint draws into: the window's,
     // or an offscreen target for the duration of RenderTo (D00 T02 §9).
@@ -91,8 +122,8 @@ private:
     ComPtr<ID2D1RenderTarget>     m_rt;
     void ReleaseDeviceResources();
     HRESULT m_paintHr = S_OK;  // the last paint's EndDraw result, for RenderTo
-    ComPtr<ID2D1Bitmap> m_iconBitmaps[kCategoryCount];       // normal color
-    ComPtr<ID2D1Bitmap> m_accentIconBitmaps[kCategoryCount]; // accent color
+    std::vector<ComPtr<ID2D1Bitmap>> m_iconBitmaps;       // normal color
+    std::vector<ComPtr<ID2D1Bitmap>> m_accentIconBitmaps; // accent color
     int      m_cachedIconSize    = 0;
     uint32_t m_cachedIconColor   = 0;
     uint32_t m_cachedAccentColor = 0;
@@ -105,15 +136,19 @@ private:
     uint32_t m_selAnimId = 0;
 
     // Hover fade (per-item opacity 0..1)
-    float m_hoverAlpha[kCategoryCount] = {};
-    uint32_t m_hoverAnimId[kCategoryCount] = {};
+    std::vector<float>    m_hoverAlpha;
+    std::vector<uint32_t> m_hoverAnimId;
 
     // Icon pulse (per-item scale, 1.0 = normal)
-    float m_iconScale[kCategoryCount] = {};
+    std::vector<float> m_iconScale;
 
     // Staggered item enter (per-item opacity 0..1)
-    float m_enterAlpha[kCategoryCount] = {};
+    std::vector<float> m_enterAlpha;
     bool  m_entered = false;
+    bool  m_reorderEnabled        = true;
+    bool  m_showSelectionIndicator = false;
+
+    static ReducedMotionQueryFn s_reducedMotionHook;
 
 
 
