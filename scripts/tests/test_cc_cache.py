@@ -328,13 +328,16 @@ class WrapperTests(Fixture):
         def fake_monotonic():
             return clock[0]
 
-        def fake_sleep(dt):
-            clock[0] += dt
+        def fake_sleep(_dt):
+            clock[0] += 0.0625
 
         def flaky_open(path, flags, *args, **kwargs):
-            if str(path).endswith(".lock") and clock[0] < 100.20 - 1e-9:
-                attempts["n"] += 1
-                raise PermissionError(13, "Permission denied", str(path))
+            if str(path).endswith(".lock"):
+                if attempts["n"] >= 20:
+                    raise AssertionError("retry loop exceeded budget")
+                if clock[0] < 100.25:
+                    attempts["n"] += 1
+                    raise PermissionError(13, "Permission denied", str(path))
             return real_open(path, flags, *args, **kwargs)
 
         with (
@@ -346,20 +349,22 @@ class WrapperTests(Fixture):
             code, _out, err = self.setup("cc")
         self.assertEqual(code, 0, err)
         self.assertEqual(attempts["n"], 4)
-        self.assertAlmostEqual(clock[0], 100.20)
+        self.assertEqual(clock[0], 100.25)
 
-        # A persistent PermissionError retries until the lock wait deadline and propagates at expiry.
+        # A persistent PermissionError retries until the lock wait deadline and propagates on the first open at expiry.
         clock[0] = 100.0
         persistent_attempts = {"n": 0}
 
         def always_denied(path, flags, *args, **kwargs):
             if str(path).endswith(".lock"):
+                if persistent_attempts["n"] >= 20:
+                    raise AssertionError("retry loop exceeded budget")
                 persistent_attempts["n"] += 1
                 raise PermissionError(13, "Permission denied", str(path))
             return real_open(path, flags, *args, **kwargs)
 
         with (
-            unittest.mock.patch.object(cc_cache, "LOCK_WAIT", 0.15),
+            unittest.mock.patch.object(cc_cache, "LOCK_WAIT", 0.125),
             unittest.mock.patch.object(cc_cache.time, "monotonic", side_effect=fake_monotonic),
             unittest.mock.patch.object(cc_cache.time, "sleep", side_effect=fake_sleep),
             unittest.mock.patch.object(os, "open", side_effect=always_denied),
@@ -367,8 +372,8 @@ class WrapperTests(Fixture):
             code, _out, err = self.setup("cc")
         self.assertEqual(code, 1)
         self.assertIn("cannot be written (Permission denied)", err)
-        self.assertGreaterEqual(clock[0], 100.15 - 1e-9)
-        self.assertGreaterEqual(persistent_attempts["n"], 4)
+        self.assertEqual(persistent_attempts["n"], 3)
+        self.assertEqual(clock[0], 100.125)
 
     def test_a_compiler_that_is_not_installed_gets_no_wrapper_and_the_others_get_theirs(self):
         self.compiler()
