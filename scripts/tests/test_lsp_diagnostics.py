@@ -609,10 +609,11 @@ class CommandLineTests(CommandLine):
         self.assertEqual((report["servers"]["absent"]["status"], report["diagnostics"]), ("idle", []))
 
     def test_exit_code_docs_match_precedence_and_idle_rule(self):
-        # Verify the exact precedence in exit_code() across all five boundary cases.
+        # Verify the exact precedence in exit_code() across all six boundary cases.
         self.assertEqual(lsp_diagnostics.exit_code([{"status": "ok"}], []), 0)
         self.assertEqual(lsp_diagnostics.exit_code([{"status": "idle"}, {"status": "idle"}], []), 0)
         self.assertEqual(lsp_diagnostics.exit_code([{"status": "ok"}, {"status": "missing"}], []), 3)
+        self.assertEqual(lsp_diagnostics.exit_code([{"status": "idle"}, {"status": "missing"}], []), 3)
         self.assertEqual(lsp_diagnostics.exit_code([{"status": "failed"}], []), 3)
         self.assertEqual(lsp_diagnostics.exit_code([{"status": "missing"}, {"status": "partial"}], []), 1)
         self.assertEqual(
@@ -620,19 +621,35 @@ class CommandLineTests(CommandLine):
             1,
         )
 
-        # Verify both documents state the non-overlapping exit 0 / 1 / 3 rules and table rows stay <= 120 chars.
+        # Verify both documents bind each non-overlapping exit 0 / 1 / 3 rule to its own numbered code.
         repo_root = pathlib.Path(__file__).resolve().parents[2]
         doc = lsp_diagnostics.__doc__ or ""
-        self.assertIn("every requested server with matching files ran and finished", doc)
-        self.assertIn("all servers were idle", doc)
-        self.assertNotIn("every server that ran finished", doc)
-        self.assertIn("all requested servers were missing/skipped/failed", doc)
+        exit_lines = {}
+        in_exit_block = False
+        for line in doc.splitlines():
+            if line.strip() == "Exit codes:":
+                in_exit_block = True
+                continue
+            if in_exit_block:
+                if not line.strip():
+                    break
+                parts = line.strip().split(None, 1)
+                if len(parts) == 2 and parts[0].isdigit():
+                    exit_lines[parts[0]] = parts[1]
+        self.assertEqual(set(exit_lines), {"0", "1", "2", "3"})
+        self.assertIn("every requested server with matching files ran and finished", exit_lines["0"])
+        self.assertIn("all servers were idle", exit_lines["0"])
+        self.assertNotIn("every server that ran finished", exit_lines["0"])
+        self.assertIn("threshold diagnostic", exit_lines["1"])
+        self.assertIn("not all servers were missing/skipped/failed", exit_lines["1"])
+        self.assertIn("all requested servers were missing/skipped/failed", exit_lines["3"])
+        self.assertIn("any missing/skipped with no 1 condition", exit_lines["3"])
 
         guide_lines = (repo_root / "docs" / "language-servers.md").read_text(encoding="utf-8").splitlines()
         table_rows = [ln for ln in guide_lines if ln.startswith("| ")]
         self.assertTrue(any("Every requested server with matching files finished clean, or all were idle" in r and r.endswith("| 0 |") for r in table_rows))
         self.assertTrue(any("not all missing/skipped/failed" in r and r.endswith("| 1 |") for r in table_rows))
-        self.assertTrue(any("One server missing or skipped" in r and r.endswith("| 3 |") for r in table_rows))
+        self.assertTrue(any("Any server missing or skipped, with no `1` condition (incl. beside idle)" in r and r.endswith("| 3 |") for r in table_rows))
         self.assertTrue(any("All requested servers missing, skipped, or failed" in r and r.endswith("| 3 |") for r in table_rows))
         self.assertFalse(any(r.startswith("| Every server finished,") for r in table_rows))
         for row in table_rows:

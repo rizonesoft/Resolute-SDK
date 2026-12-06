@@ -53,7 +53,7 @@ A file goes only to the servers that serve it. Each server ends with one outcome
 | --- | --- | --- |
 | Every requested server with matching files finished clean, or all were idle | the diagnostics, if any | 0 |
 | Threshold diagnostic, or failed/partial (not all missing/skipped/failed) | the diagnostic / `FAILED` / `PARTIAL` | 1 |
-| One server missing or skipped, another finished clean (no `1` condition) | `SKIPPED` for the one | 3 |
+| Any server missing or skipped, with no `1` condition (incl. beside idle) | `SKIPPED` for each missing/skipped | 3 |
 | All requested servers missing, skipped, or failed (none ok, idle, or partial) | `SKIPPED` or `FAILED` for each | 3 |
 | Bad usage, an unknown server, a table that does not load | one line saying which | 2 |
 
