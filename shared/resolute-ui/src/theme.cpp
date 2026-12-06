@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cwchar>
+#include <mutex>
 
 namespace rui {
 
@@ -136,12 +137,16 @@ ColorPalette Theme::s_fromPalette{};
 ColorPalette Theme::s_toPalette{};
 ColorPalette Theme::s_blendedPalette{};
 ColorPalette Theme::s_highContrastPalette{};
+COLORREF     Theme::s_hcHighlightText = 0;
+COLORREF     Theme::s_hcBtnText       = 0;
+bool         Theme::s_highContrastActive = false;
 float        Theme::s_transitionT = -1.0f;
 uint32_t     Theme::s_transitionAnimId = 0;
 uint64_t     Theme::s_paletteGeneration = 1;
 Theme::RepaintFn Theme::s_repaintFn = nullptr;
 Theme::HighContrastQueryFn Theme::s_hcQueryFn = nullptr;
 Theme::SysColorQueryFn     Theme::s_sysColorQueryFn = nullptr;
+static std::once_flag s_hcInitOnce;
 
 static bool DefaultHighContrastQuery() {
     HIGHCONTRASTW hc{};
@@ -160,17 +165,20 @@ void Theme::RebuildHighContrastPalette() {
     const COLORREF window        = QuerySysColor(COLOR_WINDOW,        s_sysColorQueryFn);
     const COLORREF windowText    = QuerySysColor(COLOR_WINDOWTEXT,    s_sysColorQueryFn);
     const COLORREF highlight     = QuerySysColor(COLOR_HIGHLIGHT,     s_sysColorQueryFn);
+    const COLORREF highlightText = QuerySysColor(COLOR_HIGHLIGHTTEXT, s_sysColorQueryFn);
     const COLORREF btnText       = QuerySysColor(COLOR_BTNTEXT,       s_sysColorQueryFn);
     const COLORREF btnFace       = QuerySysColor(COLOR_BTNFACE,       s_sysColorQueryFn);
     const COLORREF grayText      = QuerySysColor(COLOR_GRAYTEXT,      s_sysColorQueryFn);
     const COLORREF hotlight      = QuerySysColor(COLOR_HOTLIGHT,      s_sysColorQueryFn);
 
+    s_hcHighlightText = highlightText;
+    s_hcBtnText       = btnText;
     s_highContrastPalette = ColorPalette{
         window,      // background
         btnFace,     // surface
-        btnFace,     // surfaceHover (pairs with text/btnText)
+        btnFace,     // surfaceHover (pairs with btnText)
         highlight,   // surfaceActive
-        btnFace,     // toolbar
+        btnFace,     // toolbar (pairs with btnText)
         windowText,  // text
         grayText,    // textSecondary
         btnText,     // border
@@ -196,6 +204,12 @@ void Theme::RebuildHighContrastPalette() {
     };
 }
 
+static void EnsureHighContrastInitialized() {
+    std::call_once(s_hcInitOnce, []() {
+        Theme::RefreshHighContrast();
+    });
+}
+
 // ── Core ────────────────────────────────────────────────────
 bool Theme::IsDarkMode() {
     DWORD value = 1;
@@ -210,8 +224,8 @@ bool Theme::IsDarkMode() {
 }
 
 const ColorPalette& Theme::Colors() {
-    if (IsHighContrast()) {
-        RebuildHighContrastPalette();
+    EnsureHighContrastInitialized();
+    if (s_highContrastActive) {
         return s_highContrastPalette;
     }
     if (s_transitionT >= 0.0f && s_transitionT <= 1.0f)
@@ -251,6 +265,7 @@ void Theme::Init() {
     s_mode = Mode::System;
     s_dark = IsDarkMode();
     ReadSystemAccent();
+    RefreshHighContrast();
 
     // Must be called before any window is created
     LoadDarkModeAPIs();
@@ -297,9 +312,23 @@ uint32_t Theme::AccentIconColor() {
     return (GetRValue(c.accent) << 16) | (GetGValue(c.accent) << 8) | GetBValue(c.accent);
 }
 
+COLORREF Theme::ControlTextColor() {
+    EnsureHighContrastInitialized();
+    if (s_highContrastActive) {
+        return s_hcBtnText;
+    }
+    return Colors().text;
+}
+
+uint32_t Theme::ControlIconColor() {
+    const COLORREF cr = ControlTextColor();
+    return (GetRValue(cr) << 16) | (GetGValue(cr) << 8) | GetBValue(cr);
+}
+
 COLORREF Theme::SelectedTextColor() {
-    if (IsHighContrast()) {
-        return QuerySysColor(COLOR_HIGHLIGHTTEXT, s_sysColorQueryFn);
+    EnsureHighContrastInitialized();
+    if (s_highContrastActive) {
+        return s_hcHighlightText;
     }
     return Colors().text;
 }
@@ -441,17 +470,20 @@ void Theme::ReadSystemAccent() {
 
 // ── High Contrast ───────────────────────────────────────────
 bool Theme::IsHighContrast() {
-    return s_hcQueryFn ? s_hcQueryFn() : DefaultHighContrastQuery();
+    EnsureHighContrastInitialized();
+    return s_highContrastActive;
 }
 
 void Theme::SetSystemQueryHooks(HighContrastQueryFn hcQuery, SysColorQueryFn sysColorQuery) {
+    EnsureHighContrastInitialized();
     s_hcQueryFn = hcQuery;
     s_sysColorQueryFn = sysColorQuery;
     RefreshHighContrast();
 }
 
 void Theme::RefreshHighContrast() {
-    if (IsHighContrast()) {
+    s_highContrastActive = s_hcQueryFn ? s_hcQueryFn() : DefaultHighContrastQuery();
+    if (s_highContrastActive) {
         if (s_transitionAnimId) {
             AnimationManager::Instance().Cancel(s_transitionAnimId);
             s_transitionAnimId = 0;

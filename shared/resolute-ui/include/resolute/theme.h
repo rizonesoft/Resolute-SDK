@@ -68,6 +68,14 @@ public:
     static uint32_t SecondaryIconColor();
     static uint32_t AccentIconColor();
 
+    /// Foreground text color for controls painted over surface/toolbar (COLOR_BTNTEXT in high
+    /// contrast so text pairs with COLOR_BTNFACE; Colors().text in normal mode).
+    static COLORREF ControlTextColor();
+
+    /// Foreground icon color (0xRRGGBB) for controls painted over surface/toolbar
+    /// (COLOR_BTNTEXT in high contrast; IconColor() in normal mode).
+    static uint32_t ControlIconColor();
+
     /// Foreground text color for selected/active items (COLOR_HIGHLIGHTTEXT in high contrast,
     /// Colors().text in normal mode).
     static COLORREF SelectedTextColor();
@@ -97,7 +105,8 @@ public:
     /// falls back to pure white or pure black, whichever achieves higher contrast.
     static COLORREF EnsureContrast(COLORREF fg, COLORREF bg, float minRatio);
 
-    /// Check if Windows High Contrast mode is active (returns false if query fails).
+    /// Check if Windows High Contrast mode is active (cached on Init/RefreshHighContrast;
+    /// read-only during paint; UI-thread mutators only).
     static bool IsHighContrast();
 
     /// Query hooks beneath IsHighContrast() and GetSysColor() for deterministic testing
@@ -139,6 +148,9 @@ private:
     static ColorPalette s_toPalette;
     static ColorPalette s_blendedPalette;
     static ColorPalette s_highContrastPalette;
+    static COLORREF     s_hcHighlightText;
+    static COLORREF     s_hcBtnText;
+    static bool         s_highContrastActive;
     static float        s_transitionT;
     static uint32_t     s_transitionAnimId;
     static uint64_t     s_paletteGeneration;

@@ -89,7 +89,7 @@ void Toolbar::CreateRenderTarget() {
 void Toolbar::RebuildIconCache() {
     if (!m_rt) return;
     int sz = IconSize();
-    uint32_t color = Theme::IconColor();
+    uint32_t color = Theme::ControlIconColor();
     uint32_t accentColor = Theme::SelectedIconColor();
     uint64_t paletteGen = Theme::PaletteGeneration();
 
@@ -376,7 +376,7 @@ void Toolbar::OnPaint() {
     }
 
     ComPtr<ID2D1SolidColorBrush> textBrush, accentBrush, hoverBgBrush, activeBrush;
-    m_rt->CreateSolidColorBrush(ToD2DColor(c.text), &textBrush);
+    m_rt->CreateSolidColorBrush(ToD2DColor(Theme::ControlTextColor()), &textBrush);
     m_rt->CreateSolidColorBrush(ToD2DColor(c.accent), &accentBrush);
     m_rt->CreateSolidColorBrush(ToD2DColor(c.surfaceHover), &hoverBgBrush);
 
@@ -470,7 +470,7 @@ void Toolbar::OnPaint() {
 
         uint32_t iconColor = active
             ? Theme::SelectedIconColor()
-            : Theme::IconColor();
+            : Theme::ControlIconColor();
 
         if (hasLabel) {
             // Icon + text side by side with horizontal padding

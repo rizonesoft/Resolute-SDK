@@ -58,7 +58,9 @@ COLORREF FakeSysColorQuery(int index) {
 }
 
 struct ScopedHighContrastHooks {
-    bool savedDark = rui::Theme::IsDark();
+    rui::Theme::Mode savedMode = rui::Theme::GetMode();
+    bool             savedDark = rui::Theme::IsDark();
+
     ScopedHighContrastHooks() {
         g_fakeSys = FakeSysColors{};
         rui::Theme::SetSystemQueryHooks(&FakeHighContrastQuery, &FakeSysColorQuery);
@@ -67,6 +69,9 @@ struct ScopedHighContrastHooks {
         rui::Theme::SetRepaintCallback(nullptr);
         rui::Theme::SetSystemQueryHooks(nullptr, nullptr);
         rui::Theme::ApplySystemAccent(std::nullopt);
+        while (rui::Theme::GetMode() != savedMode) {
+            rui::Theme::Toggle();
+        }
         rui::Theme::SetDark(savedDark);
     }
 };
@@ -141,6 +146,33 @@ void TestRepaintCallback() {
     ++g_repaintCount;
 }
 
+HWND g_notifyHost = nullptr;
+rui::Sidebar* g_notifySidebar = nullptr;
+rui::Toolbar* g_notifyToolbar = nullptr;
+int  g_notifyRepaints = 0;
+bool g_lastToolbarRepaintOk = false;
+void HostRepaintCallback() {
+    ++g_notifyRepaints;
+    if (g_notifySidebar) {
+        g_notifySidebar->Repaint();
+    }
+    if (g_notifyToolbar) {
+        g_notifyToolbar->Repaint();
+        g_lastToolbarRepaintOk = true;
+    }
+    if (g_notifyHost) {
+        RedrawWindow(g_notifyHost, nullptr, nullptr, RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+    }
+}
+
+LRESULT CALLBACK HighContrastHostProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lParam) {
+    if (rui::Theme::IsSystemSettingChangeMessage(msg, wParam, lParam)) {
+        rui::Theme::RefreshHighContrast();
+        return 0;
+    }
+    return DefWindowProcW(hwnd, msg, wParam, lParam);
+}
+
 } // namespace
 
 TEST_CASE("High contrast resolves all 23 palette tokens and asymmetric-RGB icon helpers from GetSysColor",
@@ -186,13 +218,15 @@ TEST_CASE("High contrast resolves all 23 palette tokens and asymmetric-RGB icon 
     CHECK(c.surfaceHigh   == g_fakeSys.btnFace);
     CHECK(c.scrim         == g_fakeSys.window);
 
-    // Selected foreground pairs COLOR_HIGHLIGHTTEXT on COLOR_HIGHLIGHT.
+    // Control foreground pairs COLOR_BTNTEXT on COLOR_BTNFACE; selected pairs HIGHLIGHTTEXT on HIGHLIGHT.
+    CHECK(rui::Theme::ControlTextColor()  == g_fakeSys.btnText);
     CHECK(rui::Theme::SelectedTextColor() == g_fakeSys.highlightText);
 
-    // Asymmetric RGB byte-order check on all four 0xRRGGBB icon helpers.
+    // Asymmetric RGB byte-order check on all five 0xRRGGBB icon helpers.
     CHECK(rui::Theme::IconColor()          == ExpectedRgb24(g_fakeSys.windowText));
     CHECK(rui::Theme::SecondaryIconColor() == ExpectedRgb24(g_fakeSys.grayText));
     CHECK(rui::Theme::AccentIconColor()    == ExpectedRgb24(g_fakeSys.highlight));
+    CHECK(rui::Theme::ControlIconColor()   == ExpectedRgb24(g_fakeSys.btnText));
     CHECK(rui::Theme::SelectedIconColor()  == ExpectedRgb24(g_fakeSys.highlightText));
 
     // Toggling off restores the warm ramp and active system accent.
@@ -213,7 +247,8 @@ TEST_CASE("AnimateToggle advances mode without crossfading in high contrast and 
     g_repaintCount = 0;
     rui::Theme::SetRepaintCallback(&TestRepaintCallback);
 
-    // Start in normal Dark mode and begin a 300 ms crossfade.
+    // 1. Direct mid-crossfade cancellation proof: enter HC mid-crossfade, then exit HC
+    //    immediately WITHOUT calling AnimateToggle again. The old animation must stay cancelled.
     rui::Theme::SetDark(true);
     while (rui::Theme::GetMode() != rui::Theme::Mode::Dark) {
         rui::Theme::Toggle();
@@ -222,27 +257,35 @@ TEST_CASE("AnimateToggle advances mode without crossfading in high contrast and 
     REQUIRE(rui::Theme::GetMode() == rui::Theme::Mode::Light);
     REQUIRE(rui::Theme::IsTransitioning());
 
-    // Entering high contrast mid-crossfade cancels the transition immediately.
     g_fakeSys.active = true;
     rui::Theme::RefreshHighContrast();
     CHECK_FALSE(rui::Theme::IsTransitioning());
     CHECK(rui::Theme::Colors().background == g_fakeSys.window);
-    CHECK(rui::Theme::Colors().text == g_fakeSys.windowText);
 
-    // Invoking AnimateToggle under high contrast advances mode once without blending.
-    int repaintsBefore = g_repaintCount;
+    g_fakeSys.active = false;
+    rui::Theme::RefreshHighContrast();
+    const int repaintsAfterExit = g_repaintCount;
+    rui::AnimationManager::Instance().Flush();
+    CHECK(rui::Theme::GetMode() == rui::Theme::Mode::Light);
+    CHECK_FALSE(rui::Theme::IsTransitioning());
+    CHECK(rui::Theme::Colors().background == rui::LightPalette.background);
+    CHECK(g_repaintCount == repaintsAfterExit);
+
+    // 2. Invoking AnimateToggle while high contrast is active advances mode once without blending.
+    g_fakeSys.active = true;
+    rui::Theme::RefreshHighContrast();
+    const int repaintsBefore = g_repaintCount;
     rui::Theme::AnimateToggle(300.0f);
     CHECK(rui::Theme::GetMode() == rui::Theme::Mode::System);
     CHECK_FALSE(rui::Theme::IsTransitioning());
     CHECK(g_repaintCount > repaintsBefore);
     CHECK(rui::Theme::Colors().background == g_fakeSys.window);
 
-    // Another toggle moves System -> Dark, still without blending.
     rui::Theme::AnimateToggle(300.0f);
     CHECK(rui::Theme::GetMode() == rui::Theme::Mode::Dark);
     CHECK_FALSE(rui::Theme::IsTransitioning());
 
-    // Exiting high contrast leaves no stale crossfade and restores Dark warm ramp.
+    // Exiting high contrast restores exact Dark warm ramp with no active transition.
     g_fakeSys.active = false;
     rui::Theme::RefreshHighContrast();
     CHECK_FALSE(rui::Theme::IsTransitioning());
@@ -262,13 +305,16 @@ TEST_CASE("IsSystemSettingChangeMessage recognizes high-contrast and colour noti
     CHECK_FALSE(rui::Theme::IsSystemSettingChangeMessage(WM_SIZE, 0, 0));
 }
 
-TEST_CASE("Painted Sidebar and Toolbar repaint live across high-contrast on, switch, and off including cached icons",
+TEST_CASE("Painted Sidebar and Toolbar repaint live across high-contrast on, switch, and off including icon-only regions",
           "[ui][theme][highcontrast]") {
     ScopedHighContrastHooks guard;
     REQUIRE(rui::RenderContext::Init());
 
-    uitest::HiddenHost host(L"ResoluteHighContrastTestHost", DefWindowProcW, false, 800, 500);
+    uitest::HiddenHost host(L"ResoluteHighContrastTestHost", &HighContrastHostProc, false, 800, 500);
     REQUIRE(host.hwnd != nullptr);
+    g_notifyHost = host.hwnd;
+    g_notifyRepaints = 0;
+    rui::Theme::SetRepaintCallback(&HostRepaintCallback);
 
     rui::Sidebar sidebar;
     sidebar.Create(host.hwnd, GetModuleHandleW(nullptr), 2001);
@@ -278,11 +324,14 @@ TEST_CASE("Painted Sidebar and Toolbar repaint live across high-contrast on, swi
     rui::Toolbar toolbar;
     toolbar.Create(host.hwnd, GetModuleHandleW(nullptr), 2002);
     toolbar.Resize(0, 0, 500, 40);
+    g_notifySidebar = &sidebar;
+    g_notifyToolbar = &toolbar;
+    g_lastToolbarRepaintOk = false;
 
     // Settle initial Sidebar enter animation so items render at full opacity.
     rui::AnimationManager::Instance().Flush();
 
-    // 1. Initial normal Dark render populates icon caches.
+    // 1. Initial normal Dark render.
     g_fakeSys.active = false;
     rui::Theme::SetDark(true);
     rui::Theme::ApplySystemAccent(std::nullopt);
@@ -292,16 +341,29 @@ TEST_CASE("Painted Sidebar and Toolbar repaint live across high-contrast on, swi
     CHECK(ColorNear(PixelColor(sbNormal, 195, 5), rui::DarkPalette.surface));
     CHECK(ColorNear(PixelColor(tbNormal, 250, 20), rui::DarkPalette.toolbar));
 
-    // 2. High Contrast Theme A ON: selected Sidebar row uses HIGHLIGHT fill + HIGHLIGHTTEXT foreground,
-    //    Toolbar repaints background and cached icons in Theme A colours.
+    // 2. High Contrast Theme A ON via real WM_SYSCOLORCHANGE notification:
+    //    Dark btnFace + light btnText while windowText is deliberately DARK (proving Toolbar
+    //    pairs COLOR_BTNTEXT over COLOR_BTNFACE, not COLOR_WINDOWTEXT!).
     g_fakeSys.active        = true;
-    g_fakeSys.window        = RGB(0x00, 0x00, 0x00);
-    g_fakeSys.btnFace       = RGB(0x10, 0x10, 0x20);
-    g_fakeSys.windowText    = RGB(0xFF, 0xFF, 0x00);
-    g_fakeSys.highlight     = RGB(0x00, 0x80, 0xFF);
-    g_fakeSys.highlightText = RGB(0xFF, 0xFF, 0xFF);
+    g_fakeSys.window        = RGB(0xF8, 0xF8, 0xF8);
+    g_fakeSys.windowText    = RGB(0x10, 0x10, 0x10);
+    g_fakeSys.btnFace       = RGB(0x14, 0x18, 0x22);
     g_fakeSys.btnText       = RGB(0x00, 0xFF, 0x80);
-    rui::Theme::RefreshHighContrast();
+    g_fakeSys.highlight     = RGB(0x00, 0x70, 0xE0);
+    g_fakeSys.highlightText = RGB(0xFF, 0xFF, 0xFF);
+    const uint64_t genBeforeA = rui::Theme::PaletteGeneration();
+    const int notifyBeforeA = g_notifyRepaints;
+    g_lastToolbarRepaintOk = false;
+    SendMessageW(host.hwnd, WM_SYSCOLORCHANGE, 0, 0);
+    CHECK(g_notifyRepaints == notifyBeforeA + 1);
+    CHECK(g_lastToolbarRepaintOk);
+    CHECK(rui::Theme::PaletteGeneration() > genBeforeA);
+
+    // Drive keyboard focus on Toolbar and hover on Sidebar.
+    SendMessageW(toolbar.Handle(), WM_SETFOCUS, 0, 0);
+    SendMessageW(toolbar.Handle(), WM_KEYDOWN, VK_RIGHT, 0);
+    SendMessageW(sidebar.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(80, 100));
+    rui::AnimationManager::Instance().Flush();
 
     Bitmap sbHcA = RenderControl(200, 320, [&](ID2D1RenderTarget* rt) { return sidebar.RenderTo(rt); });
     Bitmap tbHcA = RenderControl(500, 40,  [&](ID2D1RenderTarget* rt) { return toolbar.RenderTo(rt); });
@@ -309,15 +371,21 @@ TEST_CASE("Painted Sidebar and Toolbar repaint live across high-contrast on, swi
     CHECK(CountPixelsNear(sbHcA, 10, 30, 190, 90, g_fakeSys.highlight) > 500);
     CHECK(CountPixelsNear(sbHcA, 10, 30, 190, 90, g_fakeSys.highlightText) > 20);
     CHECK(ColorNear(PixelColor(tbHcA, 250, 20), g_fakeSys.btnFace));
-    CHECK(CountPixelsNear(tbHcA, 0, 0, 500, 40, g_fakeSys.windowText) > 20);
+    // Right-aligned icon-only region (x in [380..495], zero labels): icons use COLOR_BTNTEXT on COLOR_BTNFACE.
+    CHECK(CountPixelsNear(tbHcA, 380, 0, 495, 40, g_fakeSys.btnText, 12) > 20);
+    // Focus ring on keyboard-focused Toolbar button is visible (COLOR_HIGHLIGHT).
+    CHECK(CountPixelsNear(tbHcA, 0, 0, 200, 40, g_fakeSys.highlight, 18) > 10);
 
-    // 3. Switch directly from High Contrast Theme A -> Theme B while HC stays ON:
-    //    cached icons and backgrounds must update immediately without click or resize.
-    g_fakeSys.btnFace       = RGB(0xF8, 0xF8, 0xF0);
-    g_fakeSys.windowText    = RGB(0x20, 0x00, 0x40);
+    // 3. Switch directly from High Contrast Theme A -> Theme B via WM_SETTINGCHANGE (SPI_SETHIGHCONTRAST):
+    g_fakeSys.btnFace       = RGB(0xF6, 0xF4, 0xEC);
+    g_fakeSys.btnText       = RGB(0x28, 0x00, 0x60);
     g_fakeSys.highlight     = RGB(0x60, 0x00, 0x80);
     g_fakeSys.highlightText = RGB(0xFF, 0xF0, 0x00);
-    rui::Theme::RefreshHighContrast();
+    const int notifyBeforeB = g_notifyRepaints;
+    g_lastToolbarRepaintOk = false;
+    SendMessageW(host.hwnd, WM_SETTINGCHANGE, SPI_SETHIGHCONTRAST, 0);
+    CHECK(g_notifyRepaints == notifyBeforeB + 1);
+    CHECK(g_lastToolbarRepaintOk);
 
     Bitmap sbHcB = RenderControl(200, 320, [&](ID2D1RenderTarget* rt) { return sidebar.RenderTo(rt); });
     Bitmap tbHcB = RenderControl(500, 40,  [&](ID2D1RenderTarget* rt) { return toolbar.RenderTo(rt); });
@@ -325,14 +393,22 @@ TEST_CASE("Painted Sidebar and Toolbar repaint live across high-contrast on, swi
     CHECK(CountPixelsNear(sbHcB, 10, 30, 190, 90, g_fakeSys.highlight) > 500);
     CHECK(CountPixelsNear(sbHcB, 10, 30, 190, 90, g_fakeSys.highlightText) > 20);
     CHECK(ColorNear(PixelColor(tbHcB, 250, 20), g_fakeSys.btnFace));
-    CHECK(CountPixelsNear(tbHcB, 0, 0, 500, 40, g_fakeSys.windowText) > 20);
+    CHECK(CountPixelsNear(tbHcB, 380, 0, 495, 40, g_fakeSys.btnText, 12) > 20);
 
-    // 4. Turn High Contrast OFF: both controls return to the warm Dark palette.
+    // 4. Turn High Contrast OFF via WM_THEMECHANGED: both controls restore to the warm Dark palette.
     g_fakeSys.active = false;
-    rui::Theme::RefreshHighContrast();
+    const int notifyBeforeOff = g_notifyRepaints;
+    g_lastToolbarRepaintOk = false;
+    SendMessageW(host.hwnd, WM_THEMECHANGED, 0, 0);
+    CHECK(g_notifyRepaints == notifyBeforeOff + 1);
+    CHECK(g_lastToolbarRepaintOk);
 
     Bitmap sbRestored = RenderControl(200, 320, [&](ID2D1RenderTarget* rt) { return sidebar.RenderTo(rt); });
     Bitmap tbRestored = RenderControl(500, 40,  [&](ID2D1RenderTarget* rt) { return toolbar.RenderTo(rt); });
     CHECK(ColorNear(PixelColor(sbRestored, 195, 5), rui::DarkPalette.surface));
     CHECK(ColorNear(PixelColor(tbRestored, 250, 20), rui::DarkPalette.toolbar));
+
+    g_notifyHost = nullptr;
+    g_notifySidebar = nullptr;
+    g_notifyToolbar = nullptr;
 }
