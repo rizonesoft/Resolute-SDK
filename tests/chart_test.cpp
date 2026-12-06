@@ -1187,18 +1187,39 @@ TEST_CASE("Chart axis labels handle locale, midnight rollover, DST repeated hour
     REQUIRE(slots[0].truncated);
     REQUIRE(slots[1].truncated);
 
-    // Hovering a truncated legend slot displays a full-text tooltip and paints the tooltip pill.
+    // Hovering either truncated legend slot displays a wrapped full-text tooltip with real text ink inside the pill.
+    const auto& tc = rui::Theme::Colors();
+    auto countTooltipTextInk = [&](const ChartImage& tipImg, float slotBottom) {
+        int inkPx = 0;
+        const int yTop = static_cast<int>(slotBottom) + 5;
+        const int yBot = (std::min)(static_cast<int>(tipImg.h) - 10, yTop + 42);
+        for (int y = yTop; y < yBot; ++y) {
+            for (int x = 14; x < static_cast<int>(tipImg.w) - 14; ++x) {
+                const COLORREF px = PixelAt(tipImg, x, y);
+                // Must be text ink (closer to c.text than to pill fill c.surfaceHigh or border).
+                if (ColorDistance(px, tc.text) < 90 && ColorDistance(px, tc.surfaceHigh) > 40) {
+                    ++inkPx;
+                }
+            }
+        }
+        return inkPx;
+    };
+
     const int s0x = static_cast<int>(std::round((slots[0].bounds.left + slots[0].bounds.right) * 0.5f));
     const int s0y = static_cast<int>(std::round((slots[0].bounds.top + slots[0].bounds.bottom) * 0.5f));
     SendMessageW(narrowLegend.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(s0x, s0y));
     REQUIRE(narrowLegend.ActiveLegendTooltip().find(L"Arbeitsspeicher Auslastung (Privat)") != std::wstring::npos);
-    const auto narrowTip = RenderChartOffscreen(narrowLegend, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
-    REQUIRE(DiffPixelCount(narrowBase, narrowTip) > 50);
+    const auto narrowTip0 = RenderChartOffscreen(narrowLegend, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
+    REQUIRE(DiffPixelCount(narrowBase, narrowTip0) > 50);
+    REQUIRE(countTooltipTextInk(narrowTip0, slots[0].bounds.bottom) > 30);
 
     const int s1x = static_cast<int>(std::round((slots[1].bounds.left + slots[1].bounds.right) * 0.5f));
     const int s1y = static_cast<int>(std::round((slots[1].bounds.top + slots[1].bounds.bottom) * 0.5f));
     SendMessageW(narrowLegend.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(s1x, s1y));
     REQUIRE(narrowLegend.ActiveLegendTooltip().find(L"Zugesicherter Virtueller Speicher") != std::wstring::npos);
+    const auto narrowTip1 = RenderChartOffscreen(narrowLegend, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
+    REQUIRE(DiffPixelCount(narrowBase, narrowTip1) > 50);
+    REQUIRE(countTooltipTextInk(narrowTip1, slots[1].bounds.bottom) > 30);
 
     SendMessageW(narrowLegend.Handle(), WM_MOUSELEAVE, 0, 0);
     REQUIRE(narrowLegend.ActiveLegendTooltip().empty());

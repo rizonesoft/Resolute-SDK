@@ -2195,17 +2195,24 @@ void Chart::OnPaint() {
         const auto& slot = m_lastLegendSlots[static_cast<size_t>(m_hoveredLegendIndex)];
         const float tipPad = Dpi::ScaleF(6.0f, m_dpi);
         const float maxTipW = (std::max)(Dpi::ScaleF(40.0f, m_dpi), size.width - padOuter * 2.0f - tipPad * 2.0f);
+        const float maxTipH = (std::max)(Dpi::ScaleF(24.0f, m_dpi), size.height - slot.bounds.bottom - padOuter - tipPad);
+
+        // Configure wrapped text format BEFORE measuring so measurement and draw share one layout.
+        m_captionFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        m_captionFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR);
+        m_captionFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
+
         float tipTextW = maxTipW;
         float tipTextH = Dpi::ScaleF(16.0f, m_dpi);
         ComPtr<IDWriteTextLayout> tipLayout;
         if (RenderContext::DWrite() &&
             SUCCEEDED(RenderContext::DWrite()->CreateTextLayout(
                 slot.fullText.c_str(), static_cast<UINT32>(slot.fullText.size()),
-                m_captionFmt.Get(), maxTipW, Dpi::ScaleF(48.0f, m_dpi), &tipLayout))) {
+                m_captionFmt.Get(), maxTipW, maxTipH, &tipLayout))) {
             DWRITE_TEXT_METRICS tm{};
             if (SUCCEEDED(tipLayout->GetMetrics(&tm))) {
                 tipTextW = (std::min)(maxTipW, std::ceil(tm.widthIncludingTrailingWhitespace) + 2.0f);
-                tipTextH = std::ceil(tm.height) + 2.0f;
+                tipTextH = (std::min)(maxTipH, std::ceil(tm.height) + 2.0f);
             }
         }
         const float boxW = tipTextW + tipPad * 2.0f;
@@ -2221,14 +2228,16 @@ void Chart::OnPaint() {
         m_solidBrush->SetColor(ToD2DColor(c.border, highContrast ? 1.0f : 0.85f));
         m_rt->DrawRoundedRectangle(tipRounded, m_solidBrush.Get(), 1.0f);
         m_solidBrush->SetColor(ToD2DColor(c.text));
-        m_captionFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-        m_captionFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        m_captionFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP);
-        const D2D1_RECT_F tipTextRc = D2D1::RectF(
-            tipRc.left + tipPad, tipRc.top + tipPad * 0.5f,
-            tipRc.right - tipPad, tipRc.bottom - tipPad * 0.5f);
-        m_rt->DrawText(slot.fullText.c_str(), static_cast<UINT32>(slot.fullText.size()),
-                       m_captionFmt.Get(), tipTextRc, m_solidBrush.Get());
+        if (tipLayout) {
+            m_rt->DrawTextLayout(D2D1::Point2F(tipRc.left + tipPad, tipRc.top + tipPad * 0.5f),
+                                 tipLayout.Get(), m_solidBrush.Get());
+        } else {
+            const D2D1_RECT_F tipTextRc = D2D1::RectF(
+                tipRc.left + tipPad, tipRc.top + tipPad * 0.5f,
+                tipRc.right - tipPad, tipRc.bottom - tipPad * 0.5f);
+            m_rt->DrawText(slot.fullText.c_str(), static_cast<UINT32>(slot.fullText.size()),
+                           m_captionFmt.Get(), tipTextRc, m_solidBrush.Get());
+        }
     }
 
     // ── Keyboard Focus Ring (DESIGN.md §9: 2px accent ring with 1px offset) ──
