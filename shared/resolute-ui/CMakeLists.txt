@@ -19,9 +19,10 @@ set(RESOLUTEUI_SOURCES
     src/controls/statusbar.cpp
     src/controls/contentview.cpp
     src/controls/listview.cpp
+    src/controls/chart.cpp
 )
 
-set(RESOLUTEUI_LIBS comctl32 dwmapi d2d1 dwrite ole32 msimg32)
+set(RESOLUTEUI_LIBS comctl32 dwmapi d2d1 dwrite ole32 oleaut32 msimg32 uiautomationcore)
 
 # ── Static lib (for Resolute.exe — no DLL dependency) ────────
 add_library(ResoluteUI_static STATIC ${RESOLUTEUI_SOURCES})

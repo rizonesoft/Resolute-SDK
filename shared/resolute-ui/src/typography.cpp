@@ -41,6 +41,48 @@ ComPtr<IDWriteTextFormat> Typography::Format(
     return fmt;
 }
 
+ComPtr<IDWriteTextFormat> Typography::MonoFormat(
+    TypeStyle style, FontWeight weight, int dpi)
+{
+    int idx = static_cast<int>(style);
+    if (idx < 0 || idx >= kTypeStyleCount) idx = 1;
+
+    float basePx = kTypeSizes[idx];
+    float scaled = Dpi::ScaleF(basePx, dpi);
+    auto dw = static_cast<DWRITE_FONT_WEIGHT>(static_cast<int>(weight));
+
+    auto* factory = RenderContext::DWrite();
+    if (!factory) return nullptr;
+
+    const wchar_t* family = L"Consolas";
+    ComPtr<IDWriteFontCollection> sysColl;
+    if (SUCCEEDED(factory->GetSystemFontCollection(&sysColl, FALSE)) && sysColl) {
+        UINT32 fontIdx = 0;
+        BOOL exists = FALSE;
+        if (SUCCEEDED(sysColl->FindFamilyName(L"Cascadia Mono", &fontIdx, &exists)) && exists) {
+            family = L"Cascadia Mono";
+        }
+    }
+
+    ComPtr<IDWriteTextFormat> fmt;
+    factory->CreateTextFormat(
+        family,
+        nullptr,
+        dw,
+        DWRITE_FONT_STYLE_NORMAL,
+        DWRITE_FONT_STRETCH_NORMAL,
+        scaled,
+        L"",
+        &fmt
+    );
+
+    if (fmt) {
+        fmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+        fmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    return fmt;
+}
+
 // ── LoadFonts ───────────────────────────────────────────────
 bool Typography::LoadFonts(const wchar_t* fontDir) {
     if (!fontDir) return false;

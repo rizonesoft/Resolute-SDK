@@ -169,14 +169,14 @@ MemBoost and Firemin both show memory use over time, and the operator asked for 
 1. Add `shared/resolute-ui/include/resolute/controls/chart.h` and `src/controls/chart.cpp`: a series model and a Direct2D renderer. Done when: a test series renders offscreen and matches its golden.
 2. Add the interaction: hover and keyboard focus name the nearest point. Done when: the UI Automation tree exposes each series and its current value.
 
-- [ ] Declare the model in `shared/resolute-ui/include/resolute/controls/chart.h`: named series of timestamped values, a unit, and a visible time window. Done when: a unit test builds a two-series chart and reads both back. Cheaper substitute: a chart that takes pixels, which makes every tool compute its own layout.
-- [ ] Render lines and filled areas in `shared/resolute-ui/src/controls/chart.cpp` with series colours taken from theme tokens. Done when: the offscreen render matches its golden in light and dark at 96 and 144 DPI.
-- [ ] Draw the axes: time along the bottom in the user's locale, values up the side with the unit, both from the type ramp. Done when: a series spanning midnight labels the date change, and no label overlaps another at the minimum width.
-- [ ] Show the nearest point's time and value on hover and on arrow-key focus. Done when: a driven test moves focus across five points and reads five values. Cheaper substitute: hover only, which leaves keyboard users without values.
-- [ ] Expose each series and its focused value through UI Automation. Done when: a UI Automation walk names every series with its unit.
-- [ ] Keep a long series cheap: draw at most one point per pixel column. Done when: a series of 100,000 points renders within the frame budget of `DESIGN.md` section 10, measured.
-- [ ] Honour reduced motion and high contrast. Done when: with animation off a new point appears without a transition, and in high contrast the series use system colours.
-- [ ] Commit: `ui: a chart control for values over time`
+- [x] Declare the model in `shared/resolute-ui/include/resolute/controls/chart.h`: named series of timestamped values, a unit, and a visible time window. Done when: a unit test builds a two-series chart and reads both back. Cheaper substitute: a chart that takes pixels, which makes every tool compute its own layout.
+- [x] Render lines and filled areas in `shared/resolute-ui/src/controls/chart.cpp` with series colours taken from theme tokens. Done when: the offscreen render matches its golden in light and dark at 96 and 144 DPI.
+- [x] Draw the axes: time along the bottom in the user's locale, values up the side with the unit, both from the type ramp. Done when: a series spanning midnight labels the date change, and no label overlaps another at the minimum width.
+- [x] Show the nearest point's time and value on hover and on arrow-key focus. Done when: a driven test moves focus across five points and reads five values. Cheaper substitute: hover only, which leaves keyboard users without values.
+- [x] Expose each series and its focused value through UI Automation. Done when: a UI Automation walk names every series with its unit.
+- [x] Keep a long series cheap: draw at most one point per pixel column. Done when: a series of 100,000 points renders within the frame budget of `DESIGN.md` section 10, measured.
+- [x] Honour reduced motion and high contrast. Done when: with animation off a new point appears without a transition, and in high contrast the series use system colours.
+- [x] Commit: `ui: a chart control for values over time`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L chart` passes, with goldens for both themes and scales, and fails when a series value is changed.
 

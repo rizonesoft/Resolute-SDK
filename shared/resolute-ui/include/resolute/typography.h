@@ -48,6 +48,12 @@ public:
         FontWeight weight = FontWeight::Regular,
         int dpi = 96);
 
+    /// Create a monospace text format from the type ramp (Cascadia Mono with Consolas fallback).
+    static ComPtr<IDWriteTextFormat> MonoFormat(
+        TypeStyle style,
+        FontWeight weight = FontWeight::Regular,
+        int dpi = 96);
+
     /// Load custom font files (.ttf, .otf) from a directory.
     /// @param fontDir  Path to directory containing font files
     /// @return true if at least one font was loaded
