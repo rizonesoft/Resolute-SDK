@@ -338,6 +338,8 @@ No policy file sets a memory-safety option today: `cmake/ResoluteSdk.cmake` appl
 
 ## 12. Preserve Caller ErrorActionPreference in README
 
+> **Started:** 2026-12-06T09:59Z
+
 Filed from `D00 T01 §1` chain-2 reconciliation 2 (P3): the PowerShell launcher verification block in `README.md` sets `$ErrorActionPreference = 'Stop'` without scoping or restoring it in `finally`, leaving an interactive caller's shell preference modified after the block finishes.
 
 **Phase:** 1
