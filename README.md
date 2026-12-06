@@ -68,12 +68,15 @@ reskit\cmake\bin\ctest.exe --preset debug           # runs the SDK Catch2 suite 
 For language-server diagnostics (`python scripts/lsp-diagnostics.py --all ...`), `clangd` comes from the bootstrapped `reskit/llvm-mingw/bin/clangd.exe` and reads `build/debug/compile_commands.json` after a Debug build. On a fresh clone, install the Python language server once with `python -m pip install basedpyright==1.40.2` (and `python -m pip install -r brand/requirements.txt` for the brand asset tests). To verify integration against the [Resolute](https://github.com/rizonesoft/Resolute) launcher checkout with `sdk/` linked to this checkout:
 
 ```powershell
-$ErrorActionPreference = 'Stop'
-$env:RESOLUTE_SDK_DIR = (Get-Location).Path
-Push-Location ..\Resolute
+$prevErrorActionPreference = $ErrorActionPreference
+$pushed = $false
+$parked = $false
 try {
+    $ErrorActionPreference = 'Stop'
+    $env:RESOLUTE_SDK_DIR = (Get-Location).Path
+    Push-Location ..\Resolute
+    $pushed = $true
     # Park an existing pinned clone reversibly (never delete it) so local work is preserved.
-    $parked = $false
     if ((Test-Path -LiteralPath sdk) -and (Get-Item -LiteralPath sdk).Target -ne $env:RESOLUTE_SDK_DIR) {
         if (Test-Path -LiteralPath sdk.bak) { throw "sdk.bak already exists; move it aside before switching sdk/" }
         Move-Item -LiteralPath sdk -Destination sdk.bak -ErrorAction Stop
@@ -92,7 +95,8 @@ try {
 } finally {
     # To restore the parked pinned clone afterward, remove the junction and move sdk.bak back:
     # if ($parked) { (Get-Item -LiteralPath sdk).Delete(); Move-Item -LiteralPath sdk.bak -Destination sdk -ErrorAction Stop }
-    Pop-Location
+    if ($pushed) { Pop-Location }
+    $ErrorActionPreference = $prevErrorActionPreference
 }
 ```
 

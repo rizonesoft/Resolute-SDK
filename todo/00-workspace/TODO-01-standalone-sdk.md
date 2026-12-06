@@ -340,7 +340,7 @@ No policy file sets a memory-safety option today: `cmake/ResoluteSdk.cmake` appl
 
 > **Started:** 2026-12-06T09:59Z
 
-Filed from `D00 T01 §1` chain-2 reconciliation 2 (P3): the PowerShell launcher verification block in `README.md` sets `$ErrorActionPreference = 'Stop'` without scoping or restoring it in `finally`, leaving an interactive caller's shell preference modified after the block finishes.
+Filed from `D00 T01 §1` chain-2 reconciliation 2 (P3): the PowerShell launcher verification block in `README.md` sets `$ErrorActionPreference = 'Stop'` without scoping or restoring it in `finally`, leaving an interactive caller's shell preference modified after the block finishes. **Corrected 2026-12-06 (plan review):** Folded all 3 findings: (1) save `$prevErrorActionPreference = $ErrorActionPreference` before entering an outer `try` that encloses both `$ErrorActionPreference = 'Stop'` and `Push-Location ..\Resolute` (with `$pushed = $true` and `if ($pushed) { Pop-Location }` plus `$ErrorActionPreference = $prevErrorActionPreference` in `finally`) so a missing `..\Resolute` directory restores the caller's preference and surfaces the error; (2) keep `$parked` in caller scope (not `& { ... }`) so the documented manual recovery command works after the block exits; (3) prove all paths in `scripts/tests/test_readme_snippet.py` by extracting and executing the actual fenced `README.md` block in the caller's scope across two distinct starting preferences (`Continue` and `SilentlyContinue`) for success, missing-directory failure, nonterminating cmdlet error halting before the next step, and parked-clone recovery.
 
 **Phase:** 1
 **Needs:** none
@@ -348,12 +348,12 @@ Filed from `D00 T01 §1` chain-2 reconciliation 2 (P3): the PowerShell launcher 
 
 **Build order:**
 
-1. Scope or restore `$ErrorActionPreference` in the `README.md` launcher verification block so an interactive caller's preference is preserved on normal exit and error. Done when: running the block in a PowerShell session leaves `$ErrorActionPreference` unchanged.
+1. Update the `README.md` launcher verification block with an outer `try`/`finally` saving and restoring `$ErrorActionPreference` (enclosing `Push-Location ..\Resolute` with `$pushed` guard while keeping `$parked` in caller scope) and add `scripts/tests/test_readme_snippet.py` exercising the actual fenced block. Done when: `python -m unittest scripts.tests.test_readme_snippet -v` and `python scripts/todo-graph.py validate` pass.
 
-- [ ] Update the launcher verification block in `README.md` to save and restore `$ErrorActionPreference` in `finally` (or wrap the block in `& { ... }` child scope). Done when: `README.md` restores or isolates `$ErrorActionPreference` on both success and failure paths. Cheaper substitute: removing `$ErrorActionPreference = 'Stop'`, which weakens error handling inside the block.
+- [x] Update the launcher verification block in `README.md` to save `$prevErrorActionPreference = $ErrorActionPreference` before an outer `try` enclosing `$ErrorActionPreference = 'Stop'` and `Push-Location ..\Resolute` (with `$pushed` guard and `$ErrorActionPreference = $prevErrorActionPreference` in `finally`, keeping `$parked` in caller scope for the documented recovery command), and add `scripts/tests/test_readme_snippet.py` extracting and executing the actual fenced `README.md` block in the caller's scope across both `Continue` and `SilentlyContinue` for success, missing `..\Resolute` error, nonterminating cmdlet error halting before the next launcher step, and parked-clone recovery. Done when: `python -m unittest scripts.tests.test_readme_snippet -v` exits 0 covering all four paths. Cheaper substitute: removing `$ErrorActionPreference = 'Stop'`, hardcoding `'Continue'`, using `& { ... }` that breaks `$parked`, or testing a copied snippet instead of the actual `README.md` block.
 - [ ] Commit: `docs: preserve caller ErrorActionPreference in README launcher verification block`
 
-**Test checkpoint:** Running the scoped/restored `README.md` snippet logic with `$ErrorActionPreference = 'Continue'` in a PowerShell process exits with `$ErrorActionPreference` still equal to `Continue` on both normal exit and thrown error, and `python scripts/todo-graph.py validate` exits 0.
+**Test checkpoint:** `python -m unittest scripts.tests.test_readme_snippet -v` exits 0 (executing the actual fenced `README.md` launcher verification block in the caller's scope across `Continue` and `SilentlyContinue` for success, missing `..\Resolute` failure, nonterminating error halting before the next step, and parked-clone recovery) and `python scripts/todo-graph.py validate` exits 0.
 
 ## 13. Clarify Exit 0 Docstring in lsp-diagnostics.py
 
