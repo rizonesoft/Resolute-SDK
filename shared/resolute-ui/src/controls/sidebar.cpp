@@ -421,14 +421,21 @@ void Sidebar::OnPaint() {
             m_rt->FillRoundedRectangle(
                 D2D1::RoundedRect(itemRc, 4.0f, 4.0f), animHoverBrush.Get());
 
-            // Contrast border on hover (dark in light mode, light in dark mode)
-            D2D1_COLOR_F hoverBorderColor = Theme::IsDark()
-                ? D2D1::ColorF(1.0f, 1.0f, 1.0f, m_hoverAlpha[i] * 0.15f * alpha)
-                : D2D1::ColorF(0.0f, 0.0f, 0.0f, m_hoverAlpha[i] * 0.15f * alpha);
+            // Contrast border on hover (system border in high contrast; subtle contrast tint otherwise)
+            D2D1_COLOR_F hoverBorderColor = Theme::IsHighContrast()
+                ? ToD2DColor(c.border, m_hoverAlpha[i] * alpha)
+                : (Theme::IsDark()
+                    ? D2D1::ColorF(1.0f, 1.0f, 1.0f, m_hoverAlpha[i] * 0.15f * alpha)
+                    : D2D1::ColorF(0.0f, 0.0f, 0.0f, m_hoverAlpha[i] * 0.15f * alpha));
             ComPtr<ID2D1SolidColorBrush> hoverBorderBrush;
             m_rt->CreateSolidColorBrush(hoverBorderColor, &hoverBorderBrush);
+            D2D1_RECT_F hoverBorderRc = Theme::IsHighContrast()
+                ? D2D1::RectF(
+                    std::floor(itemRc.left) + 0.5f, std::floor(itemRc.top) + 0.5f,
+                    std::ceil(itemRc.right) - 0.5f, std::ceil(itemRc.bottom) - 0.5f)
+                : itemRc;
             m_rt->DrawRoundedRectangle(
-                D2D1::RoundedRect(itemRc, 4.0f, 4.0f),
+                D2D1::RoundedRect(hoverBorderRc, 4.0f, 4.0f),
                 hoverBorderBrush.Get(), 1.0f);
         }
 

@@ -318,11 +318,13 @@ TEST_CASE("Painted Sidebar and Toolbar repaint live across high-contrast on, swi
 
     rui::Sidebar sidebar;
     sidebar.Create(host.hwnd, GetModuleHandleW(nullptr), 2001);
+    sidebar.UpdateDpi(96);
     sidebar.Resize(0, 0, 200, 320);
     REQUIRE(sidebar.Selected() == 0);
 
     rui::Toolbar toolbar;
     toolbar.Create(host.hwnd, GetModuleHandleW(nullptr), 2002);
+    toolbar.UpdateDpi(96);
     toolbar.Resize(0, 0, 500, 40);
     g_notifySidebar = &sidebar;
     g_notifyToolbar = &toolbar;
@@ -359,7 +361,8 @@ TEST_CASE("Painted Sidebar and Toolbar repaint live across high-contrast on, swi
     CHECK(g_lastToolbarRepaintOk);
     CHECK(rui::Theme::PaletteGeneration() > genBeforeA);
 
-    // Drive keyboard focus on Toolbar and hover on Sidebar.
+    // Capture Sidebar before hover, then drive keyboard focus on Toolbar and hover on Sidebar row 1.
+    Bitmap sbHcABeforeHover = RenderControl(200, 320, [&](ID2D1RenderTarget* rt) { return sidebar.RenderTo(rt); });
     SendMessageW(toolbar.Handle(), WM_SETFOCUS, 0, 0);
     SendMessageW(toolbar.Handle(), WM_KEYDOWN, VK_RIGHT, 0);
     SendMessageW(sidebar.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(80, 100));
@@ -370,6 +373,18 @@ TEST_CASE("Painted Sidebar and Toolbar repaint live across high-contrast on, swi
     CHECK(ColorNear(PixelColor(sbHcA, 195, 5), g_fakeSys.btnFace));
     CHECK(CountPixelsNear(sbHcA, 10, 30, 190, 90, g_fakeSys.highlight) > 500);
     CHECK(CountPixelsNear(sbHcA, 10, 30, 190, 90, g_fakeSys.highlightText) > 20);
+    // Hovered Sidebar row (y in [75..125]) renders a visible high-contrast COLOR_BTNTEXT border.
+    int hoverRowDiffs = 0;
+    for (UINT y = 75; y < 125; ++y) {
+        for (UINT x = 5; x < 195; ++x) {
+            if (sbHcA.px[static_cast<size_t>(y) * sbHcA.w + x] !=
+                sbHcABeforeHover.px[static_cast<size_t>(y) * sbHcABeforeHover.w + x]) {
+                ++hoverRowDiffs;
+            }
+        }
+    }
+    CHECK(hoverRowDiffs > 100);
+    CHECK(CountPixelsNear(sbHcA, 5, 75, 195, 125, g_fakeSys.btnText, 12) > 100);
     CHECK(ColorNear(PixelColor(tbHcA, 250, 20), g_fakeSys.btnFace));
     // Right-aligned icon-only region (x in [380..495], zero labels): icons use COLOR_BTNTEXT on COLOR_BTNFACE.
     CHECK(CountPixelsNear(tbHcA, 380, 0, 495, 40, g_fakeSys.btnText, 12) > 20);
