@@ -1171,11 +1171,11 @@ TEST_CASE("Chart axis labels handle locale, midnight rollover, DST repeated hour
     narrowLegend.UpdateDpi(96);
     narrowLegend.Resize(0, 0, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
     rui::ChartSeries longA;
-    longA.name = L"Arbeitsspeicher Auslastung (Privat)";
+    longA.name = L"Arbeitsspeicher Auslastung (Privat, Vollstaendiger Name)";
     longA.unit = L"MB";
     longA.points = {{kBaseTimeMs, 20.0}, {kBaseTimeMs + 60000, 40.0}};
     rui::ChartSeries longB;
-    longB.name = L"Zugesicherter Virtueller Speicher";
+    longB.name = L"Zugesicherter Virtueller Speicher (Vollstaendiger Name)";
     longB.unit = L"MB";
     longB.points = {{kBaseTimeMs, 30.0}, {kBaseTimeMs + 60000, 50.0}};
     narrowLegend.AddSeries(longA);
@@ -1187,16 +1187,15 @@ TEST_CASE("Chart axis labels handle locale, midnight rollover, DST repeated hour
     REQUIRE(slots[0].truncated);
     REQUIRE(slots[1].truncated);
 
-    // Hovering either truncated legend slot displays a wrapped full-text tooltip with real text ink inside the pill.
+    // Hovering either truncated legend slot displays a wrapped full-text tooltip with text ink on
+    // BOTH the first line and the continuation line inside the pill.
     const auto& tc = rui::Theme::Colors();
-    auto countTooltipTextInk = [&](const ChartImage& tipImg, float slotBottom) {
+    auto countTooltipBandInk = [&](const ChartImage& tipImg, int yStart, int yEnd) {
         int inkPx = 0;
-        const int yTop = static_cast<int>(slotBottom) + 5;
-        const int yBot = (std::min)(static_cast<int>(tipImg.h) - 10, yTop + 42);
-        for (int y = yTop; y < yBot; ++y) {
+        const int yClampedEnd = (std::min)(static_cast<int>(tipImg.h) - 10, yEnd);
+        for (int y = yStart; y < yClampedEnd; ++y) {
             for (int x = 14; x < static_cast<int>(tipImg.w) - 14; ++x) {
                 const COLORREF px = PixelAt(tipImg, x, y);
-                // Must be text ink (closer to c.text than to pill fill c.surfaceHigh or border).
                 if (ColorDistance(px, tc.text) < 90 && ColorDistance(px, tc.surfaceHigh) > 40) {
                     ++inkPx;
                 }
@@ -1208,18 +1207,22 @@ TEST_CASE("Chart axis labels handle locale, midnight rollover, DST repeated hour
     const int s0x = static_cast<int>(std::round((slots[0].bounds.left + slots[0].bounds.right) * 0.5f));
     const int s0y = static_cast<int>(std::round((slots[0].bounds.top + slots[0].bounds.bottom) * 0.5f));
     SendMessageW(narrowLegend.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(s0x, s0y));
-    REQUIRE(narrowLegend.ActiveLegendTooltip().find(L"Arbeitsspeicher Auslastung (Privat)") != std::wstring::npos);
+    REQUIRE(narrowLegend.ActiveLegendTooltip().find(L"Arbeitsspeicher Auslastung (Privat, Vollstaendiger Name)") != std::wstring::npos);
     const auto narrowTip0 = RenderChartOffscreen(narrowLegend, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
     REQUIRE(DiffPixelCount(narrowBase, narrowTip0) > 50);
-    REQUIRE(countTooltipTextInk(narrowTip0, slots[0].bounds.bottom) > 30);
+    const int y0Top = static_cast<int>(slots[0].bounds.bottom) + 5;
+    REQUIRE(countTooltipBandInk(narrowTip0, y0Top, y0Top + 14) > 20);
+    REQUIRE(countTooltipBandInk(narrowTip0, y0Top + 15, y0Top + 34) > 10);
 
     const int s1x = static_cast<int>(std::round((slots[1].bounds.left + slots[1].bounds.right) * 0.5f));
     const int s1y = static_cast<int>(std::round((slots[1].bounds.top + slots[1].bounds.bottom) * 0.5f));
     SendMessageW(narrowLegend.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(s1x, s1y));
-    REQUIRE(narrowLegend.ActiveLegendTooltip().find(L"Zugesicherter Virtueller Speicher") != std::wstring::npos);
+    REQUIRE(narrowLegend.ActiveLegendTooltip().find(L"Zugesicherter Virtueller Speicher (Vollstaendiger Name)") != std::wstring::npos);
     const auto narrowTip1 = RenderChartOffscreen(narrowLegend, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
     REQUIRE(DiffPixelCount(narrowBase, narrowTip1) > 50);
-    REQUIRE(countTooltipTextInk(narrowTip1, slots[1].bounds.bottom) > 30);
+    const int y1Top = static_cast<int>(slots[1].bounds.bottom) + 5;
+    REQUIRE(countTooltipBandInk(narrowTip1, y1Top, y1Top + 14) > 20);
+    REQUIRE(countTooltipBandInk(narrowTip1, y1Top + 15, y1Top + 34) > 10);
 
     SendMessageW(narrowLegend.Handle(), WM_MOUSELEAVE, 0, 0);
     REQUIRE(narrowLegend.ActiveLegendTooltip().empty());
