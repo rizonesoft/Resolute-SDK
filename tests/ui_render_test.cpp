@@ -905,25 +905,30 @@ TEST_CASE("ListView inline editor keeps >= 3:1 border and caret contrast when sy
             const Image img = RenderD2D(static_cast<UINT>(w), static_cast<UINT>(h),
                                         [&](ID2D1RenderTarget* rt) { return lv.RenderTo(rt); });
 
-            // Col 0 inline edit starts at textLeft = padX (10) + iconSz (16) + 6 = 32; caret at textLeft + 4 = 36.
-            // Scan empty interior away from borders/caret for border (x in [60, 170]) and caret (x in [34, 40], interior y).
-            float maxBorderContrast = 0.0f;
-            float maxCaretContrast = 0.0f;
-            for (UINT y = 26; y < 66 && y < img.h; ++y) {
-                for (UINT x = 32; x < 190 && x < img.w; ++x) {
-                    float cr = rui::Theme::ContrastRatio(SamplePixel(img, x, y), bg);
-                    if (x >= 60 && x <= 170) {
-                        if (cr > maxBorderContrast) maxBorderContrast = cr;
-                    }
-                    if (x >= 34 && x <= 40 && y >= 34 && y <= 54) {
-                        if (cr > maxCaretContrast) maxCaretContrast = cr;
-                    }
-                }
-            }
+            // Exact 96 DPI cell geometry from ListView::BASE_* constants (never sampling the header separator).
+            const UINT editLeft = static_cast<UINT>(rui::ListView::BASE_PADDING_X + rui::ListView::BASE_ICON_SMALL + 6);
+            const UINT editRight = static_cast<UINT>(200 - rui::ListView::BASE_PADDING_X - 1);
+            const UINT editTop = static_cast<UINT>(rui::ListView::BASE_HEADER_HEIGHT);
+            const UINT editBot = static_cast<UINT>(rui::ListView::BASE_HEADER_HEIGHT + rui::ListView::BASE_ROW_HEIGHT - 1);
+            const UINT midX = (editLeft + editRight) / 2;
+            const UINT midY = (editTop + editBot) / 2;
+            const UINT caretX = editLeft + 4;
 
-            CAPTURE(dark, selectedViaF2, maxBorderContrast, maxCaretContrast);
-            CHECK(maxBorderContrast >= 3.0f);
-            CHECK(maxCaretContrast >= 3.0f);
+            const COLORREF interior = SamplePixel(img, midX, midY);
+            CHECK(ColorWithin(interior, bg));
+
+            const float topBorderCr = rui::Theme::ContrastRatio(SamplePixel(img, midX, editTop), interior);
+            const float botBorderCr = rui::Theme::ContrastRatio(SamplePixel(img, midX, editBot), interior);
+            const float leftBorderCr = rui::Theme::ContrastRatio(SamplePixel(img, editLeft, midY), interior);
+            const float rightBorderCr = rui::Theme::ContrastRatio(SamplePixel(img, editRight, midY), interior);
+            const float caretCr = rui::Theme::ContrastRatio(SamplePixel(img, caretX, midY), interior);
+
+            CAPTURE(dark, selectedViaF2, topBorderCr, botBorderCr, leftBorderCr, rightBorderCr, caretCr);
+            CHECK(topBorderCr >= 3.0f);
+            CHECK(botBorderCr >= 3.0f);
+            CHECK(leftBorderCr >= 3.0f);
+            CHECK(rightBorderCr >= 3.0f);
+            CHECK(caretCr >= 3.0f);
 
             lv.EndEdit(false);
             rui::AnimationManager::Instance().Flush();

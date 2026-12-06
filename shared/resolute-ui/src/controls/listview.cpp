@@ -829,14 +829,23 @@ void ListView::PaintList(const D2D1_SIZE_F& size, ID2D1SolidColorBrush* br) {
 void ListView::PaintInlineEdit(const D2D1_RECT_F& cellRect, ID2D1SolidColorBrush* br) {
     auto& c = Theme::Colors();
 
+    // Pixel-align the edit box so its 1px border lands on exact pixel centers
+    // (100% coverage, zero half-pixel antialias dilution) strictly inside cellRect.
+    const float fillL = std::floor(cellRect.left);
+    const float fillT = std::floor(cellRect.top);
+    const float fillR = std::ceil(cellRect.right);
+    const float fillB = std::ceil(cellRect.bottom);
+    const D2D1_RECT_F fillRc = D2D1::RectF(fillL, fillT, fillR, fillB);
+    const D2D1_RECT_F borderRc = D2D1::RectF(fillL + 0.5f, fillT + 0.5f, fillR - 0.5f, fillB - 0.5f);
+
     // Edit background
     br->SetColor(ToD2DColor(c.background));
-    m_rt->FillRectangle(cellRect, br);
+    m_rt->FillRectangle(fillRc, br);
 
     // Edit border (contrast-safe >= 3:1 against cell background)
     const COLORREF editAccent = Theme::EnsureContrast(c.accent, c.background, 3.0f);
     br->SetColor(ToD2DColor(editAccent));
-    m_rt->DrawRectangle(cellRect, br, 1.0f);
+    m_rt->DrawRectangle(borderRc, br, 1.0f);
 
     // Text
     auto textFmt = Typography::Format(TypeStyle::Body, FontWeight::Regular, m_dpi);
