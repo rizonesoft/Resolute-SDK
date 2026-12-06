@@ -219,7 +219,9 @@ MemBoost and Firemin both show memory use over time, and the operator asked for 
 
 ## 7. Control Lifetime, Re-entrancy, and Safety Hardening
 
-Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`docs/reviews/2026-11-25-cpp-safety-audit.md`, findings #1, #2, #7, #10, #12, #13, #18, #20, #21, #22; finding #11 was fixed in `d613820`). Hardens HWND/wrapper teardown, synchronous notification re-entrancy, virtual list bounds on shrink, mouse-capture cancellation, DirectWrite/GDI error paths, and `AnimationManager` thread-affinity, in-callback query, and input validation contracts.
+> **Started:** 2026-12-06T23:08:00Z
+
+Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`docs/reviews/2026-11-25-cpp-safety-audit.md`, findings #1, #2, #7, #10, #12, #13, #18, #20, #21, #22; finding #11 was fixed in `d613820`). Hardens HWND/wrapper teardown, synchronous notification re-entrancy, virtual list bounds on shrink, mouse-capture cancellation, DirectWrite/GDI error paths, and `AnimationManager` thread-affinity, in-callback query, and input validation contracts. **Corrected 2026-12-06:** (1) `Sidebar` gained `m_uiaProvider` in `D01 T01 §6`, so `Sidebar::~Sidebar()` and `WM_NCDESTROY` must also disconnect `m_uiaProvider` alongside clearing `GWLP_USERDATA`, detaching/destroying the child HWND, and cancelling animations. (2) Re-entrancy protection (#2) uses a per-control `std::shared_ptr<bool>` alive token checked across every synchronous `SendMessageW` and modal `PopupMenu::Show`/`TrackPopupMenu` return path in `Sidebar`, `ListView`, and `Toolbar`. (3) Regression tests live in a new `tests/safety_hardening_test.cpp` (tagged `[ui][safety]`) registered in `tests/CMakeLists.txt` and verified under Debug, Release, and the `asan` preset (`scripts/asan-gate.ps1`), with consumer-visible safety changes recorded in `CHANGELOG.md`.
 
 **Phase:** 2
 **Needs:** windows-host
