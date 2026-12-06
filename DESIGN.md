@@ -8,7 +8,7 @@ It moved from the Resolute repository on 2026-11-15, when every tool left for it
 
 This is a **contract, not a roadmap.** It says what is true of a finished surface. Work that makes it true lives in `todo/`, primarily `D01 T01 §7`-`§8` and `D01 T02`. If a rule here is not yet implemented everywhere, that is a gap in the plan, not permission to deviate.
 
-**How it binds.** `todo/README.md` requires every user-facing section to carry a `Fidelity:` block. That block names this file and the house-style contract under `docs/captures/house-style/`. `review-todo-section` compares a rendered surface against both before stamping, and `D07 T01 §3` checks it per tool.
+**How it binds.** `todo/README.md` requires every user-facing section to carry a `Fidelity:` block. That block names this file (`DESIGN.md`) and the house-style contract at [`docs/captures/house-style/contract.md`](./docs/captures/house-style/contract.md). `review-todo-section` compares a rendered surface against both before stamping, and `D07 T01 §3` checks it per tool.
 
 **Why a contract rather than screenshots.** `D00 T02 §3` was written to store captured images and was rewritten on 2026-09-17 when the operator asked what a screenshot proved that the source did not. The geometry, typography and spacing are already constants in the shared controls, so the house style is derived from them and a test fails when the two disagree. That makes drift a failing gate rather than something somebody notices while comparing two images. What a screenshot does prove, that a surface *rendered* rather than was merely specified, belongs to `D01 T02 §5` and the automation tree it builds.
 
@@ -249,7 +249,7 @@ Saying so keeps silence from reading as an oversight.
 - **The content of any individual tool's main view.** The contract governs shared surfaces, tokens, and behaviour. What `ComIntRep` puts in its content area is `ComIntRep`'s business.
 - **Application icons**, per section 7.
 - **Exact palette values.** Those live in the theme implementation, which is the single source. This file governs the token set and the contrast floor, not the hex codes.
-- **Pixel-level layout.** The captures under `docs/captures/house-style/` are the visual reference. Where this file and a capture disagree, this file wins and the capture is restaked.
+- **Pixel-level layout.** The derived base constants live in [`docs/captures/house-style/contract.md`](./docs/captures/house-style/contract.md) and the offscreen rendered control goldens live under `tests/golden/`. Where this file and a contract value or golden disagree, this file wins and the contract or golden is restaked.
 
 ---
 
