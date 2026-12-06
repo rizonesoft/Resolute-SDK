@@ -286,8 +286,9 @@ TEST_CASE("ToolWindow header actions place primary last, respond to Tab/Return, 
     REQUIRE(btns[0].bounds.right < btns[1].bounds.left);
     REQUIRE(btns[1].bounds.right < btns[2].bounds.left);
 
-    // Tab traversal reaches each header button in order and Return invokes it.
-    SendMessageW(tw.Handle(), WM_KEYDOWN, VK_TAB, 0);
+    // Tab traversal from Sidebar moves real focus to ToolWindow, reaches each header button, and Return invokes it.
+    SendMessageW(tw.GetSidebar().Handle(), WM_KEYDOWN, VK_TAB, 0);
+    REQUIRE(tw.HasHeaderKeyboardFocus());
     REQUIRE(tw.FocusedHeaderButtonIndex() == 0);
     SendMessageW(tw.Handle(), WM_KEYDOWN, VK_RETURN, 0);
     REQUIRE(refreshCount == 1);
@@ -303,6 +304,38 @@ TEST_CASE("ToolWindow header actions place primary last, respond to Tab/Return, 
     REQUIRE(trimmed);
     REQUIRE(tw.StatusText() == L"Working set: 248 MB (Trimmed)");
 
+    // Tab past last button exits header into content; Shift+Tab (reverse) from content re-enters header at last button!
+    SendMessageW(tw.Handle(), WM_KEYDOWN, VK_TAB, 0);
+    REQUIRE_FALSE(tw.HasHeaderKeyboardFocus());
+    SendMessageW(tw.Handle(), WM_RESUI_TAB, 0, 1);
+    REQUIRE(tw.HasHeaderKeyboardFocus());
+    REQUIRE(tw.FocusedHeaderButtonIndex() == 2);
+    SendMessageW(tw.Handle(), WM_RESUI_TAB, 0, 1);
+    REQUIRE(tw.FocusedHeaderButtonIndex() == 1);
+    SendMessageW(tw.Handle(), WM_RESUI_TAB, 0, 1);
+    REQUIRE(tw.FocusedHeaderButtonIndex() == 0);
+    SendMessageW(tw.Handle(), WM_RESUI_TAB, 0, 1);
+    REQUIRE_FALSE(tw.HasHeaderKeyboardFocus());
+
+    // Mouse press on neutral header area + release on an action button must NOT invoke the action.
+    const auto& refreshBtn = tw.LastHeaderButtons()[0];
+    const int neutralX = static_cast<int>(tw.HeaderRect().left + 10.0f);
+    const int neutralY = static_cast<int>((tw.HeaderRect().top + tw.HeaderRect().bottom) * 0.5f);
+    const int btnX = static_cast<int>((refreshBtn.bounds.left + refreshBtn.bounds.right) * 0.5f);
+    const int btnY = static_cast<int>((refreshBtn.bounds.top + refreshBtn.bounds.bottom) * 0.5f);
+    SendMessageW(tw.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(neutralX, neutralY));
+    SendMessageW(tw.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(btnX, btnY));
+    REQUIRE(refreshCount == 1);
+    // Press on button then capture loss before release must NOT invoke.
+    SendMessageW(tw.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(btnX, btnY));
+    SendMessageW(tw.Handle(), WM_CAPTURECHANGED, 0, 0);
+    SendMessageW(tw.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(btnX, btnY));
+    REQUIRE(refreshCount == 1);
+    // Press AND release on the same enabled button invokes cleanly.
+    SendMessageW(tw.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(btnX, btnY));
+    SendMessageW(tw.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(btnX, btnY));
+    REQUIRE(refreshCount == 2);
+
     // Switch away to section 1 and back to section 0: header buttons, status, and live state persist.
     REQUIRE(tw.SelectSection(1));
     REQUIRE(tw.ActiveSectionName() == L"Processes");
@@ -315,19 +348,92 @@ TEST_CASE("ToolWindow header actions place primary last, respond to Tab/Return, 
     REQUIRE(tw.SelectSection(0));
     REQUIRE(tw.StatusText() == L"Working set: 248 MB (Trimmed)");
 
-    // Narrow header forces overflow menu while keeping primary action visible.
+    // Narrow header forces overflow menu while keeping primary action visible and bounded inside header.
     tw.SetSectionActions(0, {
         {111, L"Action Alpha", "", false, true, L"", []() {}},
         {112, L"Action Beta",  "", false, true, L"", []() {}},
         {113, L"Action Gamma", "", false, true, L"", []() {}},
         {114, L"Action Delta", "", false, true, L"", []() {}},
-        {115, L"Primary Go",   "", true,  true, L"", []() {}},
+        {115, L"Very Long Primary Action Label That Must Stay Inside Header", "", true, true, L"", []() {}},
     });
     tw.Resize(0, 0, 460, 560);
     REQUIRE(tw.HasOverflowActions());
-    REQUIRE(tw.LastHeaderButtons().back().label == L"Primary Go");
+    REQUIRE(tw.LastHeaderButtons().back().label == L"Very Long Primary Action Label That Must Stay Inside Header");
+    REQUIRE(tw.LastHeaderButtons().back().truncated);
     REQUIRE(tw.LastHeaderButtons().front().isOverflow);
+    REQUIRE(tw.LastHeaderButtons().front().bounds.left >= tw.HeaderRect().left);
+    REQUIRE(tw.LastHeaderButtons().back().bounds.right <= tw.HeaderRect().right);
     REQUIRE(tw.ActiveCommands().size() == 5);
+
+    // UIA: ToolWindow exposes header buttons with accessible names & Invoke pattern;
+    // Sidebar exposes individual item providers with accessible names even when collapsed.
+    REQUIRE(tw.GetSidebar().IsCollapsed());
+    ComPtr<IUIAutomation> uia;
+    if (SUCCEEDED(CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia))) && uia) {
+        ComPtr<IUIAutomationElement> sbElem;
+        REQUIRE(SUCCEEDED(uia->ElementFromHandle(tw.GetSidebar().Handle(), &sbElem)));
+        REQUIRE(sbElem != nullptr);
+        ComPtr<IUIAutomationTreeWalker> walker;
+        REQUIRE(SUCCEEDED(uia->get_ControlViewWalker(&walker)));
+        ComPtr<IUIAutomationElement> child;
+        REQUIRE(SUCCEEDED(walker->GetFirstChildElement(sbElem.Get(), &child)));
+        std::vector<std::wstring> sbNames;
+        while (child) {
+            BSTR nm = nullptr;
+            if (SUCCEEDED(child->get_CurrentName(&nm)) && nm) {
+                sbNames.emplace_back(nm);
+                SysFreeString(nm);
+            }
+            ComPtr<IUIAutomationElement> next;
+            walker->GetNextSiblingElement(child.Get(), &next);
+            child = next;
+        }
+        REQUIRE(sbNames.size() == 5);
+        REQUIRE(sbNames[0] == L"Memory");
+        REQUIRE(sbNames[4] == L"About");
+
+        // Walk ToolWindow header button providers and verify primary button exposes full name & Invoke pattern.
+        int uiaInvoked = 0;
+        tw.SetSectionActions(0, {
+            {120, L"Refresh", "", false, true, L"", []() {}},
+            {121, L"Trim Now", "", true, true, L"", [&]() { ++uiaInvoked; }},
+        });
+        tw.Resize(0, 0, 900, 560);
+        ComPtr<IUIAutomationElement> twElem;
+        REQUIRE(SUCCEEDED(uia->ElementFromHandle(tw.Handle(), &twElem)));
+        REQUIRE(twElem != nullptr);
+        ComPtr<IUIAutomationCondition> btnCond;
+        VARIANT vtBtn{};
+        vtBtn.vt   = VT_I4;
+        vtBtn.lVal = UIA_ButtonControlTypeId;
+        REQUIRE(SUCCEEDED(uia->CreatePropertyCondition(UIA_ControlTypePropertyId, vtBtn, &btnCond)));
+        ComPtr<IUIAutomationElementArray> btnArr;
+        REQUIRE(SUCCEEDED(twElem->FindAll(TreeScope_Children, btnCond.Get(), &btnArr)));
+        REQUIRE(btnArr != nullptr);
+        int btnCount = 0;
+        REQUIRE(SUCCEEDED(btnArr->get_Length(&btnCount)));
+        REQUIRE(btnCount >= 2);
+        bool invokedTrim = false;
+        for (int i = 0; i < btnCount; ++i) {
+            ComPtr<IUIAutomationElement> el;
+            if (SUCCEEDED(btnArr->GetElement(i, &el)) && el) {
+                BSTR nm = nullptr;
+                if (SUCCEEDED(el->get_CurrentName(&nm)) && nm) {
+                    const std::wstring name(nm);
+                    SysFreeString(nm);
+                    if (name == L"Trim Now") {
+                        ComPtr<IUIAutomationInvokePattern> inv;
+                        REQUIRE(SUCCEEDED(el->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&inv))));
+                        REQUIRE(inv != nullptr);
+                        REQUIRE(SUCCEEDED(inv->Invoke()));
+                        invokedTrim = true;
+                    }
+                }
+            }
+        }
+        REQUIRE(invokedTrim);
+        REQUIRE(uiaInvoked == 1);
+    }
 }
 
 // ── 3. Built-in Activity (virtualized 10k), Settings persistence, About copyable info ──
@@ -388,10 +494,26 @@ TEST_CASE("ToolWindow built-in Activity, Settings persistence, and About pages w
         INFO("10k-row Activity offscreen render: " << ms << " ms");
         REQUIRE(ms < 150.0);
 
-        // Settings: change density and tool option, verify persisted.
+        // Settings: operate real child ComboBox and Edit controls and verify persistence.
         REQUIRE(tw.SelectSectionById(L"settings"));
-        tw.SetDensity(rui::ToolDensity::Compact);
-        REQUIRE(tw.SetToolOptionValue(L"interval", L"250 ms"));
+        HWND themeCombo   = tw.SettingsThemeComboHandle();
+        HWND densityCombo = tw.SettingsDensityComboHandle();
+        HWND optEdit      = tw.SettingsOptionEditHandle(0);
+        REQUIRE(themeCombo != nullptr);
+        REQUIRE(densityCombo != nullptr);
+        REQUIRE(optEdit != nullptr);
+        HWND settingsPanel = GetParent(densityCombo);
+        REQUIRE(settingsPanel != nullptr);
+        SendMessageW(densityCombo, CB_SETCURSEL, 0, 0);  // Compact
+        SendMessageW(settingsPanel, WM_COMMAND,
+                     MAKEWPARAM(GetDlgCtrlID(densityCombo), CBN_SELCHANGE),
+                     reinterpret_cast<LPARAM>(densityCombo));
+        REQUIRE(tw.Density() == rui::ToolDensity::Compact);
+
+        SetWindowTextW(optEdit, L"250 ms");
+        SendMessageW(settingsPanel, WM_COMMAND,
+                     MAKEWPARAM(GetDlgCtrlID(optEdit), EN_CHANGE),
+                     reinterpret_cast<LPARAM>(optEdit));
         REQUIRE(tw.ToolOptionValue(L"interval") == L"250 ms");
 
         // About: read-only selectable EDIT control holds build info.
@@ -684,6 +806,12 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
             {L"explorer.exe", L"48 MB",  L"Healthy", "check-circle", true},
         };
 
+        rui::ListView liveList;
+        HWND contentHost = nullptr;
+        int trimClicks = 0;
+        int refreshClicks = 0;
+        rui::ListItem rowScratch;
+
         rui::ToolWindowConfig cfg;
         cfg.title = L"MemBoost";
         cfg.iconName = "system";
@@ -692,11 +820,41 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
             {
                 L"memory", L"Memory", "system", L"3 processes monitored, 412 MB working set",
                 {
-                    {1, L"Refresh",  "", false, true, L"", []() {}},
-                    {2, L"Trim Now", "", true,  true, L"", []() {}},
+                    {1, L"Refresh",  "", false, true, L"", [&]() { ++refreshClicks; }},
+                    {2, L"Trim Now", "", true,  true, L"", [&]() { ++trimClicks; }},
                 },
-                {},
-                {},
+                [&](HWND parent) -> HWND {
+                    contentHost = CreateWindowExW(
+                        0, L"STATIC", L"", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
+                        0, 0, 400, 300, parent, nullptr, GetModuleHandleW(nullptr), nullptr);
+                    if (contentHost) {
+                        liveList.Create(contentHost, GetModuleHandleW(nullptr), 5901);
+                        liveList.UpdateDpi(v.dpi);
+                        liveList.AddColumn(L"Process", 260);
+                        liveList.AddColumn(L"Working Set", 140);
+                        liveList.AddColumn(L"State", 160);
+                        liveList.SetItemCount(3);
+                        liveList.SetItemProvider([&](int idx) -> const rui::ListItem& {
+                            rowScratch.cells.clear();
+                            if (idx >= 0 && idx < 3) {
+                                rowScratch.cells = {sampleRows[idx].process, sampleRows[idx].workingSet, sampleRows[idx].stateWord};
+                            }
+                            return rowScratch;
+                        });
+                        sampleChart.Create(contentHost, GetModuleHandleW(nullptr), 5902);
+                        sampleChart.UpdateDpi(v.dpi);
+                    }
+                    return contentHost;
+                },
+                [&](HWND content, int cw, int ch, int dpi) {
+                    if (!content) return;
+                    const int pad = rui::Dpi::Scale(16, dpi);
+                    const int listH = rui::Dpi::Scale(124, dpi);
+                    liveList.Resize(pad, rui::Dpi::Scale(8, dpi), (std::max)(100, cw - pad * 2), listH);
+                    const int chartTop = rui::Dpi::Scale(148, dpi);
+                    sampleChart.Resize(pad, chartTop, (std::max)(100, cw - pad * 2),
+                                       (std::max)(80, ch - chartTop - pad));
+                },
                 [&](ID2D1RenderTarget* rt, const D2D1_RECT_F& bounds) {
                     const auto& c = rui::Theme::Colors();
                     const float pad = rui::Dpi::ScaleF(16.0f, v.dpi);
@@ -792,11 +950,16 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
 
         rui::ToolWindow tw;
         REQUIRE(tw.Create(cfg, GetModuleHandleW(nullptr), host.hwnd));
+        REQUIRE(contentHost != nullptr);
+        REQUIRE(liveList.Handle() != nullptr);
+        REQUIRE(sampleChart.Handle() != nullptr);
         tw.UpdateDpi(v.dpi);
         const UINT w = static_cast<UINT>(rui::Dpi::Scale(880, v.dpi));
         const UINT h = static_cast<UINT>(rui::Dpi::Scale(540, v.dpi));
         tw.Resize(0, 0, static_cast<int>(w), static_cast<int>(h));
         rui::AnimationManager::Instance().Flush();
+        REQUIRE(tw.InvokePrimaryAction());
+        REQUIRE(trimClicks == 1);
 
         const auto actual = RenderToolWindowOffscreen(tw, w, h);
         const auto path = captureDir / v.file;

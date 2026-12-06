@@ -85,6 +85,7 @@ struct ToolHeaderButtonLayout {
     bool         isOverflow  = false;
     bool         enabled     = true;
     bool         visible     = true;
+    bool         truncated   = false;
 };
 
 struct ToolWindowConfig {
@@ -176,6 +177,11 @@ public:
     bool        SetToolOptionValue(const std::wstring& key, const std::wstring& value);
     std::wstring ToolOptionValue(const std::wstring& key) const;
     void        ApplyThemeMode(Theme::Mode mode);
+    HWND        SettingsThemeComboHandle() const { return m_settingsThemeCombo; }
+    HWND        SettingsDensityComboHandle() const { return m_settingsDensityCombo; }
+    HWND        SettingsOptionEditHandle(size_t index) const {
+        return index < m_settingsOptionEdits.size() ? m_settingsOptionEdits[index] : nullptr;
+    }
 
     // ── Built-in About (selectable/copyable build info) ─────────
     std::wstring AboutBuildInfo() const;
@@ -201,6 +207,13 @@ public:
     // UIA helpers
     std::wstring UiaName() const;
     std::wstring UiaValue() const;
+    int          HeaderButtonCount() const { return static_cast<int>(m_headerButtons.size()); }
+    bool         HasHeaderKeyboardFocus() const { return m_headerKbFocus; }
+    RECT         HeaderButtonScreenRect(int index) const;
+    std::wstring HeaderButtonAccessibleName(int index) const;
+    std::wstring HeaderButtonHelpText(int index) const;
+    bool         HeaderButtonIsEnabled(int index) const;
+    bool         InvokeHeaderButton(int index);
 
 private:
     struct HostedSection {
@@ -210,12 +223,17 @@ private:
     };
 
     // 8-byte aligned members first
-    HWND m_hwnd         = nullptr;
-    HWND m_parent       = nullptr;
-    HWND m_aboutPanel   = nullptr;
-    HWND m_aboutEdit    = nullptr;
-    HWND m_settingsPanel = nullptr;
-    HINSTANCE m_hInst   = nullptr;
+    HWND m_hwnd                 = nullptr;
+    HWND m_parent               = nullptr;
+    HWND m_aboutPanel           = nullptr;
+    HWND m_aboutEdit            = nullptr;
+    HWND m_settingsPanel        = nullptr;
+    HWND m_settingsThemeCombo   = nullptr;
+    HWND m_settingsDensityCombo = nullptr;
+    HFONT m_uiFont              = nullptr;
+    HFONT m_headingFont         = nullptr;
+    HFONT m_monoUiFont          = nullptr;
+    HINSTANCE m_hInst           = nullptr;
 
     ComPtr<ID2D1HwndRenderTarget> m_hwndRt;
     ComPtr<ID2D1RenderTarget>     m_rt;
@@ -233,6 +251,7 @@ private:
     ListItem                           m_activityRowScratch;
     std::vector<ToolHeaderButtonLayout> m_headerButtons;
     std::vector<ToolAction>            m_overflowActions;
+    std::vector<HWND>                  m_settingsOptionEdits;
     std::wstring                       m_statusText;
     std::wstring                       m_headerTooltip;
 
@@ -258,7 +277,8 @@ private:
     int         m_pressedHeaderBtn = -1;
     int         m_focusedHeaderBtn = -1;
     int         m_hoveredCaptionBtn = -1;
-    int         m_activityIndex    = -1;
+    int         m_pressedCaptionBtn = -1;
+    int         m_activityIndex     = -1;
     int         m_settingsIndex    = -1;
     int         m_aboutIndex       = -1;
 
@@ -268,9 +288,13 @@ private:
     bool        m_headerKbFocus     = false;
     bool        m_titleTruncated    = false;
     bool        m_hoveredTitle      = false;
+    bool        m_syncingSettingsUi = false;
 
     void BuildBuiltInPages();
     void LayoutChildren(int clientW, int clientH);
+    void LayoutSettingsControls();
+    void SyncSettingsControls();
+    void RecreateGdiFonts();
     void ComputeHeaderButtons();
     void ActivateSectionInternal(int index, bool syncSidebar);
     void SyncActivityView();

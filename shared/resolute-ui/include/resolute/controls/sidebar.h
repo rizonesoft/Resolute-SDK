@@ -20,6 +20,8 @@ using Microsoft::WRL::ComPtr;
 
 namespace rui {
 
+class SidebarUiaProvider;
+
 struct SidebarItem {
     const wchar_t* label;
     const char*    iconName;
@@ -98,7 +100,13 @@ public:
     void ToggleCollapsed();
     int  TargetWidth() const;  // current animated width target
 
+    // Screen-space bounds and programmatic selection (used by UI Automation).
+    RECT ItemScreenRect(int idx) const;
+    void SelectAndNotify(int idx);
+
 private:
+    friend class SidebarUiaProvider;
+    SidebarUiaProvider* m_uiaProvider = nullptr;
     HWND m_hwnd     = nullptr;
     HWND m_parent   = nullptr;
     HWND m_tooltip  = nullptr;

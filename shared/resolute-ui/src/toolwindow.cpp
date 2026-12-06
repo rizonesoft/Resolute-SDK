@@ -19,13 +19,16 @@ constexpr wchar_t kToolWindowSelfProp[]     = L"ResoluteToolWindowSelf";
 constexpr wchar_t kSettingsPanelSelfProp[]  = L"ResoluteToolSettingsSelf";
 constexpr wchar_t kAboutPanelSelfProp[]     = L"ResoluteToolAboutSelf";
 
-constexpr int kSidebarCtrlId       = 5001;
-constexpr int kStatusBarCtrlId     = 5002;
-constexpr int kActivityListCtrlId  = 5003;
-constexpr int kActivityEmptyCtrlId = 5004;
-constexpr int kAboutEditCtrlId     = 5005;
+constexpr int kSidebarCtrlId         = 5001;
+constexpr int kStatusBarCtrlId       = 5002;
+constexpr int kActivityListCtrlId    = 5003;
+constexpr int kActivityEmptyCtrlId   = 5004;
+constexpr int kAboutEditCtrlId       = 5005;
+constexpr int kSettingsThemeCtrlId   = 5006;
+constexpr int kSettingsDensityCtrlId = 5007;
+constexpr int kSettingsOptCtrlBase   = 5020;
 
-constexpr int kOverflowCmdBase     = 5200;
+constexpr int kOverflowCmdBase       = 5200;
 
 constexpr wchar_t kSettingThemeKey[]   = L"theme";
 constexpr wchar_t kSettingDensityKey[] = L"density";
@@ -64,12 +67,163 @@ bool PointInRectF(float x, float y, const D2D1_RECT_F& r) {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
 
+class ToolWindowHeaderButtonUiaProvider final
+    : public IRawElementProviderSimple
+    , public IRawElementProviderFragment
+    , public IInvokeProvider {
+public:
+    ToolWindowHeaderButtonUiaProvider(ToolWindow* owner, IRawElementProviderFragmentRoot* root, int index)
+        : m_owner(owner), m_root(root), m_index(index) {
+        if (m_root) m_root->AddRef();
+    }
+    ~ToolWindowHeaderButtonUiaProvider() {
+        if (m_root) m_root->Release();
+    }
+    ToolWindowHeaderButtonUiaProvider(const ToolWindowHeaderButtonUiaProvider&) = delete;
+    ToolWindowHeaderButtonUiaProvider& operator=(const ToolWindowHeaderButtonUiaProvider&) = delete;
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refCount; }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const ULONG r = --m_refCount;
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_INVALIDARG;
+        *ppv = nullptr;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IRawElementProviderSimple)) {
+            *ppv = static_cast<IRawElementProviderSimple*>(this);
+        } else if (riid == __uuidof(IRawElementProviderFragment)) {
+            *ppv = static_cast<IRawElementProviderFragment*>(this);
+        } else if (riid == __uuidof(IInvokeProvider)) {
+            *ppv = static_cast<IInvokeProvider*>(this);
+        } else {
+            return E_NOINTERFACE;
+        }
+        AddRef();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions* pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = ProviderOptions_ServerSideProvider;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID patternId, IUnknown** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (patternId == UIA_InvokePatternId) {
+            *pRetVal = static_cast<IInvokeProvider*>(this);
+            AddRef();
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        VariantInit(pRetVal);
+        if (!m_owner || !m_owner->IsAlive() || m_index < 0 || m_index >= m_owner->HeaderButtonCount()) {
+            return UIA_E_ELEMENTNOTAVAILABLE;
+        }
+        if (propertyId == UIA_ControlTypePropertyId) {
+            pRetVal->vt   = VT_I4;
+            pRetVal->lVal = UIA_ButtonControlTypeId;
+        } else if (propertyId == UIA_NamePropertyId) {
+            const std::wstring n = m_owner->HeaderButtonAccessibleName(m_index);
+            pRetVal->vt      = VT_BSTR;
+            pRetVal->bstrVal = SysAllocString(n.c_str());
+        } else if (propertyId == UIA_HelpTextPropertyId) {
+            const std::wstring h = m_owner->HeaderButtonHelpText(m_index);
+            if (!h.empty()) {
+                pRetVal->vt      = VT_BSTR;
+                pRetVal->bstrVal = SysAllocString(h.c_str());
+            }
+        } else if (propertyId == UIA_IsEnabledPropertyId) {
+            pRetVal->vt      = VT_BOOL;
+            pRetVal->boolVal = m_owner->HeaderButtonIsEnabled(m_index) ? VARIANT_TRUE : VARIANT_FALSE;
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (direction == NavigateDirection_Parent) {
+            if (m_root) {
+                return m_root->QueryInterface(__uuidof(IRawElementProviderFragment),
+                                              reinterpret_cast<void**>(pRetVal));
+            }
+            return S_OK;
+        }
+        if (direction == NavigateDirection_NextSibling && m_index + 1 < m_owner->HeaderButtonCount()) {
+            *pRetVal = new ToolWindowHeaderButtonUiaProvider(m_owner, m_root, m_index + 1);
+        } else if (direction == NavigateDirection_PreviousSibling && m_index > 0) {
+            *pRetVal = new ToolWindowHeaderButtonUiaProvider(m_owner, m_root, m_index - 1);
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        const int id[] = {UiaAppendRuntimeId, 3000 + m_index};
+        SAFEARRAY* sa = SafeArrayCreateVector(VT_I4, 0, 2);
+        if (!sa) return E_OUTOFMEMORY;
+        for (LONG i = 0; i < 2; ++i) {
+            int val = id[i];
+            SafeArrayPutElement(sa, &i, &val);
+        }
+        *pRetVal = sa;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const RECT rc = m_owner->HeaderButtonScreenRect(m_index);
+        pRetVal->left   = static_cast<double>(rc.left);
+        pRetVal->top    = static_cast<double>(rc.top);
+        pRetVal->width  = static_cast<double>(rc.right - rc.left);
+        pRetVal->height = static_cast<double>(rc.bottom - rc.top);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetFocus() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = m_root;
+        if (m_root) m_root->AddRef();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE Invoke() override {
+        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!m_owner->HeaderButtonIsEnabled(m_index)) return UIA_E_ELEMENTNOTENABLED;
+        m_owner->InvokeHeaderButton(m_index);
+        return S_OK;
+    }
+
+private:
+    ToolWindow* m_owner = nullptr;
+    IRawElementProviderFragmentRoot* m_root = nullptr;
+    int m_index = 0;
+    std::atomic<ULONG> m_refCount{1};
+};
+
 } // namespace
 
 // ── UI Automation Root Provider ─────────────────────────────────
 
 class ToolWindowUiaProvider final
     : public IRawElementProviderSimple
+    , public IRawElementProviderFragment
+    , public IRawElementProviderFragmentRoot
     , public IValueProvider {
 public:
     explicit ToolWindowUiaProvider(ToolWindow* owner) : m_owner(owner) {}
@@ -86,6 +240,10 @@ public:
         *ppv = nullptr;
         if (riid == __uuidof(IUnknown) || riid == __uuidof(IRawElementProviderSimple)) {
             *ppv = static_cast<IRawElementProviderSimple*>(this);
+        } else if (riid == __uuidof(IRawElementProviderFragment)) {
+            *ppv = static_cast<IRawElementProviderFragment*>(this);
+        } else if (riid == __uuidof(IRawElementProviderFragmentRoot)) {
+            *ppv = static_cast<IRawElementProviderFragmentRoot*>(this);
         } else if (riid == __uuidof(IValueProvider)) {
             *ppv = static_cast<IValueProvider*>(this);
         } else {
@@ -135,6 +293,66 @@ public:
         return UiaHostProviderFromHwnd(m_owner->Handle(), pRetVal);
     }
 
+    HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int n = m_owner->HeaderButtonCount();
+        if (n <= 0) return S_OK;
+        if (direction == NavigateDirection_FirstChild) {
+            *pRetVal = new ToolWindowHeaderButtonUiaProvider(m_owner, this, 0);
+        } else if (direction == NavigateDirection_LastChild) {
+            *pRetVal = new ToolWindowHeaderButtonUiaProvider(m_owner, this, n - 1);
+        }
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        if (!m_owner || !m_owner->Handle()) return UIA_E_ELEMENTNOTAVAILABLE;
+        RECT rc{};
+        GetWindowRect(m_owner->Handle(), &rc);
+        pRetVal->left   = static_cast<double>(rc.left);
+        pRetVal->top    = static_cast<double>(rc.top);
+        pRetVal->width  = static_cast<double>(rc.right - rc.left);
+        pRetVal->height = static_cast<double>(rc.bottom - rc.top);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE SetFocus() override { return S_OK; }
+    HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = this;
+        AddRef();
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double /*x*/, double /*y*/,
+                                                       IRawElementProviderFragment** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment** pRetVal) override {
+        if (!pRetVal) return E_INVALIDARG;
+        *pRetVal = nullptr;
+        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int n = m_owner->HeaderButtonCount();
+        if (m_owner->HasHeaderKeyboardFocus() && m_owner->FocusedHeaderButtonIndex() >= 0 &&
+            m_owner->FocusedHeaderButtonIndex() < n) {
+            *pRetVal = new ToolWindowHeaderButtonUiaProvider(m_owner, this, m_owner->FocusedHeaderButtonIndex());
+        }
+        return S_OK;
+    }
+
     HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR) override { return E_ACCESSDENIED; }
     HRESULT STDMETHODCALLTYPE get_Value(BSTR* pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
@@ -167,6 +385,18 @@ ToolWindow::~ToolWindow() {
         RemovePropW(m_hwnd, kToolWindowSelfProp);
         DestroyWindow(m_hwnd);
         m_hwnd = nullptr;
+    }
+    if (m_uiFont) {
+        DeleteObject(m_uiFont);
+        m_uiFont = nullptr;
+    }
+    if (m_headingFont) {
+        DeleteObject(m_headingFont);
+        m_headingFont = nullptr;
+    }
+    if (m_monoUiFont) {
+        DeleteObject(m_monoUiFont);
+        m_monoUiFont = nullptr;
     }
     ReleaseDeviceResources();
 }
@@ -286,10 +516,12 @@ bool ToolWindow::Create(const ToolWindowConfig& config, HINSTANCE hInst, HWND pa
     }
 
     // Create real built-in Activity, Settings, and About pages
+    RecreateGdiFonts();
     BuildBuiltInPages();
 
     // Load persisted theme/density/tool options before initial layout
     LoadPersistedSettings();
+    SyncSettingsControls();
 
     // Restore persisted per-monitor placement if top-level
     if (m_isTopLevel) {
@@ -331,9 +563,52 @@ void ToolWindow::Repaint() {
     }
 }
 
+void ToolWindow::RecreateGdiFonts() {
+    if (m_uiFont) {
+        DeleteObject(m_uiFont);
+        m_uiFont = nullptr;
+    }
+    if (m_headingFont) {
+        DeleteObject(m_headingFont);
+        m_headingFont = nullptr;
+    }
+    if (m_monoUiFont) {
+        DeleteObject(m_monoUiFont);
+        m_monoUiFont = nullptr;
+    }
+    m_uiFont = CreateFontW(
+        -Dpi::Scale(14, m_dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_headingFont = CreateFontW(
+        -Dpi::Scale(20, m_dpi), 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI");
+    m_monoUiFont = CreateFontW(
+        -Dpi::Scale(13, m_dpi), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+
+    if (m_aboutEdit && m_monoUiFont) {
+        SendMessageW(m_aboutEdit, WM_SETFONT, std::bit_cast<WPARAM>(m_monoUiFont), TRUE);
+    }
+    if (m_settingsThemeCombo && m_uiFont) {
+        SendMessageW(m_settingsThemeCombo, WM_SETFONT, std::bit_cast<WPARAM>(m_uiFont), TRUE);
+    }
+    if (m_settingsDensityCombo && m_uiFont) {
+        SendMessageW(m_settingsDensityCombo, WM_SETFONT, std::bit_cast<WPARAM>(m_uiFont), TRUE);
+    }
+    for (HWND edit : m_settingsOptionEdits) {
+        if (edit && m_uiFont) {
+            SendMessageW(edit, WM_SETFONT, std::bit_cast<WPARAM>(m_uiFont), TRUE);
+        }
+    }
+}
+
 void ToolWindow::UpdateDpi(int dpi) {
     m_dpi = (std::max)(96, dpi);
     m_formatDpi = 0;
+    RecreateGdiFonts();
     m_sidebar.UpdateDpi(m_dpi);
     m_statusBar.UpdateDpi(m_dpi);
     m_activityList.UpdateDpi(m_dpi);
@@ -386,6 +661,56 @@ void ToolWindow::BuildBuiltInPages() {
             0, L"ResoluteToolSettingsPanel", L"Settings",
             WS_CHILD | WS_CLIPCHILDREN,
             0, 0, 200, 200, m_hwnd, nullptr, m_hInst, this);
+        if (m_settingsPanel) {
+            m_settingsThemeCombo = CreateWindowExW(
+                0, L"COMBOBOX", L"",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                0, 0, 160, 140, m_settingsPanel, nullptr, m_hInst, nullptr);
+            if (m_settingsThemeCombo) {
+                SetWindowLongPtrW(m_settingsThemeCombo, GWLP_ID, static_cast<LONG_PTR>(kSettingsThemeCtrlId));
+                SendMessageW(m_settingsThemeCombo, CB_ADDSTRING, 0,
+                             std::bit_cast<LPARAM>(static_cast<const wchar_t*>(L"Dark")));
+                SendMessageW(m_settingsThemeCombo, CB_ADDSTRING, 0,
+                             std::bit_cast<LPARAM>(static_cast<const wchar_t*>(L"Light")));
+                SendMessageW(m_settingsThemeCombo, CB_ADDSTRING, 0,
+                             std::bit_cast<LPARAM>(static_cast<const wchar_t*>(L"System")));
+                if (m_uiFont) {
+                    SendMessageW(m_settingsThemeCombo, WM_SETFONT, std::bit_cast<WPARAM>(m_uiFont), FALSE);
+                }
+            }
+            m_settingsDensityCombo = CreateWindowExW(
+                0, L"COMBOBOX", L"",
+                WS_CHILD | WS_VISIBLE | WS_TABSTOP | CBS_DROPDOWNLIST | WS_VSCROLL,
+                0, 0, 160, 140, m_settingsPanel, nullptr, m_hInst, nullptr);
+            if (m_settingsDensityCombo) {
+                SetWindowLongPtrW(m_settingsDensityCombo, GWLP_ID, static_cast<LONG_PTR>(kSettingsDensityCtrlId));
+                SendMessageW(m_settingsDensityCombo, CB_ADDSTRING, 0,
+                             std::bit_cast<LPARAM>(static_cast<const wchar_t*>(L"Compact")));
+                SendMessageW(m_settingsDensityCombo, CB_ADDSTRING, 0,
+                             std::bit_cast<LPARAM>(static_cast<const wchar_t*>(L"Normal")));
+                SendMessageW(m_settingsDensityCombo, CB_ADDSTRING, 0,
+                             std::bit_cast<LPARAM>(static_cast<const wchar_t*>(L"Comfortable")));
+                if (m_uiFont) {
+                    SendMessageW(m_settingsDensityCombo, WM_SETFONT, std::bit_cast<WPARAM>(m_uiFont), FALSE);
+                }
+            }
+            m_settingsOptionEdits.clear();
+            m_settingsOptionEdits.reserve(m_config.toolOptions.size());
+            for (size_t i = 0; i < m_config.toolOptions.size(); ++i) {
+                HWND edit = CreateWindowExW(
+                    WS_EX_CLIENTEDGE, L"EDIT", m_config.toolOptions[i].value.c_str(),
+                    WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_LEFT | ES_AUTOHSCROLL,
+                    0, 0, 180, 28, m_settingsPanel, nullptr, m_hInst, nullptr);
+                if (edit) {
+                    SetWindowLongPtrW(edit, GWLP_ID,
+                                      static_cast<LONG_PTR>(kSettingsOptCtrlBase) + static_cast<LONG_PTR>(i));
+                    if (m_uiFont) {
+                        SendMessageW(edit, WM_SETFONT, std::bit_cast<WPARAM>(m_uiFont), FALSE);
+                    }
+                }
+                m_settingsOptionEdits.push_back(edit);
+            }
+        }
         m_sections[static_cast<size_t>(m_settingsIndex)].contentHwnd = m_settingsPanel;
     }
 
@@ -414,6 +739,9 @@ void ToolWindow::BuildBuiltInPages() {
                 16, 80, 400, 100, m_aboutPanel, nullptr, m_hInst, nullptr);
             if (m_aboutEdit) {
                 SetWindowLongPtrW(m_aboutEdit, GWLP_ID, static_cast<LONG_PTR>(kAboutEditCtrlId));
+                if (m_monoUiFont) {
+                    SendMessageW(m_aboutEdit, WM_SETFONT, std::bit_cast<WPARAM>(m_monoUiFont), FALSE);
+                }
             }
         }
         m_sections[static_cast<size_t>(m_aboutIndex)].contentHwnd = m_aboutPanel;
@@ -496,9 +824,66 @@ void ToolWindow::PersistSetting(const std::wstring& key, const std::wstring& val
     }
 }
 
+void ToolWindow::SyncSettingsControls() {
+    m_syncingSettingsUi = true;
+    if (m_settingsThemeCombo) {
+        int sel = 0;
+        if (Theme::GetMode() == Theme::Mode::Light) sel = 1;
+        else if (Theme::GetMode() == Theme::Mode::System) sel = 2;
+        SendMessageW(m_settingsThemeCombo, CB_SETCURSEL, static_cast<WPARAM>(sel), 0);
+    }
+    if (m_settingsDensityCombo) {
+        int sel = 1;
+        if (m_density == ToolDensity::Compact) sel = 0;
+        else if (m_density == ToolDensity::Comfortable) sel = 2;
+        SendMessageW(m_settingsDensityCombo, CB_SETCURSEL, static_cast<WPARAM>(sel), 0);
+    }
+    for (size_t i = 0; i < m_settingsOptionEdits.size() && i < m_config.toolOptions.size(); ++i) {
+        HWND edit = m_settingsOptionEdits[i];
+        if (!edit) continue;
+        wchar_t buf[256]{};
+        GetWindowTextW(edit, buf, 256);
+        if (m_config.toolOptions[i].value != buf) {
+            SetWindowTextW(edit, m_config.toolOptions[i].value.c_str());
+        }
+    }
+    m_syncingSettingsUi = false;
+}
+
+void ToolWindow::LayoutSettingsControls() {
+    if (!m_settingsPanel) return;
+    RECT rc{};
+    GetClientRect(m_settingsPanel, &rc);
+    const int pad    = Dpi::Scale(16, m_dpi);
+    const int labelW = Dpi::Scale(160, m_dpi);
+    const int ctrlX  = pad + labelW + Dpi::Scale(12, m_dpi);
+    const int ctrlW  = (std::max)(Dpi::Scale(140, m_dpi),
+                                  (std::min)(Dpi::Scale(240, m_dpi), static_cast<int>(rc.right - ctrlX - pad)));
+    const int rowH   = Dpi::Scale(36, m_dpi);
+    const int ctrlH  = Dpi::Scale(28, m_dpi);
+    const int dropH  = Dpi::Scale(140, m_dpi);
+    int y = pad;
+
+    if (m_settingsThemeCombo) {
+        MoveWindow(m_settingsThemeCombo, ctrlX, y, ctrlW, dropH, TRUE);
+    }
+    y += rowH;
+    if (m_settingsDensityCombo) {
+        MoveWindow(m_settingsDensityCombo, ctrlX, y, ctrlW, dropH, TRUE);
+    }
+    y += rowH;
+    for (size_t i = 0; i < m_settingsOptionEdits.size(); ++i) {
+        if (m_settingsOptionEdits[i]) {
+            MoveWindow(m_settingsOptionEdits[i], ctrlX, y, ctrlW, ctrlH, TRUE);
+        }
+        y += rowH;
+    }
+}
+
 void ToolWindow::SetDensity(ToolDensity density) {
     m_density = density;
     PersistSetting(kSettingDensityKey, DensityToString(density));
+    SyncSettingsControls();
     if (m_hwnd) {
         RECT cr{};
         GetClientRect(m_hwnd, &cr);
@@ -513,6 +898,9 @@ bool ToolWindow::SetToolOptionValue(const std::wstring& key, const std::wstring&
         if (opt.key == key) {
             opt.value = value;
             PersistSetting(key, value);
+            if (!m_syncingSettingsUi) {
+                SyncSettingsControls();
+            }
             if (opt.onChange) opt.onChange(value);
             if (m_settingsPanel) InvalidateRect(m_settingsPanel, nullptr, FALSE);
             return true;
@@ -533,6 +921,9 @@ void ToolWindow::ApplyThemeMode(Theme::Mode mode) {
         Theme::Toggle();
     }
     PersistSetting(kSettingThemeKey, ThemeModeToString(mode));
+    if (!m_syncingSettingsUi) {
+        SyncSettingsControls();
+    }
     if (m_hwnd && m_isTopLevel) {
         Theme::ApplyToWindow(m_hwnd);
     }
@@ -780,6 +1171,53 @@ std::wstring ToolWindow::UiaValue() const {
     return ActiveSectionName() + L": " + m_statusText;
 }
 
+RECT ToolWindow::HeaderButtonScreenRect(int index) const {
+    RECT out{};
+    if (!m_hwnd || index < 0 || index >= static_cast<int>(m_headerButtons.size())) return out;
+    const auto& b = m_headerButtons[static_cast<size_t>(index)].bounds;
+    POINT tl{static_cast<LONG>(std::floor(b.left)), static_cast<LONG>(std::floor(b.top))};
+    POINT br{static_cast<LONG>(std::ceil(b.right)), static_cast<LONG>(std::ceil(b.bottom))};
+    ClientToScreen(m_hwnd, &tl);
+    ClientToScreen(m_hwnd, &br);
+    out.left   = tl.x;
+    out.top    = tl.y;
+    out.right  = br.x;
+    out.bottom = br.y;
+    return out;
+}
+
+std::wstring ToolWindow::HeaderButtonAccessibleName(int index) const {
+    if (index < 0 || index >= static_cast<int>(m_headerButtons.size())) return {};
+    const auto& b = m_headerButtons[static_cast<size_t>(index)];
+    return b.isOverflow ? L"More actions" : b.label;
+}
+
+std::wstring ToolWindow::HeaderButtonHelpText(int index) const {
+    if (index < 0 || index >= static_cast<int>(m_headerButtons.size())) return {};
+    const auto& b = m_headerButtons[static_cast<size_t>(index)];
+    if (b.isOverflow || b.enabled) return {};
+    const auto cmds = ActiveCommands();
+    for (const auto& a : cmds) {
+        if (a.id == b.actionId) return a.disabledReason;
+    }
+    return {};
+}
+
+bool ToolWindow::HeaderButtonIsEnabled(int index) const {
+    if (index < 0 || index >= static_cast<int>(m_headerButtons.size())) return false;
+    return m_headerButtons[static_cast<size_t>(index)].enabled;
+}
+
+bool ToolWindow::InvokeHeaderButton(int index) {
+    if (index < 0 || index >= static_cast<int>(m_headerButtons.size())) return false;
+    const auto& b = m_headerButtons[static_cast<size_t>(index)];
+    if (b.isOverflow) {
+        OpenOverflowMenu();
+        return true;
+    }
+    return InvokeAction(b.actionId);
+}
+
 // ── Layout ──────────────────────────────────────────────────────
 
 int ToolWindow::ScaledCaptionHeight() const {
@@ -841,6 +1279,9 @@ void ToolWindow::LayoutChildren(int clientW, int clientH) {
                 if (hs.spec.layoutContent) {
                     hs.spec.layoutContent(hs.contentHwnd, contentW, contentH, m_dpi);
                 }
+            }
+            if (m_activeSection == m_settingsIndex) {
+                LayoutSettingsControls();
             }
             if (m_activeSection == m_aboutIndex && m_aboutEdit) {
                 const int pad = Dpi::Scale(16, m_dpi);
@@ -913,47 +1354,62 @@ void ToolWindow::ComputeHeaderButtons() {
 
     // Place primary (rightmost) first; overflow secondary actions into "..." menu if header is narrow.
     const float overflowBtnW = Dpi::ScaleF(36.0f, m_dpi);
+    const float minBtnW      = Dpi::ScaleF(static_cast<float>(BASE_MIN_HIT_TARGET), m_dpi);
     std::vector<size_t> visibleIndices;
+    std::vector<float>  clampedWidths = widths;
     if (totalW <= maxActionsW) {
         for (size_t i = 0; i < ordered.size(); ++i) visibleIndices.push_back(i);
     } else {
         float usedW = overflowBtnW + btnGap;
-        // Walk from rightmost (primary) leftward so the primary action always stays visible first
+        const float maxSinglePrimaryW = (std::max)(minBtnW, maxActionsW - (ordered.size() > 1 ? (overflowBtnW + btnGap) : 0.0f));
+        // Walk from rightmost (primary) leftward so the primary action stays visible and bounded
         for (int i = static_cast<int>(ordered.size()) - 1; i >= 0; --i) {
-            const float need = widths[static_cast<size_t>(i)] + (visibleIndices.empty() ? 0.0f : btnGap);
-            if (visibleIndices.empty() || usedW + need <= maxActionsW) {
-                usedW += need;
-                visibleIndices.push_back(static_cast<size_t>(i));
+            const size_t ui = static_cast<size_t>(i);
+            if (visibleIndices.empty()) {
+                clampedWidths[ui] = (std::min)(widths[ui], maxSinglePrimaryW);
+                usedW += clampedWidths[ui];
+                visibleIndices.push_back(ui);
             } else {
-                m_overflowActions.push_back(ordered[static_cast<size_t>(i)]);
+                const float need = widths[ui] + btnGap;
+                if (usedW + need <= maxActionsW) {
+                    usedW += need;
+                    visibleIndices.push_back(ui);
+                } else {
+                    m_overflowActions.push_back(ordered[ui]);
+                }
             }
         }
         std::reverse(visibleIndices.begin(), visibleIndices.end());
         std::reverse(m_overflowActions.begin(), m_overflowActions.end());
     }
 
-    // Lay out right-to-left: [ ... ] [ Secondary... ] [ Primary ]
+    // Lay out right-to-left: [ ... ] [ Secondary... ] [ Primary ], bounded inside the header
+    const float minActionLeft = m_headerRect.left + padX;
     float rightEdge = m_headerRect.right - padX;
     std::vector<ToolHeaderButtonLayout> placed;
     for (int k = static_cast<int>(visibleIndices.size()) - 1; k >= 0; --k) {
         const size_t idx = visibleIndices[static_cast<size_t>(k)];
-        const float w = widths[idx];
+        const float reserveLeft = m_overflowActions.empty() ? minActionLeft : (minActionLeft + overflowBtnW + btnGap);
+        const float availW = (std::max)(minBtnW, rightEdge - reserveLeft);
+        const float w = (std::min)(clampedWidths[idx], availW);
         ToolHeaderButtonLayout b;
         b.actionId   = ordered[idx].id;
         b.label      = ordered[idx].label;
-        b.bounds     = D2D1::RectF(rightEdge - w, btnY, rightEdge, btnY + btnH);
+        b.bounds     = D2D1::RectF((std::max)(reserveLeft, rightEdge - w), btnY, rightEdge, btnY + btnH);
         b.isPrimary  = ordered[idx].isPrimary;
         b.isOverflow = false;
         b.enabled    = ordered[idx].enabled;
         b.visible    = true;
+        b.truncated  = (b.bounds.right - b.bounds.left) + 0.5f < widths[idx];
         placed.push_back(std::move(b));
         rightEdge -= (w + btnGap);
     }
     if (!m_overflowActions.empty()) {
+        const float ovLeft = (std::max)(minActionLeft, rightEdge - overflowBtnW);
         ToolHeaderButtonLayout ov;
         ov.actionId   = 0;
         ov.label      = L"...";
-        ov.bounds     = D2D1::RectF(rightEdge - overflowBtnW, btnY, rightEdge, btnY + btnH);
+        ov.bounds     = D2D1::RectF(ovLeft, btnY, ovLeft + overflowBtnW, btnY + btnH);
         ov.isPrimary  = false;
         ov.isOverflow = true;
         ov.enabled    = true;
@@ -966,13 +1422,17 @@ void ToolWindow::ComputeHeaderButtons() {
 
 void ToolWindow::OpenOverflowMenu() {
     if (m_overflowActions.empty() || !m_hwnd) return;
+    // Own a snapshot across the modal menu message pump so live action updates
+    // cannot invalidate menu strings or remap the chosen index.
+    const int originSection = m_activeSection;
+    const std::vector<ToolAction> snapshot = m_overflowActions;
     std::vector<DropdownChoice> choices;
-    choices.reserve(m_overflowActions.size());
-    for (size_t i = 0; i < m_overflowActions.size(); ++i) {
+    choices.reserve(snapshot.size());
+    for (size_t i = 0; i < snapshot.size(); ++i) {
         choices.push_back(DropdownChoice{
             static_cast<WORD>(kOverflowCmdBase + static_cast<int>(i)),
-            m_overflowActions[i].label.c_str(),
-            m_overflowActions[i].iconName.empty() ? nullptr : m_overflowActions[i].iconName.c_str()
+            snapshot[i].label.c_str(),
+            snapshot[i].iconName.empty() ? nullptr : snapshot[i].iconName.c_str()
         });
     }
     POINT pt{static_cast<LONG>(m_headerRect.right - Dpi::ScaleF(24.0f, m_dpi)),
@@ -987,22 +1447,31 @@ void ToolWindow::OpenOverflowMenu() {
     ClientToScreen(m_hwnd, &pt);
     const WORD chosen = PopupMenu::Show(m_hwnd, pt, choices.data(), static_cast<int>(choices.size()), m_dpi);
     if (chosen >= kOverflowCmdBase &&
-        chosen < kOverflowCmdBase + static_cast<int>(m_overflowActions.size())) {
-        InvokeAction(m_overflowActions[static_cast<size_t>(chosen - kOverflowCmdBase)].id);
+        chosen < kOverflowCmdBase + static_cast<int>(snapshot.size()) &&
+        m_activeSection == originSection) {
+        const int chosenId = snapshot[static_cast<size_t>(chosen - kOverflowCmdBase)].id;
+        InvokeAction(chosenId);
     }
 }
 
 void ToolWindow::CycleFocus(bool reverse) {
     const int nBtns = static_cast<int>(m_headerButtons.size());
+    const bool canFocusHost = m_hwnd && IsWindowVisible(m_hwnd) && IsWindowEnabled(m_hwnd);
     if (!reverse) {
         if (!m_headerKbFocus && nBtns > 0) {
             m_headerKbFocus    = true;
             m_focusedHeaderBtn = 0;
+            if (canFocusHost) {
+                ::SetFocus(m_hwnd);
+            }
             Repaint();
             return;
         }
         if (m_headerKbFocus && m_focusedHeaderBtn + 1 < nBtns) {
             ++m_focusedHeaderBtn;
+            if (canFocusHost) {
+                ::SetFocus(m_hwnd);
+            }
             Repaint();
             return;
         }
@@ -1010,21 +1479,32 @@ void ToolWindow::CycleFocus(bool reverse) {
         m_focusedHeaderBtn = -1;
         Repaint();
         HWND content = ActiveContentHandle();
-        if (content && IsWindowVisible(content) && IsWindowEnabled(content)) {
-            if (IsWindowVisible(m_hwnd) && IsWindowEnabled(m_hwnd)) {
-                ::SetFocus(content);
-            }
+        if (content && IsWindowVisible(content) && IsWindowEnabled(content) && canFocusHost) {
+            ::SetFocus(content);
         }
     } else {
+        if (!m_headerKbFocus && nBtns > 0) {
+            // Reverse traversal from content enters the header at its last button.
+            m_headerKbFocus    = true;
+            m_focusedHeaderBtn = nBtns - 1;
+            if (canFocusHost) {
+                ::SetFocus(m_hwnd);
+            }
+            Repaint();
+            return;
+        }
         if (m_headerKbFocus && m_focusedHeaderBtn > 0) {
             --m_focusedHeaderBtn;
+            if (canFocusHost) {
+                ::SetFocus(m_hwnd);
+            }
             Repaint();
             return;
         }
         m_headerKbFocus    = false;
         m_focusedHeaderBtn = -1;
         Repaint();
-        if (m_sidebar.Handle() && IsWindowVisible(m_hwnd) && IsWindowEnabled(m_hwnd)) {
+        if (m_sidebar.Handle() && canFocusHost) {
             ::SetFocus(m_sidebar.Handle());
         }
     }
@@ -1230,8 +1710,19 @@ void ToolWindow::PaintChrome(ID2D1RenderTarget* rt, const D2D1_SIZE_F& size) {
             m_bodyFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
             m_bodyFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             m_bodyFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+            DWRITE_TRIMMING trim{};
+            trim.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER;
+            ComPtr<IDWriteInlineObject> ellipsis;
+            if (RenderContext::DWrite()) {
+                RenderContext::DWrite()->CreateEllipsisTrimmingSign(m_bodyFmt.Get(), &ellipsis);
+            }
+            m_bodyFmt->SetTrimming(&trim, ellipsis.Get());
+            const float textPad = Dpi::ScaleF(8.0f, m_dpi);
+            const D2D1_RECT_F textRc = D2D1::RectF(
+                btn.bounds.left + textPad, btn.bounds.top,
+                (std::max)(btn.bounds.left + textPad, btn.bounds.right - textPad), btn.bounds.bottom);
             rt->DrawText(btn.label.c_str(), static_cast<UINT32>(btn.label.size()),
-                         m_bodyFmt.Get(), btn.bounds, m_solidBrush.Get());
+                         m_bodyFmt.Get(), textRc, m_solidBrush.Get(), D2D1_DRAW_TEXT_OPTIONS_CLIP);
         }
     }
 
@@ -1476,14 +1967,15 @@ LRESULT CALLBACK ToolWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             self->ActivateSectionInternal(notif, false);
             return 0;
         }
-        if (ctrlId >= kOverflowCmdBase &&
-            ctrlId < kOverflowCmdBase + static_cast<int>(self->m_overflowActions.size())) {
-            const auto& ovAct = self->m_overflowActions[static_cast<size_t>(ctrlId - kOverflowCmdBase)];
-            self->InvokeAction(ovAct.id);
-            return 0;
-        }
         break;
     }
+    case WM_KILLFOCUS:
+        if (self->m_headerKbFocus) {
+            self->m_headerKbFocus    = false;
+            self->m_focusedHeaderBtn = -1;
+            self->Repaint();
+        }
+        return 0;
     case WM_RESUI_TAB: {
         const bool reverse = (lp != 0);
         self->CycleFocus(reverse);
@@ -1531,6 +2023,8 @@ LRESULT CALLBACK ToolWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                             break;
                         }
                     }
+                } else if (b.truncated) {
+                    newTip = b.label;
                 }
                 break;
             }
@@ -1564,10 +2058,27 @@ LRESULT CALLBACK ToolWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_LBUTTONDOWN: {
         const float mx = static_cast<float>(GET_X_LPARAM(lp));
         const float my = static_cast<float>(GET_Y_LPARAM(lp));
-        for (int i = 0; i < static_cast<int>(self->m_headerButtons.size()); ++i) {
-            if (PointInRectF(mx, my, self->m_headerButtons[static_cast<size_t>(i)].bounds)) {
-                self->m_pressedHeaderBtn = i;
+        self->m_pressedCaptionBtn = -1;
+        self->m_pressedHeaderBtn  = -1;
+        for (int i = 0; i < 3; ++i) {
+            if (PointInRectF(mx, my, self->m_captionButtons[i])) {
+                self->m_pressedCaptionBtn = i;
+                SetCapture(hwnd);
                 self->Repaint();
+                return 0;
+            }
+        }
+        for (int i = 0; i < static_cast<int>(self->m_headerButtons.size()); ++i) {
+            const auto& btn = self->m_headerButtons[static_cast<size_t>(i)];
+            if (PointInRectF(mx, my, btn.bounds)) {
+                if (btn.enabled) {
+                    self->m_pressedHeaderBtn = i;
+                    SetCapture(hwnd);
+                    self->Repaint();
+                } else if (!btn.isOverflow) {
+                    // Clicking a disabled action surfaces its disabled reason without arming invoke.
+                    self->InvokeAction(btn.actionId);
+                }
                 return 0;
             }
         }
@@ -1576,18 +2087,22 @@ LRESULT CALLBACK ToolWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_LBUTTONUP: {
         const float mx = static_cast<float>(GET_X_LPARAM(lp));
         const float my = static_cast<float>(GET_Y_LPARAM(lp));
-        self->m_pressedHeaderBtn = -1;
-        for (int i = 0; i < 3; ++i) {
-            if (PointInRectF(mx, my, self->m_captionButtons[i])) {
-                if (i == 0) ShowWindow(hwnd, SW_MINIMIZE);
-                else if (i == 1) ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
-                else PostMessageW(hwnd, WM_CLOSE, 0, 0);
-                return 0;
-            }
+        const int armedCap = self->m_pressedCaptionBtn;
+        const int armedHdr = self->m_pressedHeaderBtn;
+        self->m_pressedCaptionBtn = -1;
+        self->m_pressedHeaderBtn  = -1;
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
         }
-        for (int i = 0; i < static_cast<int>(self->m_headerButtons.size()); ++i) {
-            const auto& btn = self->m_headerButtons[static_cast<size_t>(i)];
-            if (PointInRectF(mx, my, btn.bounds)) {
+        if (armedCap >= 0 && armedCap < 3 && PointInRectF(mx, my, self->m_captionButtons[armedCap])) {
+            if (armedCap == 0) ShowWindow(hwnd, SW_MINIMIZE);
+            else if (armedCap == 1) ShowWindow(hwnd, IsZoomed(hwnd) ? SW_RESTORE : SW_MAXIMIZE);
+            else PostMessageW(hwnd, WM_CLOSE, 0, 0);
+            return 0;
+        }
+        if (armedHdr >= 0 && armedHdr < static_cast<int>(self->m_headerButtons.size())) {
+            const auto& btn = self->m_headerButtons[static_cast<size_t>(armedHdr)];
+            if (btn.enabled && PointInRectF(mx, my, btn.bounds)) {
                 if (btn.isOverflow) {
                     self->OpenOverflowMenu();
                 } else {
@@ -1600,6 +2115,12 @@ LRESULT CALLBACK ToolWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         self->Repaint();
         return 0;
     }
+    case WM_CAPTURECHANGED:
+    case WM_CANCELMODE:
+        self->m_pressedCaptionBtn = -1;
+        self->m_pressedHeaderBtn  = -1;
+        self->Repaint();
+        return 0;
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd, &ps);
@@ -1638,6 +2159,42 @@ LRESULT CALLBACK ToolWindow::SettingsPanelProc(HWND hwnd, UINT msg, WPARAM wp, L
         return TRUE;
     }
     auto* self = static_cast<ToolWindow*>(GetPropW(hwnd, kSettingsPanelSelfProp));
+    if (msg == WM_COMMAND && self && !self->m_syncingSettingsUi) {
+        const int ctrlId = LOWORD(wp);
+        const int code   = HIWORD(wp);
+        if (ctrlId == kSettingsThemeCtrlId && code == CBN_SELCHANGE && self->m_settingsThemeCombo) {
+            const LRESULT sel = SendMessageW(self->m_settingsThemeCombo, CB_GETCURSEL, 0, 0);
+            if (sel == 0) self->ApplyThemeMode(Theme::Mode::Dark);
+            else if (sel == 1) self->ApplyThemeMode(Theme::Mode::Light);
+            else if (sel == 2) self->ApplyThemeMode(Theme::Mode::System);
+            return 0;
+        }
+        if (ctrlId == kSettingsDensityCtrlId && code == CBN_SELCHANGE && self->m_settingsDensityCombo) {
+            const LRESULT sel = SendMessageW(self->m_settingsDensityCombo, CB_GETCURSEL, 0, 0);
+            if (sel == 0) self->SetDensity(ToolDensity::Compact);
+            else if (sel == 1) self->SetDensity(ToolDensity::Normal);
+            else if (sel == 2) self->SetDensity(ToolDensity::Comfortable);
+            return 0;
+        }
+        if (ctrlId >= kSettingsOptCtrlBase && code == EN_CHANGE) {
+            const size_t idx = static_cast<size_t>(ctrlId - kSettingsOptCtrlBase);
+            if (idx < self->m_config.toolOptions.size() && idx < self->m_settingsOptionEdits.size()) {
+                HWND edit = self->m_settingsOptionEdits[idx];
+                if (edit) {
+                    wchar_t buf[256]{};
+                    GetWindowTextW(edit, buf, 256);
+                    self->m_syncingSettingsUi = true;
+                    self->SetToolOptionValue(self->m_config.toolOptions[idx].key, buf);
+                    self->m_syncingSettingsUi = false;
+                }
+            }
+            return 0;
+        }
+    }
+    if (msg == WM_SIZE && self) {
+        self->LayoutSettingsControls();
+        return 0;
+    }
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps{};
         HDC hdc = BeginPaint(hwnd, &ps);
@@ -1650,14 +2207,24 @@ LRESULT CALLBACK ToolWindow::SettingsPanelProc(HWND hwnd, UINT msg, WPARAM wp, L
         if (self) {
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, c.text);
-            std::wstring text = L"Theme: " + ThemeModeToString(Theme::GetMode()) +
-                                L"\r\nDensity: " + DensityToString(self->m_density);
+            HGDIOBJ oldFont = self->m_uiFont ? SelectObject(hdc, self->m_uiFont) : nullptr;
+            const int pad    = Dpi::Scale(16, self->m_dpi);
+            const int labelW = Dpi::Scale(160, self->m_dpi);
+            const int rowH   = Dpi::Scale(36, self->m_dpi);
+            const int ctrlH  = Dpi::Scale(28, self->m_dpi);
+            int y = pad;
+            auto drawLabel = [&](const std::wstring& lbl) {
+                RECT tr{pad, y, pad + labelW, y + ctrlH};
+                DrawTextW(hdc, lbl.c_str(), static_cast<int>(lbl.size()), &tr,
+                          DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+                y += rowH;
+            };
+            drawLabel(L"Theme");
+            drawLabel(L"Density");
             for (const auto& opt : self->m_config.toolOptions) {
-                text += L"\r\n" + opt.label + L": " + opt.value;
+                drawLabel(opt.label);
             }
-            RECT tr = rc;
-            InflateRect(&tr, -16, -16);
-            DrawTextW(hdc, text.c_str(), static_cast<int>(text.size()), &tr, DT_LEFT | DT_TOP | DT_WORDBREAK);
+            if (oldFont) SelectObject(hdc, oldFont);
         }
         EndPaint(hwnd, &ps);
         return 0;
@@ -1687,10 +2254,14 @@ LRESULT CALLBACK ToolWindow::AboutPanelProc(HWND hwnd, UINT msg, WPARAM wp, LPAR
         if (self) {
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, c.text);
+            HGDIOBJ oldFont = self->m_headingFont ? SelectObject(hdc, self->m_headingFont) : nullptr;
             const std::wstring hdr = (self->m_config.title.empty() ? L"Resolute Tool" : self->m_config.title) +
                                      L" " + self->m_config.version;
-            RECT tr = {16, 16, rc.right - 16, 64};
-            DrawTextW(hdc, hdr.c_str(), static_cast<int>(hdr.size()), &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+            const int pad = Dpi::Scale(16, self->m_dpi);
+            RECT tr = {pad, pad, rc.right - pad, pad + Dpi::Scale(44, self->m_dpi)};
+            DrawTextW(hdc, hdr.c_str(), static_cast<int>(hdr.size()), &tr,
+                      DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            if (oldFont) SelectObject(hdc, oldFont);
         }
         EndPaint(hwnd, &ps);
         return 0;
