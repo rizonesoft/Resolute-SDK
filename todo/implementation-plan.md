@@ -44,11 +44,11 @@ Sections: 11 | Checklist items: 51
 | [x]    | D01 T01 §2  | Contrast Floor Test for Token Pairs                 | windows-host                  | 4     |
 | [x]    | D01 T01 §3  | Rendered Goldens Re-Captured                        | windows-host, display-session | 3     |
 | [x]    | D01 T01 §4  | House-Style Contract Moved From Resolute            | windows-host                  | 4     |
-| [ ]    | D01 T01 §5  | Chart Control for Values Over Time                  | windows-host, display-session | 8     |
 | [ ]    | D01 T01 §6  | Tool Window Layout as One Shared Control            | windows-host, display-session | 7     |
 | [ ]    | D01 T01 §7  | Control Lifetime, Re-entrancy, and Safety Hardening | windows-host                  | 6     |
 | [ ]    | D01 T01 §8  | Control Interaction, A11y, and Rendering Fixes      | windows-host, display-session | 5     |
 | [x]    | D01 T01 §9  | High Contrast System-Colour Palette Override        | windows-host                  | 4     |
+| [ ]    | D01 T01 §5  | Chart Control for Values Over Time                  | windows-host, display-session | 8     |
 | [ ]    | D01 T01 §10 | Adjacent-Pixel Inline-Edit Contrast Test            | windows-host                  | 2     |
 | [ ]    | D01 T01 §11 | In-Memory Golden Geometry Unit Tests                | windows-host                  | 2     |
 
