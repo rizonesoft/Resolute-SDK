@@ -248,6 +248,58 @@ Write-Output "BAK_GONE=$(-not (Test-Path -LiteralPath (Join-Path $env:TEST_RESOL
                 self.assertIn("RESTORED=True", proc.stdout, proc.stdout)
                 self.assertIn("BAK_GONE=True", proc.stdout, proc.stdout)
 
+    def test_recovery_restores_parked_clone_when_junction_creation_failed_under_stop(self) -> None:
+        """If parking succeeded but sdk.ps1 failed before creating sdk/, recovery restores sdk.bak even under Stop."""
+        snippet = _extract_launcher_snippet()
+        recovery_line = _extract_recovery_line(snippet)
+        sdk_dir = self.tmp / "Resolute-SDK"
+        resolute_dir = self.tmp / "Resolute"
+        sdk_dir.mkdir()
+        resolute_dir.mkdir()
+        (resolute_dir / "sdk").mkdir()
+        (resolute_dir / "sdk" / "sentinel.txt").write_text("original-clone", encoding="utf-8")
+        snippet_file = self.tmp / "snippet.ps1"
+        snippet_file.write_text(snippet, encoding="utf-8")
+        recovery_file = self.tmp / "recovery.ps1"
+        recovery_file.write_text(recovery_line + "\n", encoding="utf-8")
+
+        driver = """
+$ErrorActionPreference = 'Stop'
+function global:pwsh {
+    param([Parameter(ValueFromRemainingArguments=$true)]$Rest)
+    $global:LASTEXITCODE = 1
+}
+$caught = ''
+try {
+    . $env:TEST_SNIPPET_FILE
+} catch {
+    $caught = $_.Exception.Message
+}
+Write-Output "CAUGHT=$caught"
+Write-Output "AFTER=$ErrorActionPreference"
+Write-Output "PARKED=$parked"
+Write-Output "PWD=$((Get-Location).Path)"
+. $env:TEST_RECOVERY_FILE
+Write-Output "RESTORED=$(Test-Path -LiteralPath (Join-Path $env:TEST_RESOLUTE_DIR 'sdk\\sentinel.txt'))"
+Write-Output "BAK_GONE=$(-not (Test-Path -LiteralPath (Join-Path $env:TEST_RESOLUTE_DIR 'sdk.bak')))"
+"""
+        proc = _run_pwsh(
+            driver,
+            cwd=sdk_dir,
+            extra_env={
+                "TEST_SNIPPET_FILE": str(snippet_file),
+                "TEST_RECOVERY_FILE": str(recovery_file),
+                "TEST_RESOLUTE_DIR": str(resolute_dir),
+            },
+        )
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+        self.assertIn("CAUGHT=scripts/sdk.ps1 failed (exit 1)", proc.stdout, proc.stdout)
+        self.assertIn("AFTER=Stop", proc.stdout, proc.stdout)
+        self.assertIn("PARKED=True", proc.stdout, proc.stdout)
+        self.assertIn(f"PWD={sdk_dir}", proc.stdout, proc.stdout)
+        self.assertIn("RESTORED=True", proc.stdout, proc.stdout)
+        self.assertIn("BAK_GONE=True", proc.stdout, proc.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -94,7 +94,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "ctest failed (exit $LASTEXITCODE)" }
 } finally {
     # To restore the parked pinned clone afterward, remove the junction and move sdk.bak back:
-    # if ($parked) { (Get-Item -LiteralPath ..\Resolute\sdk).Delete(); Move-Item -LiteralPath ..\Resolute\sdk.bak -Destination ..\Resolute\sdk -ErrorAction Stop }
+    # if ($parked) { if (Test-Path -LiteralPath ..\Resolute\sdk) { (Get-Item -LiteralPath ..\Resolute\sdk).Delete() }; Move-Item -LiteralPath ..\Resolute\sdk.bak -Destination ..\Resolute\sdk -ErrorAction Stop }
     try {
         if ($pushed) { Pop-Location }
     } finally {
