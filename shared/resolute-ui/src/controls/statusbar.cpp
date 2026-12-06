@@ -565,8 +565,9 @@ void StatusBar::OnPaint() {
         m_rt->FillRoundedRectangle(
             D2D1::RoundedRect(pillRc, 3.0f, 3.0f), notifyBgBrush.Get());
 
-        auto notifyTextColor = ToD2DColor(m_notifyColor);
-        notifyTextColor.a = m_notifyAlpha;
+        COLORREF pillGround = Theme::BlendOver(m_notifyColor, c.statusBar, 0.15f * m_notifyAlpha);
+        auto notifyTextColor = ToD2DColor(
+            Theme::EnsureContrast(m_notifyColor, pillGround, 4.5f), m_notifyAlpha);
         ComPtr<ID2D1SolidColorBrush> notifyTextBrush;
         m_rt->CreateSolidColorBrush(notifyTextColor, &notifyTextBrush);
 

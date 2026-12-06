@@ -443,13 +443,17 @@ void Toolbar::OnPaint() {
                 D2D1::RoundedRect(btnRc, 4.0f, 4.0f), animHoverBrush.Get());
 
             if (!active) {
-                // Subtle border on hover (non-active only)
-                auto borderColor = ToD2DColor(c.border);
-                borderColor.a = m_hoverAlpha[i] * 0.5f;
+                // Contrast-safe hover border (>= 3:1 against toolbar ground at full hover)
+                COLORREF hoverGround = Theme::BlendOver(c.surfaceHover, c.toolbar, m_hoverAlpha[i]);
+                auto borderColor = ToD2DColor(
+                    Theme::EnsureContrast(c.border, hoverGround, 3.0f), m_hoverAlpha[i]);
                 ComPtr<ID2D1SolidColorBrush> animBorderBrush;
                 m_rt->CreateSolidColorBrush(borderColor, &animBorderBrush);
+                D2D1_RECT_F alignedRc = D2D1::RectF(
+                    std::floor(btnRc.left) + 0.5f, std::floor(btnRc.top) + 0.5f,
+                    std::ceil(btnRc.right) - 0.5f, std::ceil(btnRc.bottom) - 0.5f);
                 m_rt->DrawRoundedRectangle(
-                    D2D1::RoundedRect(btnRc, 4.0f, 4.0f), animBorderBrush.Get(), 1.0f);
+                    D2D1::RoundedRect(alignedRc, 4.0f, 4.0f), animBorderBrush.Get(), 1.0f);
             }
         }
 
@@ -595,8 +599,8 @@ void Toolbar::OnPaint() {
     // ── Keyboard Focus Ring ─────────────────────────────────
     if (m_kbFocus && m_focused >= 0 && m_focused < kItemCount) {
         auto focusRc = ItemRect(m_focused, size.width);
-        auto focusColor = ToD2DColor(c.accent);
-        focusColor.a = 0.8f;
+        // Contrast-safe keyboard focus ring (>= 3:1 against toolbar ground)
+        auto focusColor = ToD2DColor(Theme::EnsureContrast(c.accent, c.toolbar, 3.0f), 1.0f);
         ComPtr<ID2D1SolidColorBrush> focusBrush;
         m_rt->CreateSolidColorBrush(focusColor, &focusBrush);
         float focusStroke = Dpi::ScaleF(2.0f, m_dpi);
