@@ -297,19 +297,22 @@ void Theme::ApplyToWindow(HWND hwnd) {
     if (s_pFlushMenus) s_pFlushMenus();
 }
 
+static uint32_t ColorRefToRgb24(COLORREF cr) {
+    return (static_cast<uint32_t>(GetRValue(cr)) << 16u) |
+           (static_cast<uint32_t>(GetGValue(cr)) << 8u) |
+           static_cast<uint32_t>(GetBValue(cr));
+}
+
 uint32_t Theme::IconColor() {
-    auto& c = Colors();
-    return (GetRValue(c.text) << 16) | (GetGValue(c.text) << 8) | GetBValue(c.text);
+    return ColorRefToRgb24(Colors().text);
 }
 
 uint32_t Theme::SecondaryIconColor() {
-    auto& c = Colors();
-    return (GetRValue(c.textSecondary) << 16) | (GetGValue(c.textSecondary) << 8) | GetBValue(c.textSecondary);
+    return ColorRefToRgb24(Colors().textSecondary);
 }
 
 uint32_t Theme::AccentIconColor() {
-    auto& c = Colors();
-    return (GetRValue(c.accent) << 16) | (GetGValue(c.accent) << 8) | GetBValue(c.accent);
+    return ColorRefToRgb24(Colors().accent);
 }
 
 COLORREF Theme::ControlTextColor() {
@@ -321,8 +324,7 @@ COLORREF Theme::ControlTextColor() {
 }
 
 uint32_t Theme::ControlIconColor() {
-    const COLORREF cr = ControlTextColor();
-    return (GetRValue(cr) << 16) | (GetGValue(cr) << 8) | GetBValue(cr);
+    return ColorRefToRgb24(ControlTextColor());
 }
 
 COLORREF Theme::SelectedTextColor() {
@@ -334,8 +336,7 @@ COLORREF Theme::SelectedTextColor() {
 }
 
 uint32_t Theme::SelectedIconColor() {
-    const COLORREF cr = SelectedTextColor();
-    return (GetRValue(cr) << 16) | (GetGValue(cr) << 8) | GetBValue(cr);
+    return ColorRefToRgb24(SelectedTextColor());
 }
 
 uint64_t Theme::PaletteGeneration() {
