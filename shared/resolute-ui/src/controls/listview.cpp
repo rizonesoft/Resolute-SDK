@@ -611,6 +611,11 @@ void ListView::PaintDetails(const D2D1_SIZE_F& size, ID2D1SolidColorBrush* br) {
     auto stripeCol = ToD2DColor(c.surface); stripeCol.a = 0.4f;
     auto textCol   = ToD2DColor(c.text);
 
+    // Inline editor is deferred until after the selection overlay so the
+    // selection tint never washes out the edit border, text, or caret.
+    bool        hasDeferredEdit = false;
+    D2D1_RECT_F deferredEditRc{};
+
     for (int i = firstVis; i <= lastVis; i++) {
         float rowTop = hdrH + static_cast<float>(i) * rh - m_scrollY;
         float rowBot = rowTop + rh;
@@ -648,10 +653,10 @@ void ListView::PaintDetails(const D2D1_SIZE_F& size, ID2D1SolidColorBrush* br) {
                     textLeft += iconSz + Dpi::ScaleF(6.0f, m_dpi);
                 }
 
-                // Inline edit check
+                // Inline edit check (deferred until after selection overlay)
                 if (m_editActive && m_editItemIdx == i && m_editColIdx == col) {
-                    D2D1_RECT_F cellRc = D2D1::RectF(textLeft, rowTop, x + colW - padX, rowBot);
-                    PaintInlineEdit(cellRc, br);
+                    deferredEditRc = D2D1::RectF(textLeft, rowTop, x + colW - padX, rowBot);
+                    hasDeferredEdit = true;
                 } else {
                     if (textFmt) textFmt->SetTextAlignment(m_columns[col].align);
                     br->SetColor(textCol);
@@ -678,6 +683,10 @@ void ListView::PaintDetails(const D2D1_SIZE_F& size, ID2D1SolidColorBrush* br) {
         accentSolid.a = m_selAlpha * 0.7f;
         br->SetColor(accentSolid);
         m_rt->FillRectangle(D2D1::RectF(0, selTop + 2, 3.0f, selTop + rh - 2), br);
+    }
+
+    if (hasDeferredEdit) {
+        PaintInlineEdit(deferredEditRc, br);
     }
 
     m_rt->PopAxisAlignedClip();
