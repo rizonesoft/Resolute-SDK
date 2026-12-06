@@ -77,7 +77,9 @@ The two palettes in `theme.cpp` take the values `DESIGN.md` section 3 states, an
 
 ## 2. Contrast Floor Test for Token Pairs
 
-`DESIGN.md` section 3 sets 4.5:1 for text and 3:1 for borders and interactive elements, and Resolute found two pairs under the floor only on a capture. A test over the token pairs finds it at build time.
+> **Started:** 2026-12-06T16:07:00Z
+
+`DESIGN.md` section 3 sets 4.5:1 for text and 3:1 for borders and interactive elements, and Resolute found two pairs under the floor only on a capture. A test over the token pairs finds it at build time. **Corrected 2026-12-06:** `tests/CMakeLists.txt` discovers `*_test.cpp` via `CONFIGURE_DEPENDS`, so adding `tests/contrast_test.cpp` registers automatically; the test computes WCAG 2.1 relative luminance and contrast ratio independently from `DarkPalette` and `LightPalette` (never hand-typed ratios), prints every pair's name, measured ratio, and floor (checked via `ctest --preset debug -R contrast -V` and in failure diagnostics), covers all text pairs (`text` on `background`/`surface`/`surfaceHover`/`toolbar`/`accentSubtle`/`surfaceBase`/`surfaceLow`/`surfaceMid`/`surfaceHigh`, `textSecondary` on `background`/`surface`/`surfaceHover`/`toolbar`/`surfaceBase`/`surfaceLow`/`surfaceMid`/`surfaceHigh`, `statusBarText` on `statusBar` at 4.5:1) and interactive/border pairs (`border` on `background`/`surface`/`surfaceHover`/`toolbar`, `accent` on `background`/`surface` at 3.0:1), and proves the negative case by temporarily lowering `textSecondary` in `theme.cpp`, rebuilding `debug`, observing the named failure with pair/ratio/floor, and reverting.
 
 **Phase:** 2
 **Needs:** windows-host
