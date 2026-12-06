@@ -186,7 +186,9 @@ MemBoost and Firemin both show memory use over time, and the operator asked for 
 
 ## 6. Tool Window Layout as One Shared Control
 
-`DESIGN.md` section 16 makes every tool's window the same arrangement: sidebar, content header with actions, content, status bar. Seven tools chose it on 2026-11-15. Built once here as a host a tool fills with its sections, so no tool assembles it by hand and the eighty windows cannot drift.
+> **Started:** 2026-12-06T21:30:00Z
+
+`DESIGN.md` section 16 makes every tool's window the same arrangement: sidebar, content header with actions, content, status bar. Seven tools chose it on 2026-11-15. Built once here as a host a tool fills with its sections, so no tool assembles it by hand and the eighty windows cannot drift. **Corrected 2026-12-06:** (1) `Sidebar` (`shared/resolute-ui/include/resolute/controls/sidebar.h`/`.cpp`) currently hardcodes a 6-item `kCategories` array; extend `Sidebar` cleanly with dynamic items (`SetItems(const std::vector<SidebarItem>&)` preserving `kCategories` as the default so all existing tests and goldens remain untouched), `ItemCount()`, `ItemLabel(int)`, `Select(int)` (animating `m_selectionY` and rendering the accent indicator bar at `m_selectionY`), and `SelectionIndicatorY()`. (2) Use already-embedded Lucide icons for the three trailing host sections (`Activity` -> `"view-list"`, `Settings` -> `"settings"`, `About` -> `"badge-info"`) and register `shared/resolute-ui/src/toolwindow.cpp` in both `shared/resolute-ui/CMakeLists.txt` (`RESOLUTEUI_SOURCES`) and `tests/icon_manifest.txt`. (3) Place all tests in `tests/toolwindow_test.cpp` tagged `[ui][toolwindow]` (and `[render][toolwindow]` for the 4 captures `docs/captures/toolwindow-{light,dark}-{96,144}.png` + `docs/captures/toolwindow-README.md`), keeping `tests/ui_test.cpp`'s `TEST_CASE` count unchanged, and record `ToolWindow` and `Sidebar` extensions in `CHANGELOG.md`.
 
 **Phase:** 2
 **Needs:** windows-host, display-session
