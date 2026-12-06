@@ -29,7 +29,7 @@ Sections: 12 | Checklist items: 63
 | [x]    | D00 T01 §7  | Brand Asset Check in the Gates                  | none                          | 3     |
 | [x]    | D00 T01 §9  | Conformance and Smoke Checks for Any Tool       | windows-host, display-session | 7     |
 | [x]    | D00 T01 §10 | Memory-Safety Hardening Policy                  | windows-host                  | 11    |
-| [ ]    | D00 T01 §11 | AddressSanitizer Preset and Probe               | windows-host, display-session | 9     |
+| [x]    | D00 T01 §11 | AddressSanitizer Preset and Probe               | windows-host, display-session | 9     |
 | [x]    | D00 T01 §12 | Preserve Caller ErrorActionPreference in README | none                          | 2     |
 | [x]    | D00 T01 §13 | Clarify Exit 0 Docstring in lsp-diagnostics.py  | none                          | 2     |
 | [ ]    | D00 T01 §14 | Elevated RegStudio Smoke Proof                  | operator                      | 2     |
@@ -128,6 +128,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 11/80 verified sections, 11 ready to run now.
+Progress: 12/80 verified sections, 10 ready to run now.
 
-Checklist: 69/453 items completed (includes Commit items).
+Checklist: 70/453 items completed (includes Commit items).

@@ -1,0 +1,108 @@
+{
+  "ref": "D00 T01 \u00a711",
+  "title": "AddressSanitizer Preset and Probe",
+  "implementation_sha": "6b08d10867dc4cad1ec5cff8e07be998bb99ce42",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/00-workspace/D00-T01-s11.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "ctest --preset asan --output-on-failure -> 110/110 passed (0 skipped); ctest --preset asan-headful-visible -> 5/5 passed (0 skipped)",
+    "python scripts/hardening-check.py build/asan/tests/resolute_tests.exe -> exit 1 (libclang_rt.asan import rejected); Release resolute_tests.exe -> PASS (exit 0)",
+    "pwsh scripts/check-all.ps1 on da5882d328ca (hosted gates.yml https://github.com/rizonesoft/Resolute-SDK/actions/runs/47639966119) -> asan ok 163.5s, hardening ok 0.6s, check-all: 20 gate(s) ok",
+    "gates.yml: green at 65697cf416d4 (https://github.com/rizonesoft/Resolute-SDK/actions/runs/47644793544) containing 6b08d10867dc verbatim (47644620072 hit unrelated pre-existing smoke-run.py:2617 30s timeout flake)"
+  ],
+  "completion": {
+    "report": "docs/reviews/00-workspace/D00-T01-s11.md",
+    "verdict": "reconciled",
+    "candidate": "6b08d10867dc4cad1ec5cff8e07be998bb99ce42",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/00-workspace/D00-T01-s11.md",
+    "candidate": "e07e6a8f5a0fbbfa1b1d63caf6ba2fd6ca178abd",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "e07e6a8f5a0fbbfa1b1d63caf6ba2fd6ca178abd",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 4,
+  "pass_cap": 33
+}

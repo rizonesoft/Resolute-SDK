@@ -45,7 +45,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 8 | §8 | Changelog and breaking-change rule | -- | [x] |
 | 9 | §9 | Conformance and smoke checks for any tool | §4 | [x] |
 | 10 | §10 | Memory-safety hardening policy for every build | §8, §9 | [x] |
-| 11 | §11 | AddressSanitizer preset and instrumentation probe | §10 | [ ] |
+| 11 | §11 | AddressSanitizer preset and instrumentation probe | §10 | [x] |
 | 12 | §12 | Preserve caller ErrorActionPreference in README | §1 | [x] |
 | 13 | §13 | Clarify exit 0 docstring in lsp-diagnostics.py | §5 | [x] |
 | 14 | §14 | Elevated RegStudio smoke proof | §9 | [ ] |
@@ -337,9 +337,12 @@ No policy file sets a memory-safety option today: `cmake/ResoluteSdk.cmake` appl
 - [x] Run the full ASan suite (`reskit\cmake\bin\ctest.exe --preset asan --output-on-failure` and `reskit\cmake\bin\ctest.exe --preset asan-headful-visible --output-on-failure`) and fix any lifetime report in `shared/` (or keep the gate red until any dependency bug is fixed and verified). Done when: `ctest --preset asan` passes all 110 tests (108 Catch2 + `hardening_oob_probe` + `hardening_uaf_probe`, 0 skipped, 0 failed) and `ctest --preset asan-headful-visible` passes all 5 headful tests (0 skipped, 0 failed).
 - [x] Make `scripts/hardening-check.py` pass `--coff-imports` to `llvm-readobj` and exit 1 naming any `libclang_rt.asan` import, covered by unit tests in `scripts/tests/test_hardening_check.py`. Done when: `python scripts/hardening-check.py build/asan/tests/resolute_tests.exe` exits 1 naming `libclang_rt.asan_dynamic-x86_64.dll` and `python scripts/hardening-check.py build/release/tests/resolute_tests.exe` exits 0. Cheaper substitute: trusting that nobody ships the `asan` tree.
 - [x] Add `scripts/asan-gate.ps1` (configure, build, and test `asan` preset, wrapping through `bosun run --` where `bosun` is installed and clearing `RESOLUTE_UPDATE_GOLDENS`) and wire the `asan` gate into `scripts/check-all.ps1` (20 gates, `SkipOnSkipBuild = $true`), updating `AGENTS.md`, `scripts/tests/test_check_all.py`, `scripts/tests/test_hardening_check.py`, and recording `RESOLUTE_SANITIZE` in `CHANGELOG.md` (two-commit sequence per `CONTRIBUTING.md`). Done when: `pwsh scripts/check-all.ps1` prints the `asan` gate `ok` (`20 gate(s) ok`), `test_check_all.py` proves `-SkipBuild` (`7 skipped (-SkipBuild)`) and blocking failure propagation, and `test_hardening_check.py` proves `asan-gate.ps1` fails independently on build and ctest failures.
-- [ ] Commit: `tests: the suite runs under AddressSanitizer, proven by a probe`
+- [x] Commit: `tests: the suite runs under AddressSanitizer, proven by a probe`
 
 **Test checkpoint:** From an empty `build/asan` in a shell without LLVM on `PATH`, `reskit\cmake\bin\cmake.exe --preset asan` and `--build --preset asan` exit 0, `reskit\cmake\bin\ctest.exe --preset asan --output-on-failure` passes 110/110 (0 skipped, including `hardening_uaf_probe` and `hardening_oob_probe`), `reskit\cmake\bin\ctest.exe --preset asan-headful-visible --output-on-failure` passes 5/5 (0 skipped), `python scripts/hardening-check.py build/asan/tests/resolute_tests.exe` exits 1 naming `libclang_rt.asan`, and `python -m unittest scripts.tests.test_hardening_check scripts.tests.test_check_all -v` passes covering the isolated uninstrumented `uaf_probe` negative control, `RESOLUTE_SANITIZE=thread` refusal, compile_commands flag audit, ASan import refusal, and `asan` gate failure/skip proofs.
+
+> **Verified:** 2026-12-06 | §11 | 6b08d10867dc4cad1ec5cff8e07be998bb99ce42
+> **Review:** `docs/reviews/d00-t01-s11.json`
 
 ## 12. Preserve Caller ErrorActionPreference in README
 
