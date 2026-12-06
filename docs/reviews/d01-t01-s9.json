@@ -1,0 +1,111 @@
+{
+  "ref": "D01 T01 \u00a79",
+  "title": "High Contrast System-Colour Palette Override",
+  "implementation_sha": "b090ef0aa282d7eae9990d171ec80b0d6f8ab0b0",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/01-design/D01-T01-s9.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "reskit\\cmake\\bin\\ctest.exe --preset debug -L highcontrast -V -> 4/4 passed (121 assertions)",
+    "reskit\\cmake\\bin\\ctest.exe --preset release -L highcontrast -V -> 4/4 passed",
+    "reskit\\cmake\\bin\\ctest.exe --preset debug -L theme -> 22/22 passed; -L render -> 17/17 passed",
+    "negative rebuild proof (Colors() bypasses IsHighContrast) -> FAILED exit 8 (3/4 tests, 37 assertions); restored -> 4/4 passed",
+    "python scripts/tidy-ratchet.py -> 96 findings (ratcheted down from 104 to 96 in f4a6e9d)",
+    "python scripts/design-lint.py -> exit 0",
+    "gates.yml 47692319249 (f4a6e9d) -> passed (all 20 gates)"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s9.md",
+    "verdict": "reconciled",
+    "candidate": "b090ef0aa282d7eae9990d171ec80b0d6f8ab0b0",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s9.md",
+    "candidate": "62780f18d62d16905ae5842d27386c5f8952efd6",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "62780f18d62d16905ae5842d27386c5f8952efd6",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 4,
+  "pass_cap": 33
+}

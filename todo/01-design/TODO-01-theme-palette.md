@@ -40,7 +40,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 6 | §6 | Tool window layout as one shared control | §1 | [ ] |
 | 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [ ] |
 | 8 | §8 | Control interaction, a11y, and rendering fixes | §1, D00 T01 §3 | [ ] |
-| 9 | §9 | High contrast system-colour palette override | §1 | [ ] |
+| 9 | §9 | High contrast system-colour palette override | §1 | [x] |
 | 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [ ] |
 | 11 | §11 | In-memory golden geometry unit tests | §3 | [ ] |
 
@@ -275,6 +275,9 @@ Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`d
 - [x] Commit: `theme: high contrast mode resolves palette tokens from Windows system colours`
 
 **Test checkpoint:** Rebuild `debug` and `release`, run `reskit\cmake\bin\ctest.exe --preset debug -L highcontrast -V`, `reskit\cmake\bin\ctest.exe --preset release -L highcontrast -V`, and `reskit\cmake\bin\ctest.exe --preset debug -L theme`, and prove a deliberate rebuild mutation where `Theme::Colors()` ignores high contrast fails the named `[highcontrast]` assertions before restoring green.
+
+> **Verified:** 2026-12-06 | §9 | b090ef0aa282d7eae9990d171ec80b0d6f8ab0b0
+> **Review:** `docs/reviews/d01-t01-s9.json`
 
 ## 10. Adjacent-Pixel Inline-Edit Contrast Test
 

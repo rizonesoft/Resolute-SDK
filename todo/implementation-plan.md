@@ -48,7 +48,7 @@ Sections: 11 | Checklist items: 51
 | [ ]    | D01 T01 §6  | Tool Window Layout as One Shared Control            | windows-host, display-session | 7     |
 | [ ]    | D01 T01 §7  | Control Lifetime, Re-entrancy, and Safety Hardening | windows-host                  | 6     |
 | [ ]    | D01 T01 §8  | Control Interaction, A11y, and Rendering Fixes      | windows-host, display-session | 5     |
-| [ ]    | D01 T01 §9  | High Contrast System-Colour Palette Override        | windows-host                  | 4     |
+| [x]    | D01 T01 §9  | High Contrast System-Colour Palette Override        | windows-host                  | 4     |
 | [ ]    | D01 T01 §10 | Adjacent-Pixel Inline-Edit Contrast Test            | windows-host                  | 2     |
 | [ ]    | D01 T01 §11 | In-Memory Golden Geometry Unit Tests                | windows-host                  | 2     |
 
@@ -131,6 +131,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 16/83 verified sections, 14 ready to run now.
+Progress: 17/83 verified sections, 13 ready to run now.
 
 Checklist: 91/461 items completed (includes Commit items).
