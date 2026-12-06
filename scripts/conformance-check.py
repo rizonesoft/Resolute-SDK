@@ -2519,6 +2519,58 @@ def self_test() -> int:
 
     case("open-owner advisory reports PASS/FAIL while the cell stays NYE", advisory_open_owner_reports_but_stays_nye)
 
+    PROFILE_C34 = PROFILE.replace(
+        "## Exceptions",
+        "| C34 | universal | run | hardening image flags | hardening-check.py | D07 T01 \u00a73 |\n\n## Exceptions",
+    )
+
+    def c34_hardening_linked_positive_and_negative():
+        clangxx = SDK_ROOT / "reskit" / "llvm-mingw" / "bin" / "clang++.exe"
+        assert clangxx.is_file(), f"pinned clang++ missing: {clangxx}"
+        tmp, tools, log, status, result = fixture(profile=PROFILE_C34)
+        src = tmp / "probe.cpp"
+        src.write_text(
+            "#include <cstdio>\nint h(int x){return x+1;}\n"
+            "int main(){int(*f)(int)=h;std::printf(\"%d\\n\",f(1));return 0;}\n",
+            encoding="utf-8",
+        )
+        exe_out = tmp / tools["ToolA"]["exe"]
+        cflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+        r_ok = subprocess.run(
+            [
+                str(clangxx), "-std=c++23", "-O2", "-static",
+                "-fstack-protector-strong", "-ftrivial-auto-var-init=zero",
+                "-mguard=cf", "-Wl,-Xlink=-cetcompat", str(src), "-o", str(exe_out),
+            ],
+            capture_output=True, text=True, creationflags=cflags,
+        )
+        assert r_ok.returncode == 0, r_ok.stdout + r_ok.stderr
+        def _sync_exe_and_refresh():
+            import hashlib as _hl
+            refresh_result(tmp, result)
+            rec = json.loads(result.read_text(encoding="utf-8"))
+            rec["artifacts"][tools["ToolA"]["exe"]] = _hl.sha256(exe_out.read_bytes()).hexdigest()
+            result.write_text(json.dumps(rec), encoding="utf-8")
+
+        _sync_exe_and_refresh()
+        rc, out = _capture(lambda: run(tmp, log, tools, PROFILE_C34, status, result))
+        assert rc == 0, out
+        assert "C34 ToolA: PASS" in out, out
+
+        r_bad = subprocess.run(
+            [str(clangxx), "-std=c++23", "-O2", "-static", "-Wl,-Xlink=-cetcompat", str(src), "-o", str(exe_out)],
+            capture_output=True, text=True, creationflags=cflags,
+        )
+        assert r_bad.returncode == 0, r_bad.stdout + r_bad.stderr
+        _sync_exe_and_refresh()
+        try:
+            _capture(lambda: run(tmp, log, tools, PROFILE_C34, status, result))
+            raise AssertionError("C34 without CFG passed unexpectedly")
+        except Refusal as exc:
+            assert "C34" in str(exc) and "GUARD_CF" in str(exc), str(exc)
+
+    case("C34 hardening clause passes linked hardened exe and fails without CFG", c34_hardening_linked_positive_and_negative)
+
     def moved_destination_parsed():
         tmp = mkdtemp()
         (tmp / "scripts").mkdir()

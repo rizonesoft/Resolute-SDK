@@ -30,23 +30,30 @@ def _load_hardening_mod():
 
 
 SAMPLE_GOOD_READOBJ = """\
-Characteristics [ (0x22)
-  IMAGE_FILE_EXECUTABLE_IMAGE (0x2)
-  IMAGE_FILE_LARGE_ADDRESS_AWARE (0x20)
-]
-DllCharacteristics [ (0x4160)
-  IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE (0x40)
-  IMAGE_DLL_CHARACTERISTICS_GUARD_CF (0x4000)
-  IMAGE_DLL_CHARACTERISTICS_HIGH_ENTROPY_VA (0x20)
-  IMAGE_DLL_CHARACTERISTICS_NX_COMPAT (0x100)
+ImageFileHeader {
+  Characteristics [ (0x22)
+    IMAGE_FILE_EXECUTABLE_IMAGE (0x2)
+    IMAGE_FILE_LARGE_ADDRESS_AWARE (0x20)
+  ]
+}
+ImageOptionalHeader {
+  Characteristics [ (0xC160)
+    IMAGE_DLL_CHARACTERISTICS_DYNAMIC_BASE (0x40)
+    IMAGE_DLL_CHARACTERISTICS_GUARD_CF (0x4000)
+    IMAGE_DLL_CHARACTERISTICS_HIGH_ENTROPY_VA (0x20)
+    IMAGE_DLL_CHARACTERISTICS_NX_COMPAT (0x100)
+  ]
+}
+DebugDirectory [
+  DebugEntry {
+    Type: ExtendedDLLCharacteristics (0x14)
+    ExtendedCharacteristics [ (0x1)
+      IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT (0x1)
+    ]
+  }
 ]
 LoadConfig [
   GuardCFFunctionCount: 329
-]
-DebugDirectory [
-  ExtendedDLLCharacteristics [ (0x1)
-    IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT (0x1)
-  ]
 ]
 """
 
@@ -323,6 +330,29 @@ class HardeningCheckTests(unittest.TestCase):
             creationflags=CREATIONFLAGS,
         )
         self.assertEqual(r2.returncode, 1, r2.stdout + r2.stderr)
+
+    def test_filename_token_spoofing_refused_and_project_audit_cli_preserved(self) -> None:
+        mod = _load_hardening_mod()
+        # Filename containing IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT must NOT satisfy EX_CET_COMPAT.
+        spoofed = (
+            "File: C:\\evil\\IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT.exe\n"
+            + SAMPLE_GOOD_READOBJ.replace("IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT (0x1)", "")
+        )
+        missing = mod.check_readobj_output(spoofed)
+        self.assertIn("EX_CET_COMPAT", missing)
+
+        # Project-policy CLI (--root . --json) must remain supported.
+        r_proj = subprocess.run(
+            [sys.executable, str(HARDENING_CHECK), "--root", str(SDK_ROOT), "--json"],
+            capture_output=True,
+            text=True,
+            creationflags=CREATIONFLAGS,
+        )
+        self.assertNotEqual(r_proj.returncode, 2, r_proj.stdout + r_proj.stderr)
+        data = json.loads(r_proj.stdout)
+        self.assertIn("status", data)
+        self.assertIn("compile", data)
+        self.assertIn("image", data)
 
 
 if __name__ == "__main__":

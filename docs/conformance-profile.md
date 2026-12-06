@@ -55,7 +55,7 @@ Every tool in the suite, ported or new.
 | C22 | universal | absent | No source file carries a hardcoded copyright year or version. Both are generated at build time. | A search finds none, and every built artifact reports the same year. | D06 T01 §1 |
 | C23 | universal | absent | The tool adds no file to a shared layer, and carries no file that belongs in one. | The source-layout check over the tool's directory and the shared layers. | D07 T01 §3 |
 | C24 | universal | run | The tool builds clean at the project warning level, with static analysis at or below the recorded baseline. | A build with warnings as errors and a finding count compared against the baseline. | D00 T01 §3 |
-| C34 | universal | run | The shipped executable carries the suite memory-safety hardening image flags (`DYNAMIC_BASE`, `HIGH_ENTROPY_VA`, `NX_COMPAT`, `GUARD_CF` with `GuardCFFunctionCount > 0`, and `EX_CET_COMPAT`). | `scripts/hardening-check.py` exits 0 on the tool's Release executable. | D07 T01 §3 |
+| C34 | universal | run | Exe has hardening flags (ASLR, NX, CFG, CET). | `hardening-check.py` exits 0. | D07 T01 §3 |
 
 ## Repair-tool clauses
 

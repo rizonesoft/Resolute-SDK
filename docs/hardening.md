@@ -6,21 +6,23 @@ Every consumer that includes `cmake/ResoluteSdk.cmake` inherits `cmake/ResoluteH
 
 | Option | Scope | What it stops |
 | --- | --- | --- |
-| `_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST` | C++ (Debug + Release) | Traps checked libc++ standard-library preconditions (such as out-of-bounds `std::vector::operator[]`) with `STATUS_ILLEGAL_INSTRUCTION` (`0xC000001D`). Does not change `std::vector::at()` (which throws `std::out_of_range`) or raw pointer arithmetic via `.data()`. |
-| `_FORTIFY_SOURCE=2` | C and C++ (Release only, `-O2`) | Bounds-checks standard C library buffer operations where the compiler knows object sizes. |
-| `-fstack-protector-strong` | C and C++ (Debug + Release) | Detects stack buffer overflows before function return. |
-| `-ftrivial-auto-var-init=zero` | C and C++ (Debug + Release) | Zero-initializes automatic local variables, eliminating uninitialized-stack-read bugs. |
-| `-mguard=cf` (compile + link) | C, C++, and link (Debug + Release) | Enables Windows Control Flow Guard (`IMAGE_DLL_CHARACTERISTICS_GUARD_CF` and a non-empty `GuardCFFunctionCount` table) to block indirect-call hijacking. |
-| `-Wl,-Xlink=-cetcompat` | Link, x86_64 only | Marks the PE image Intel CET shadow-stack compatible (`IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT`). Forwarded via `-Wl,-Xlink=-cetcompat` because lld's MinGW driver refuses `-Wl,--cetcompat`. |
+| `_LIBCPP_HARDENING_MODE_FAST` | C++ (all) | Traps checked libc++ preconditions (`vector::operator[]`). |
+| `_FORTIFY_SOURCE=2` | C/C++ (Release) | Bounds-checks standard C buffer calls where object sizes are known. |
+| `-fstack-protector-strong` | C/C++ (all) | Detects stack buffer overflows before function return. |
+| `-ftrivial-auto-var-init=zero` | C/C++ (all) | Zero-initializes automatic local variables on the stack. |
+| `-mguard=cf` | C/C++ + link | Enables Control Flow Guard (`GUARD_CF` + `GuardCFFunctionCount > 0`). |
+| `-Wl,-Xlink=-cetcompat` | Link (x86_64) | Marks image Intel CET compatible (`EX_CET_COMPAT`; `--cetcompat` refused). |
+
+Note on `_LIBCPP_HARDENING_MODE=_LIBCPP_HARDENING_MODE_FAST`: checked subscript accesses such as `std::vector::operator[]` trap with `STATUS_ILLEGAL_INSTRUCTION` (`0xC000001D`); `std::vector::at()` still throws `std::out_of_range` and raw `.data()` pointers are not bounds-checked.
 
 ## Measured cost (2026-12-06)
 
-Measured on Windows x86_64 with the pinned toolchain (`reskit/llvm-mingw` clang 23.1.1, CMake 4.4.3, Ninja) on the SDK Release Catch2 test executable (`build/release/tests/resolute_tests.exe`) and the CTest suite (`ctest --preset release`):
+Measured on Windows x86_64 with the pinned toolchain (`reskit/llvm-mingw` clang 23.1.1, CMake 4.4.3, Ninja) on `build/release/tests/resolute_tests.exe` and `reskit\cmake\bin\ctest.exe --preset release -LE hardening --output-on-failure`:
 
-| Metric | Without `ResoluteHardening.cmake` | With `ResoluteHardening.cmake` | Delta |
+| Metric | Without policy | With policy | Delta |
 | --- | --- | --- | --- |
 | `resolute_tests.exe` size | 4,724,224 bytes | 4,902,400 bytes | +178,176 bytes (+3.77%) |
-| Release CTest wall time | 48.48 s (45.10 s CTest real) | 51.32 s (51.19 s CTest real) | +2.84 s (+5.86%) |
+| Release CTest (`-LE hardening`) | 48.48 s (45.10 s real) | 51.32 s (51.19 s real) | +2.84 s (+5.86%) |
 
 ## Limits
 
