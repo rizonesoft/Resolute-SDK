@@ -1,4 +1,5 @@
 import importlib.util
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -46,6 +47,23 @@ class GoldenGeometryCheckTests(unittest.TestCase):
             rc = mod.main(["--old-dir", str(old_dir), "--new-dir", str(new_dir), "--expect-count", "1"])
             self.assertEqual(rc, 0)
 
+    def test_outer_border_recolor_across_delta_8_boundary_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_dir = Path(tmp) / "old"
+            new_dir = Path(tmp) / "new"
+            old_dir.mkdir()
+            new_dir.mkdir()
+            old_img = Image.new("RGBA", (16, 16), (100, 100, 100, 255))
+            new_img = Image.new("RGBA", (16, 16), (100, 100, 100, 255))
+            # Outer border changes from delta 9 to delta 8 on identical geometry.
+            for x in range(2, 14):
+                old_img.putpixel((x, 2), (109, 109, 109, 255))
+                new_img.putpixel((x, 2), (108, 108, 108, 255))
+            old_img.save(old_dir / "border.png")
+            new_img.save(new_dir / "border.png")
+            rc = mod.main(["--old-dir", str(old_dir), "--new-dir", str(new_dir), "--expect-count", "1"])
+            self.assertEqual(rc, 0)
+
     def test_interior_glyph_shift_inside_unchanged_button_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             old_dir = Path(tmp) / "old"
@@ -63,6 +81,50 @@ class GoldenGeometryCheckTests(unittest.TestCase):
             self.assertEqual(compared, 1)
             self.assertTrue(errors)
             self.assertIn("internal edge hard diff", errors[0])
+            rc = mod.main(["--old-dir", str(old_dir), "--new-dir", str(new_dir), "--expect-count", "1"])
+            self.assertEqual(rc, 1)
+
+    def test_single_direction_interior_edge_erasure_on_real_sidebar_fails(self) -> None:
+        sidebar_path = REPO_ROOT / "tests" / "golden" / "sidebar-dark-96.png"
+        self.assertTrue(sidebar_path.is_file())
+        with tempfile.TemporaryDirectory() as tmp:
+            old_dir = Path(tmp) / "old"
+            new_dir = Path(tmp) / "new"
+            old_dir.mkdir()
+            new_dir.mkdir()
+            with Image.open(sidebar_path) as orig:
+                orig.load()
+                orig.save(old_dir / "sidebar-dark-96.png")
+                mutated = orig.copy()
+                # Erase only the right-hand edge at (19, 22) while keeping a surviving bottom edge.
+                mutated.putpixel((19, 22), orig.getpixel((20, 22)))
+                mutated.save(new_dir / "sidebar-dark-96.png")
+            compared, errors = mod.compare_directories(old_dir, new_dir, expect_count=1)
+            self.assertEqual(compared, 1)
+            self.assertTrue(errors)
+            self.assertIn("right=1", errors[0])
+            rc = mod.main(["--old-dir", str(old_dir), "--new-dir", str(new_dir), "--expect-count", "1"])
+            self.assertEqual(rc, 1)
+
+    def test_subtle_low_contrast_mark_shift_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            old_dir = Path(tmp) / "old"
+            new_dir = Path(tmp) / "new"
+            old_dir.mkdir()
+            new_dir.mkdir()
+            # High-contrast image elsewhere, with a subtle delta-6 mark inside a filled region shifted by 1px.
+            old_img = Image.new("RGBA", (32, 32), (20, 20, 20, 255))
+            new_img = Image.new("RGBA", (32, 32), (20, 20, 20, 255))
+            for img in (old_img, new_img):
+                draw = ImageDraw.Draw(img)
+                draw.rectangle([4, 4, 27, 27], fill=(100, 100, 100, 255))
+                img.putpixel((1, 1), (250, 250, 250, 255))
+            old_img.putpixel((12, 12), (106, 106, 106, 255))
+            new_img.putpixel((13, 12), (106, 106, 106, 255))
+            old_img.save(old_dir / "subtle.png")
+            new_img.save(new_dir / "subtle.png")
+            rc = mod.main(["--old-dir", str(old_dir), "--new-dir", str(new_dir), "--expect-count", "1"])
+            self.assertEqual(rc, 1)
 
     def test_missing_pair_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -76,18 +138,38 @@ class GoldenGeometryCheckTests(unittest.TestCase):
             rc = mod.main(["--old-dir", str(old_dir), "--new-dir", str(new_dir)])
             self.assertEqual(rc, 1)
 
-    def test_unreadable_png_fails(self) -> None:
+    def test_missing_or_empty_directories_fail_without_expect_count(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_a = Path(tmp) / "does-not-exist-1"
+            missing_b = Path(tmp) / "does-not-exist-2"
+            self.assertEqual(mod.main(["--old-dir", str(missing_a), "--new-dir", str(missing_b)]), 1)
+
+            empty_a = Path(tmp) / "empty-1"
+            empty_b = Path(tmp) / "empty-2"
+            empty_a.mkdir()
+            empty_b.mkdir()
+            self.assertEqual(mod.main(["--old-dir", str(empty_a), "--new-dir", str(empty_b)]), 1)
+
+    def test_unreadable_png_and_non_png_format_fail(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             old_dir = Path(tmp) / "old"
             new_dir = Path(tmp) / "new"
             old_dir.mkdir()
             new_dir.mkdir()
-            _draw_button_with_glyph((30, 30, 30, 255), (45, 45, 45, 255), (230, 230, 230, 255)).save(
-                old_dir / "a.png"
-            )
+            sample = _draw_button_with_glyph((30, 30, 30, 255), (45, 45, 45, 255), (230, 230, 230, 255))
+            sample.save(old_dir / "a.png")
             (new_dir / "a.png").write_bytes(b"not a png")
-            rc = mod.main(["--old-dir", str(old_dir), "--new-dir", str(new_dir), "--expect-count", "1"])
-            self.assertEqual(rc, 1)
+            self.assertEqual(
+                mod.main(["--old-dir", str(old_dir), "--new-dir", str(new_dir), "--expect-count", "1"]),
+                1,
+            )
+
+            # A valid BMP saved under a .png filename must still be rejected.
+            sample.convert("RGB").save(new_dir / "a.png", format="BMP")
+            self.assertEqual(
+                mod.main(["--old-dir", str(old_dir), "--new-dir", str(new_dir), "--expect-count", "1"]),
+                1,
+            )
 
     def test_dimension_change_fails(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -102,6 +184,58 @@ class GoldenGeometryCheckTests(unittest.TestCase):
                 new_dir / "a.png"
             )
             rc = mod.main(["--old-dir", str(old_dir), "--new-dir", str(new_dir), "--expect-count", "1"])
+            self.assertEqual(rc, 1)
+
+    def test_git_baseline_reads_committed_target_not_working_tree(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            golden_dir = repo / "tests" / "golden"
+            golden_dir.mkdir(parents=True)
+
+            def git(*args: str) -> str:
+                proc = subprocess.run(
+                    ["git", *args],
+                    cwd=repo,
+                    capture_output=True,
+                    text=True,
+                    check=True,
+                )
+                return proc.stdout.strip()
+
+            git("init")
+            git("config", "user.email", "test@example.com")
+            git("config", "user.name", "Test")
+
+            _draw_button_with_glyph((30, 30, 30, 255), (45, 45, 45, 255), (230, 230, 230, 255), glyph_dx=0).save(
+                golden_dir / "btn.png"
+            )
+            git("add", "tests/golden/btn.png")
+            git("commit", "-m", "base")
+            base_sha = git("rev-parse", "HEAD")
+
+            # Commit a broken shifted glyph in HEAD.
+            _draw_button_with_glyph((23, 25, 30, 255), (35, 38, 45, 255), (236, 234, 229, 255), glyph_dx=1).save(
+                golden_dir / "btn.png"
+            )
+            git("add", "tests/golden/btn.png")
+            git("commit", "-m", "shifted")
+
+            # Overwrite the working-tree file with a good unshifted recolour; --baseline must still fail on HEAD.
+            _draw_button_with_glyph((23, 25, 30, 255), (35, 38, 45, 255), (236, 234, 229, 255), glyph_dx=0).save(
+                golden_dir / "btn.png"
+            )
+            rc = mod.main(
+                [
+                    "--baseline",
+                    base_sha,
+                    "--target",
+                    "HEAD",
+                    "--repo-root",
+                    str(repo),
+                    "--expect-count",
+                    "1",
+                ]
+            )
             self.assertEqual(rc, 1)
 
 
