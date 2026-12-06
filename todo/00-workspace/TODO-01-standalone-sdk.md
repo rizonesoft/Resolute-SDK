@@ -357,6 +357,8 @@ Filed from `D00 T01 §1` chain-2 reconciliation 2 (P3): the PowerShell launcher 
 
 ## 13. Clarify Exit 0 Docstring in lsp-diagnostics.py
 
+> **Started:** 2026-12-06T10:11Z
+
 Filed from `D00 T01 §5` reconciliation 4 (P3): the exit-code summary in `scripts/lsp-diagnostics.py:20` previously said "every server that ran finished", overlapping exit `3` when one server finishes cleanly and another with matching files is missing or skipped. Already fixed in `e5cbfa0`; verify and stamp cleanly.
 
 **Phase:** 1
