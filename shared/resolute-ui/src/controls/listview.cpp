@@ -824,8 +824,9 @@ void ListView::PaintInlineEdit(const D2D1_RECT_F& cellRect, ID2D1SolidColorBrush
     br->SetColor(ToD2DColor(c.background));
     m_rt->FillRectangle(cellRect, br);
 
-    // Edit border
-    br->SetColor(ToD2DColor(c.accent));
+    // Edit border (contrast-safe >= 3:1 against cell background)
+    const COLORREF editAccent = Theme::EnsureContrast(c.accent, c.background, 3.0f);
+    br->SetColor(ToD2DColor(editAccent));
     m_rt->DrawRectangle(cellRect, br, 1.0f);
 
     // Text
@@ -853,11 +854,11 @@ void ListView::PaintInlineEdit(const D2D1_RECT_F& cellRect, ID2D1SolidColorBrush
         if (layout) {
             DWRITE_TEXT_METRICS metrics;
             layout->GetMetrics(&metrics);
-            float cursorX = cellRect.left + padX + metrics.width;
+            float cursorX = std::floor(cellRect.left + padX + metrics.width) + 0.5f;
             float cursorTop = cellRect.top + 3.0f;
             float cursorBot = cellRect.bottom - 3.0f;
 
-            br->SetColor(ToD2DColor(c.accent));
+            br->SetColor(ToD2DColor(editAccent));
             m_rt->DrawLine(D2D1::Point2F(cursorX, cursorTop),
                 D2D1::Point2F(cursorX, cursorBot), br, 1.5f);
         }

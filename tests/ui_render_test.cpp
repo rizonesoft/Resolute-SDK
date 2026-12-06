@@ -866,3 +866,64 @@ TEST_CASE("Sidebar renders contrast-safe badge text and focus ring under near-ba
     rui::LightPalette = savedLight;
     rui::Theme::SetDark(savedIsDark);
 }
+
+TEST_CASE("ListView inline editor keeps >= 3:1 border and caret contrast when system accent matches background",
+          "[ui][theme][render]") {
+    const rui::ColorPalette savedDark = rui::DarkPalette;
+    const rui::ColorPalette savedLight = rui::LightPalette;
+    const bool savedIsDark = rui::Theme::IsDark();
+
+    Host host;
+    for (bool dark : {false, true}) {
+        rui::Theme::SetDark(dark);
+        const COLORREF bg = dark ? savedDark.background : savedLight.background;
+        rui::Theme::ApplySystemAccent(bg);
+
+        rui::ListView lv;
+        lv.Create(host.hwnd, GetModuleHandleW(nullptr), 217);
+        REQUIRE(lv.Handle() != nullptr);
+        lv.UpdateDpi(96);
+        const int w = 360;
+        const int h = 160;
+        lv.Resize(0, 0, w, h);
+        lv.AddColumn(L"Name", 200.0f);
+        lv.AddColumn(L"State", 140.0f);
+        rui::ListItem item;
+        item.cells = {L"", L"Ready"};  // empty cell text so interior pixels isolate the caret cleanly
+        lv.SetItemCount(1);
+        lv.SetItemProvider([&item](int) -> const rui::ListItem& { return item; });
+        lv.BeginEdit(0, 0);
+
+        // Render directly without flushing the cursor blink animation so m_cursorBlinkPhase == 0 (caret visible).
+        const Image img = RenderD2D(static_cast<UINT>(w), static_cast<UINT>(h),
+                                    [&](ID2D1RenderTarget* rt) { return lv.RenderTo(rt); });
+
+        // Col 0 inline edit starts at textLeft = padX (10) + iconSz (16) + 6 = 32; caret at textLeft + 4 = 36.
+        // Scan empty interior away from borders/caret for border (x in [60, 170]) and caret (x in [34, 40], interior y).
+        float maxBorderContrast = 0.0f;
+        float maxCaretContrast = 0.0f;
+        for (UINT y = 26; y < 66 && y < img.h; ++y) {
+            for (UINT x = 32; x < 190 && x < img.w; ++x) {
+                float cr = rui::Theme::ContrastRatio(SamplePixel(img, x, y), bg);
+                if (x >= 60 && x <= 170) {
+                    if (cr > maxBorderContrast) maxBorderContrast = cr;
+                }
+                if (x >= 34 && x <= 40 && y >= 34 && y <= 54) {
+                    if (cr > maxCaretContrast) maxCaretContrast = cr;
+                }
+            }
+        }
+
+        CAPTURE(dark, maxBorderContrast, maxCaretContrast);
+        CHECK(maxBorderContrast >= 3.0f);
+        CHECK(maxCaretContrast >= 3.0f);
+
+        lv.EndEdit(false);
+        rui::AnimationManager::Instance().Flush();
+        DestroyWindow(lv.Handle());
+    }
+
+    rui::DarkPalette = savedDark;
+    rui::LightPalette = savedLight;
+    rui::Theme::SetDark(savedIsDark);
+}
