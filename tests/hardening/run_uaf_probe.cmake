@@ -10,6 +10,7 @@ endif()
 
 execute_process(
     COMMAND "${PROBE_EXE}"
+    TIMEOUT 30
     RESULT_VARIABLE probe_rc
     OUTPUT_VARIABLE probe_out
     ERROR_VARIABLE probe_err

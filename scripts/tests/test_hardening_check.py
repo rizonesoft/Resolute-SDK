@@ -358,8 +358,17 @@ class HardeningCheckTests(unittest.TestCase):
         self.assertIn("compile", data)
         self.assertIn("image", data)
 
+    def _load_cmake_policies(self):
+        path = Path(__file__).resolve().with_name("test_cmake_policies.py")
+        spec = importlib.util.spec_from_file_location("sdk_cmake_policies_for_hardening_test", path)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        return mod
+
     def test_asan_import_refused_in_readobj_parser_and_linked_binary(self) -> None:
         mod = _load_hardening_mod()
+        cmake_mod = self._load_cmake_policies()
         with_asan = (
             SAMPLE_GOOD_READOBJ
             + "\nImport {\n  Name: libclang_rt.asan_dynamic-x86_64.dll\n}\n"
@@ -374,7 +383,7 @@ class HardeningCheckTests(unittest.TestCase):
         src = self.tmp / "asan_stub.cpp"
         src.write_text("int main() { return 0; }\n", encoding="utf-8")
         asan_exe = self.tmp / "asan_stub.exe"
-        r_link = subprocess.run(
+        r_link = cmake_mod._run(
             [
                 str(CLANGXX),
                 "-O1",
@@ -387,62 +396,139 @@ class HardeningCheckTests(unittest.TestCase):
                 "-o",
                 str(asan_exe),
             ],
-            capture_output=True,
-            text=True,
-            creationflags=CREATIONFLAGS,
+            cwd=self.tmp,
             timeout=60,
         )
         self.assertEqual(r_link.returncode, 0, r_link.stdout + r_link.stderr)
-        r_chk = subprocess.run(
+        r_chk = cmake_mod._run(
             [sys.executable, str(HARDENING_CHECK), str(asan_exe)],
-            capture_output=True,
-            text=True,
-            creationflags=CREATIONFLAGS,
+            cwd=self.tmp,
             timeout=30,
         )
         self.assertEqual(r_chk.returncode, 1, r_chk.stdout + r_chk.stderr)
         self.assertIn("libclang_rt.asan", r_chk.stdout + r_chk.stderr)
 
-    def test_resolute_sanitize_rejects_unsupported_value(self) -> None:
-        proj = self.tmp / "sanitize_bad"
-        proj.mkdir()
-        (proj / "CMakeLists.txt").write_text(
+    def test_resolute_sanitize_rejects_unsupported_value_and_audits_compile_commands(self) -> None:
+        cmake_mod = self._load_cmake_policies()
+        clang_c = SDK_ROOT / "reskit" / "llvm-mingw" / "bin" / "clang.exe"
+        windres = SDK_ROOT / "reskit" / "llvm-mingw" / "bin" / "llvm-windres.exe"
+
+        # 1. Unsupported RESOLUTE_SANITIZE value fails configure naming it.
+        proj_bad = self.tmp / "sanitize_bad"
+        proj_bad.mkdir()
+        (proj_bad / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.25)\n"
             "project(SanitizeBad LANGUAGES CXX)\n"
-            f'include("{ (SDK_ROOT / "cmake" / "ResoluteHardening.cmake").as_posix() }")\n',
+            f'include("{(SDK_ROOT / "cmake" / "ResoluteHardening.cmake").as_posix()}")\n',
             encoding="utf-8",
         )
-        r_cfg = subprocess.run(
+        r_cfg = cmake_mod._run(
             [
                 str(CMAKE_EXE),
-                "-S",
-                str(proj),
-                "-B",
-                str(proj / "build"),
-                "-G",
-                "Ninja",
+                "-S", str(proj_bad), "-B", str(proj_bad / "build"),
+                "-G", "Ninja",
                 f"-DCMAKE_MAKE_PROGRAM={NINJA_EXE.as_posix()}",
                 f"-DCMAKE_CXX_COMPILER={CLANGXX.as_posix()}",
                 "-DCMAKE_CXX_COMPILER_WORKS=1",
                 "-DRESOLUTE_SANITIZE=thread",
             ],
-            capture_output=True,
-            text=True,
-            creationflags=CREATIONFLAGS,
+            cwd=proj_bad,
             timeout=60,
         )
         self.assertNotEqual(r_cfg.returncode, 0, r_cfg.stdout + r_cfg.stderr)
         self.assertIn("thread", r_cfg.stdout + r_cfg.stderr)
 
+        # 2. Isolated C + C++ + RC compile_commands.json audit for ASan vs Release.
+        proj = self.tmp / "sanitize_audit"
+        proj.mkdir()
+        (proj / "lib.c").write_text("int c_fn(void) { return 1; }\n", encoding="utf-8")
+        (proj / "app.cpp").write_text("extern \"C\" int c_fn(void); int main() { return c_fn() - 1; }\n", encoding="utf-8")
+        (proj / "app.rc").write_text("1 VERSIONINFO\nFILEVERSION 1,0,0,0\nBEGIN\nEND\n", encoding="utf-8")
+        (proj / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(SanitizeAudit LANGUAGES C CXX RC)\n"
+            f'include("{(SDK_ROOT / "cmake" / "ResoluteLinkPolicy.cmake").as_posix()}")\n'
+            f'include("{(SDK_ROOT / "cmake" / "ResoluteHardening.cmake").as_posix()}")\n'
+            "add_library(CLib STATIC lib.c)\n"
+            "add_executable(App app.cpp app.rc)\n"
+            "target_link_libraries(App PRIVATE CLib)\n",
+            encoding="utf-8",
+        )
+        for mode, build_type, sanitize in (("asan", "RelWithDebInfo", "address"), ("release", "Release", "")):
+            bdir = proj / f"build_{mode}"
+            r_mode = cmake_mod._run(
+                [
+                    str(CMAKE_EXE),
+                    "-S", str(proj), "-B", str(bdir),
+                    "-G", "Ninja",
+                    f"-DCMAKE_MAKE_PROGRAM={NINJA_EXE.as_posix()}",
+                    f"-DCMAKE_C_COMPILER={clang_c.as_posix()}",
+                    f"-DCMAKE_CXX_COMPILER={CLANGXX.as_posix()}",
+                    f"-DCMAKE_RC_COMPILER={windres.as_posix()}",
+                    "-DCMAKE_C_COMPILER_WORKS=1",
+                    "-DCMAKE_CXX_COMPILER_WORKS=1",
+                    f"-DCMAKE_BUILD_TYPE={build_type}",
+                    "-DCMAKE_EXPORT_COMPILE_COMMANDS=ON",
+                    f"-DRESOLUTE_SANITIZE={sanitize}",
+                ],
+                cwd=proj,
+                timeout=60,
+            )
+            self.assertEqual(r_mode.returncode, 0, r_mode.stdout + r_mode.stderr)
+            cc_entries = json.loads((bdir / "compile_commands.json").read_text(encoding="utf-8"))
+            self.assertGreaterEqual(len(cc_entries), 2)
+            for entry in cc_entries:
+                cmd = entry.get("command", "")
+                if entry.get("file", "").lower().endswith(".rc"):
+                    self.assertNotIn("-fsanitize=", cmd, entry)
+                    continue
+                if sanitize == "address":
+                    self.assertIn("-fsanitize=address", cmd, entry)
+                    self.assertIn("-fno-omit-frame-pointer", cmd, entry)
+                else:
+                    self.assertNotIn("-fsanitize=", cmd, entry)
+            ninja_text = (bdir / "build.ninja").read_text(encoding="utf-8")
+            rc_lines = [ln for ln in ninja_text.splitlines() if "app.rc.res" in ln or "FLAGS" in ln]
+            if sanitize == "":
+                self.assertNotIn("-fsanitize=", ninja_text)
+                self.assertIn("-static -static-libgcc -static-libstdc++", ninja_text)
+            else:
+                # Verify RC build edge does not receive -fsanitize=address.
+                for idx, ln in enumerate(ninja_text.splitlines()):
+                    if "RC_COMPILER" in ln:
+                        block = "\n".join(ninja_text.splitlines()[idx : idx + 6])
+                        self.assertNotIn("-fsanitize=address", block)
+
+        # 3. Also audit real SDK build/asan and build/release compile_commands.json when present on disk.
+        asan_cc_path = SDK_ROOT / "build" / "asan" / "compile_commands.json"
+        if asan_cc_path.is_file():
+            asan_cc = json.loads(asan_cc_path.read_text(encoding="utf-8"))
+            counts = {"ResoluteUI_static": 0, "Lucide_static": 0, "resolute_tests": 0}
+            for entry in asan_cc:
+                cmd = entry.get("command", "")
+                for target in counts:
+                    if f"CMakeFiles/{target}.dir/" in cmd or f"CMakeFiles\\{target}.dir\\" in cmd:
+                        self.assertIn("-fsanitize=address", cmd, entry)
+                        self.assertIn("-fno-omit-frame-pointer", cmd, entry)
+                        counts[target] += 1
+            for target, count in counts.items():
+                self.assertGreater(count, 0, f"no ASan compile_commands entries for {target}")
+        rel_cc_path = SDK_ROOT / "build" / "release" / "compile_commands.json"
+        if rel_cc_path.is_file():
+            rel_cc = json.loads(rel_cc_path.read_text(encoding="utf-8"))
+            for entry in rel_cc:
+                self.assertNotIn("-fsanitize=", entry.get("command", ""), entry)
+
     def test_uaf_probe_positive_and_isolated_uninstrumented_negative_control(self) -> None:
         import os
 
+        cmake_mod = self._load_cmake_policies()
         probe_src = SDK_ROOT / "tests" / "hardening" / "uaf_probe.cpp"
         probe_runner = SDK_ROOT / "tests" / "hardening" / "run_uaf_probe.cmake"
 
         # 1. Instrumented positive control: must exit nonzero with AddressSanitizer: heap-use-after-free.
         asan_exe = self.tmp / "uaf_probe_asan.exe"
-        r_link_pos = subprocess.run(
+        r_link_pos = cmake_mod._run(
             [
                 str(CLANGXX),
                 "-O1",
@@ -453,82 +539,99 @@ class HardeningCheckTests(unittest.TestCase):
                 "-o",
                 str(asan_exe),
             ],
-            capture_output=True,
-            text=True,
-            creationflags=CREATIONFLAGS,
+            cwd=self.tmp,
             timeout=60,
         )
         self.assertEqual(r_link_pos.returncode, 0, r_link_pos.stdout + r_link_pos.stderr)
         env = os.environ.copy()
         env["PATH"] = f"{LLVM_RUNTIME_BIN};{env.get('PATH', '')}"
-        r_pos = subprocess.run(
+        r_pos = cmake_mod._run(
             [str(CMAKE_EXE), f"-DPROBE_EXE={asan_exe}", "-P", str(probe_runner)],
-            capture_output=True,
-            text=True,
             env=env,
-            creationflags=CREATIONFLAGS,
+            cwd=self.tmp,
             timeout=30,
         )
         self.assertEqual(r_pos.returncode, 0, r_pos.stdout + r_pos.stderr)
         self.assertIn("reported heap-use-after-free", r_pos.stdout + r_pos.stderr)
 
-        # 2. Isolated uninstrumented negative control: must execute and fail specifically for missing ASan diagnostic.
+        # 2. Isolated uninstrumented negative control: must actually execute (exit 0 + UNEXPECTED_NO_ASAN)
+        #    and fail the runner specifically because the ASan diagnostic is absent.
         plain_exe = self.tmp / "uaf_probe_plain.exe"
-        r_link_neg = subprocess.run(
-            [str(CLANGXX), "-O1", "-g", str(probe_src), "-o", str(plain_exe)],
-            capture_output=True,
-            text=True,
-            creationflags=CREATIONFLAGS,
+        r_link_neg = cmake_mod._run(
+            [
+                str(CLANGXX),
+                "-O1",
+                "-g",
+                "-static",
+                "-static-libgcc",
+                "-static-libstdc++",
+                str(probe_src),
+                "-o",
+                str(plain_exe),
+            ],
+            cwd=self.tmp,
             timeout=60,
         )
         self.assertEqual(r_link_neg.returncode, 0, r_link_neg.stdout + r_link_neg.stderr)
-        r_neg = subprocess.run(
+        r_neg = cmake_mod._run(
             [str(CMAKE_EXE), f"-DPROBE_EXE={plain_exe}", "-P", str(probe_runner)],
-            capture_output=True,
-            text=True,
-            creationflags=CREATIONFLAGS,
+            cwd=self.tmp,
             timeout=30,
         )
         self.assertNotEqual(r_neg.returncode, 0, r_neg.stdout + r_neg.stderr)
-        self.assertIn("did NOT fail with 'AddressSanitizer: heap-use-after-free'", r_neg.stdout + r_neg.stderr)
+        neg_out = r_neg.stdout + r_neg.stderr
+        self.assertIn("did NOT fail with 'AddressSanitizer: heap-use-after-free'", neg_out)
+        self.assertIn("result='0'", neg_out)
+        self.assertIn("UNEXPECTED_NO_ASAN", neg_out)
 
-    def test_asan_gate_fails_independently_on_build_and_ctest(self) -> None:
-        fail_cmake = self.tmp / "fail_cmake.cmd"
-        fail_cmake.write_text("@echo off\r\nexit /b 6\r\n", encoding="utf-8")
-        pass_cmd = self.tmp / "pass_cmd.cmd"
-        pass_cmd.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
-        fail_ctest = self.tmp / "fail_ctest.cmd"
-        fail_ctest.write_text("@echo off\r\nexit /b 8\r\n", encoding="utf-8")
-
-        r_cfg_fail = subprocess.run(
-            [
-                "pwsh", "-NoProfile", "-File", str(ASAN_GATE),
-                "-RepoRoot", str(SDK_ROOT), "-NoBosun",
-                "-CmakeExe", str(fail_cmake), "-CtestExe", str(pass_cmd),
-            ],
-            capture_output=True, text=True, creationflags=CREATIONFLAGS, timeout=30,
+    def test_asan_gate_fails_independently_on_configure_build_and_ctest(self) -> None:
+        cmake_mod = self._load_cmake_policies()
+        log_file = self.tmp / "gate_steps.log"
+        # Fake cmake that logs its first arg and can fail on configure (--preset) or build (--build).
+        cmake_stub = self.tmp / "fake_cmake.cmd"
+        cmake_stub.write_text(
+            "@echo off\r\n"
+            f'echo cmake %1 >> "{log_file}"\r\n'
+            'if "%1"=="--preset" if "%FAKE_FAIL_STEP%"=="configure" exit /b 5\r\n'
+            'if "%1"=="--build" if "%FAKE_FAIL_STEP%"=="build" exit /b 6\r\n'
+            "exit /b 0\r\n",
+            encoding="utf-8",
         )
-        self.assertEqual(r_cfg_fail.returncode, 6, r_cfg_fail.stdout + r_cfg_fail.stderr)
-
-        r_ctest_fail = subprocess.run(
-            [
-                "pwsh", "-NoProfile", "-File", str(ASAN_GATE),
-                "-RepoRoot", str(SDK_ROOT), "-NoBosun",
-                "-CmakeExe", str(pass_cmd), "-CtestExe", str(fail_ctest),
-            ],
-            capture_output=True, text=True, creationflags=CREATIONFLAGS, timeout=30,
+        ctest_stub = self.tmp / "fake_ctest.cmd"
+        ctest_stub.write_text(
+            "@echo off\r\n"
+            f'echo ctest %1 >> "{log_file}"\r\n'
+            'if "%FAKE_FAIL_STEP%"=="ctest" exit /b 8\r\n'
+            "exit /b 0\r\n",
+            encoding="utf-8",
         )
-        self.assertEqual(r_ctest_fail.returncode, 8, r_ctest_fail.stdout + r_ctest_fail.stderr)
 
-        r_ok = subprocess.run(
-            [
-                "pwsh", "-NoProfile", "-File", str(ASAN_GATE),
-                "-RepoRoot", str(SDK_ROOT), "-NoBosun",
-                "-CmakeExe", str(pass_cmd), "-CtestExe", str(pass_cmd),
-            ],
-            capture_output=True, text=True, creationflags=CREATIONFLAGS, timeout=30,
-        )
-        self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+        import os
+
+        for fail_step, expected_rc, expected_steps in (
+            ("configure", 5, ["cmake --preset"]),
+            ("build", 6, ["cmake --preset", "cmake --build"]),
+            ("ctest", 8, ["cmake --preset", "cmake --build", "ctest --preset"]),
+            ("none", 0, ["cmake --preset", "cmake --build", "ctest --preset"]),
+        ):
+            with self.subTest(fail_step=fail_step):
+                if log_file.exists():
+                    log_file.unlink()
+                env = os.environ.copy()
+                env["FAKE_FAIL_STEP"] = fail_step
+                r = cmake_mod._run(
+                    [
+                        "pwsh", "-NoProfile", "-File", str(ASAN_GATE),
+                        "-RepoRoot", str(SDK_ROOT), "-NoBosun",
+                        "-CmakeExe", str(cmake_stub), "-CtestExe", str(ctest_stub),
+                    ],
+                    env=env,
+                    cwd=self.tmp,
+                    timeout=30,
+                )
+                self.assertEqual(r.returncode, expected_rc, r.stdout + r.stderr)
+                recorded = [ln.strip() for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
+                self.assertEqual(recorded, expected_steps)
 
 
 if __name__ == "__main__":
