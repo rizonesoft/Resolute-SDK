@@ -10,7 +10,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 
 > **Goal:** Every surface drawn with the UI library shows the warm neutral ramp and the Amber fallback accent that `DESIGN.md` section 3 states, in light and dark, with the contrast floor proven by a test and the rendered goldens re-captured, so the code and the contract agree.
 
-> **Current state:** Measured 2026-11-15. The operator chose identity B, "Layers", that day, and `DESIGN.md` section 3 "Palette values" carries its nine token values per theme. `shared/resolute-ui/src/theme.cpp` still holds the earlier cool-grey palette (`background` `RGB(30, 30, 30)` dark and `RGB(243, 243, 243)` light) and falls back to `RGB(0, 120, 212)` when DWM reports no accent. The layout, controls, type ramp and spacing are unchanged by the identity. The goldens and the house-style contract that would catch a wrong colour are still in Resolute (`tests/golden/`, `docs/captures/house-style/contract.md`).
+> **Current state:** Measured 2026-11-15. The operator chose identity B, "Layers", that day, and `DESIGN.md` section 3 "Palette values" carries its nine token values per theme. `shared/resolute-ui/src/theme.cpp` still holds the earlier cool-grey palette (`background` `RGB(30, 30, 30)` dark and `RGB(243, 243, 243)` light) and falls back to `RGB(0, 120, 212)` when DWM reports no accent. The layout, controls, type ramp and spacing are unchanged by the identity. The goldens and the house-style contract that would catch a wrong colour are still in Resolute (`tests/golden/`, `docs/captures/house-style/contract.md`). **Corrected 2026-12-06:** `tests/golden/` (48 PNGs) and `tests/ui_render_test.cpp` moved to this repository in `D00 T01 §3` (`b60be641`); only `docs/captures/house-style/contract.md` and `tests/house_style_test.cpp` remain in Resolute (`§4`). `Theme::IsHighContrast()` queries `SPI_GETHIGHCONTRAST` only and does not yet map `Theme::Colors()` to `GetSysColor` (gap filed as `§9`).
 
 ## Inputs
 
@@ -40,10 +40,13 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 6 | §6 | Tool window layout as one shared control | §1 | [ ] |
 | 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [ ] |
 | 8 | §8 | Control interaction, a11y, and rendering fixes | §1, D00 T01 §3 | [ ] |
+| 9 | §9 | High contrast system-colour palette override | §1 | [ ] |
 
 ## 1. Palette Values in the Theme
 
-The two palettes in `theme.cpp` take the values `DESIGN.md` section 3 states, and the accent fallback becomes Amber. The system accent, high contrast and the theme crossfade keep working exactly as they do.
+> **Started:** 2026-12-06T14:48:00Z
+
+The two palettes in `theme.cpp` take the values `DESIGN.md` section 3 states, and the accent fallback becomes Amber. The system accent, high contrast and the theme crossfade keep working exactly as they do. **Corrected 2026-12-06:** (1) `tests/golden/` moved here in `D00 T01 §3` and runs in `ctest --preset debug`, `--preset release`, and `gates.yml`, so this section re-captures `tests/golden/*.png` (`RESOLUTE_UPDATE_GOLDENS=1`) in the same implementation commit to keep CI green while `§3` verifies the geometry-only-colour-changed invariant against pre-`§1` goldens and the negative pre-palette-golden failure check. (2) `Theme::IsHighContrast()` currently queries `SPI_GETHIGHCONTRAST` without overriding `Theme::Colors()` via `GetSysColor`; item 4 keeps `Theme::IsHighContrast()` and its test untouched while full high-contrast system-colour override is filed as `§9`. (3) `Theme::ReadSystemAccent()` delegates to a deterministic testable helper `Theme::ApplySystemAccent(std::optional<COLORREF>)` that blends `accentSubtle` against `DarkPalette.background`/`LightPalette.background` (removing hardcoded cool-grey literals) and applies the per-theme Amber fallback (`#FFB020`/`#3A3018` dark, `#8A5A00`/`#F6E7C6` light) when DWM accent is absent. (4) Item 5 captures composite offscreen Direct2D renders of the shared controls (Toolbar, Sidebar, ListView, StatusBar) in both themes to `docs/captures/theme-palette-light.png` and `docs/captures/theme-palette-dark.png` with provenance in `docs/captures/theme-palette-README.md` and pixel read-back verifying the rendered warm ramp.
 
 **Phase:** 2
 **Needs:** windows-host
@@ -57,15 +60,16 @@ The two palettes in `theme.cpp` take the values `DESIGN.md` section 3 states, an
 
 1. Set `DarkPalette` and `LightPalette` in `shared/resolute-ui/src/theme.cpp` from the table. Done when: each of the nine tokens per theme equals its table value.
 2. Derive the tokens the table does not list on the same ramp, and set the fallback accent. Done when: no cool-grey literal remains in either palette.
+3. Update `DESIGN.md` section 3, `tests/ui_test.cpp`, `tests/golden/*.png`, and capture `docs/captures/theme-palette-{light,dark}.png` with pixel read-back. Done when: `ctest --preset debug`, `ctest --preset release`, and `python scripts/design-lint.py` pass.
 
 - [ ] Set the nine listed tokens of `DarkPalette` and `LightPalette` in `shared/resolute-ui/src/theme.cpp` to the `DESIGN.md` section 3 values. Done when: a unit test reads each token back and compares it with the table. Cheaper substitute: typing the values into a tool, which rule 2 of the contract forbids.
-- [ ] Derive `surfaceHover`, `surfaceActive`, the four elevation tokens and `statusBarText` on the warm ramp, keeping each pair above its floor. Done when: `DESIGN.md` section 3 lists the derived values and the code matches. Cheaper substitute: leaving them cool grey, which shows as a mismatched strip on hover.
-- [ ] Change the no-accent fallback from `RGB(0, 120, 212)` to Amber `#FFB020` in dark and `#8A5A00` in light, with `accentHover`, `accentPressed` and `accentSubtle` derived as they are today. Done when: with the DWM accent unavailable the accent tokens read back as the Amber values, and with it available the system colour still wins.
-- [ ] Keep high contrast untouched. Done when: with Windows high contrast on, every token reads back as the system colour it did before this section.
-- [ ] Drive a window in both themes and capture it to `docs/captures/`. Done when: the two captures show the new ramp and are committed with their provenance.
+- [ ] Derive `surfaceHover` (`#2A2E36` dark, `#E2DFD8` light), `surfaceActive` (`#FFB020` dark, `#8A5A00` light), `accentHover` (`#FEC253` dark, `#BD7B00` light), `accentPressed` (`#E19100` dark, `#4C3200` light), the four elevation tokens (`#121418`/`#17191E`/`#1F2228`/`#2A2E36` dark; `#FCFBF9`/`#F6F5F2`/`#ECEAE5`/`#E2DFD8` light), and `statusBarText` (`#B0B3BA` dark, `#56524A` light) on the warm ramp, keeping each pair above its floor. Done when: `DESIGN.md` section 3 lists the derived values and the code and unit tests match. Cheaper substitute: leaving them cool grey, which shows as a mismatched strip on hover.
+- [ ] Change the no-accent fallback in `shared/resolute-ui/src/theme.cpp` (`Theme::ApplySystemAccent(std::optional<COLORREF>)` called by `Theme::ReadSystemAccent()`) from `RGB(0, 120, 212)` to Amber `#FFB020`/`#3A3018` in dark and `#8A5A00`/`#F6E7C6` in light, with `accentHover` and `accentPressed` derived via `AdjustLightness` and system-accent `accentSubtle` blended against `DarkPalette.background`/`LightPalette.background`. Done when: with `std::nullopt` (DWM unavailable) the accent tokens read back as the Amber values, and with a system colour provided the system colour wins.
+- [ ] Keep `Theme::IsHighContrast()` untouched (full system-colour palette override is filed as `§9`). Done when: `IsHighContrast agrees with the system call` continues to pass unchanged.
+- [ ] Render a composite window of the shared controls (Toolbar, Sidebar, ListView, StatusBar) in both themes via offscreen Direct2D, read back rendered pixels against the `DESIGN.md` section 3 table, capture `docs/captures/theme-palette-light.png` and `docs/captures/theme-palette-dark.png` with `docs/captures/theme-palette-README.md`, and re-capture `tests/golden/*.png` so `ctest --preset debug` and `--preset release` stay green. Done when: the two captures and provenance are committed, pixel read-back passes, `ctest --preset debug` and `--preset release` pass, and `python scripts/design-lint.py` passes.
 - [ ] Commit: `theme: the warm ramp and the Amber fallback accent`
 
-**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L theme` passes with a case comparing all eighteen listed tokens with the table, and fails when one value in `theme.cpp` is changed.
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L theme` passes with cases comparing all eighteen listed tokens, the derived warm-ramp tokens, the Amber no-accent fallback vs DWM system accent, and rendered pixel read-back on light and dark composite surfaces, and fails when one value in `theme.cpp` is changed; `reskit\cmake\bin\ctest.exe --preset debug`, `reskit\cmake\bin\ctest.exe --preset release`, and `python scripts/design-lint.py` pass.
 
 ## 2. Contrast Floor Test for Token Pairs
 
@@ -225,6 +229,25 @@ Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`d
 - [ ] Commit: `fix(ui): inline edit delivery, accessibility, reduced motion, and rendering`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L ui` and `-L render` pass with regression tests covering audit findings #4, #14, #15, #16, #17, #19, #23, #24, and #25.
+
+## 9. High Contrast System-Colour Palette Override
+
+`DESIGN.md` section 3 requires that when Windows high contrast is active, system colours win over the palette entirely. Today `Theme::IsHighContrast()` queries `SPI_GETHIGHCONTRAST` only, while `Theme::Colors()` still returns `DarkPalette` or `LightPalette`.
+
+**Phase:** 2
+**Needs:** windows-host
+**Surface:** no
+
+**Build order:**
+
+1. Build a `ColorPalette` from `GetSysColor` (`COLOR_WINDOW`, `COLOR_WINDOWTEXT`, `COLOR_HIGHLIGHT`, `COLOR_HIGHLIGHTTEXT`, `COLOR_BTNTEXT`, `COLOR_BTNFACE`, `COLOR_GRAYTEXT`) in `shared/resolute-ui/src/theme.cpp` and return it from `Theme::Colors()` when high contrast is active. Done when: a testable high-contrast seam proves every token resolves from the system-colour set when high contrast is on and returns the normal palette when off.
+
+- [ ] Add a high-contrast palette builder and testable override seam in `shared/resolute-ui/include/resolute/theme.h` and `shared/resolute-ui/src/theme.cpp` so `Theme::Colors()` returns system colours (`GetSysColor`) when high contrast is active and restores normal dark/light palettes when off. Done when: a unit test toggles the high-contrast seam on and verifies `background`, `surface`, `text`, `textSecondary`, `border`, `accent`, and `statusBar` match the supplied system colours, and toggling off returns the warm ramp. Cheaper substitute: checking `IsHighContrast()` only inside one control, which leaves other controls on the warm palette.
+- [ ] Ensure `Theme::IconColor()`, `Theme::SecondaryIconColor()`, `Theme::AccentIconColor()`, and `Theme::AnimateToggle()` respect high contrast without crossfading over system colours. Done when: unit tests verify icon colours follow the high-contrast palette and `AnimateToggle()` does not blend stale warm-ramp colours while high contrast is active. Cheaper substitute: leaving `AnimateToggle()` blending `s_fromPalette`, which briefly paints non-system colours.
+- [ ] Commit: `theme: high contrast mode resolves palette tokens from Windows system colours`
+
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L theme` passes with high-contrast override unit tests and fails when `Theme::Colors()` ignores the high-contrast state.
+
 ## Verification
 
 - A driven window in both themes shows the section 3 palette, the contrast case lists every pair above its floor, and the render and house-style cases pass on the committed goldens and contract.

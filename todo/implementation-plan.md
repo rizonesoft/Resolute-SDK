@@ -36,7 +36,7 @@ Sections: 12 | Checklist items: 63
 
 ### Phase 2: The design in code
 
-Sections: 8 | Checklist items: 43
+Sections: 9 | Checklist items: 46
 
 | Status | Reference  | Deliverable                                         | Needs                         | Items |
 | ------ | ---------- | --------------------------------------------------- | ----------------------------- | ----- |
@@ -48,6 +48,7 @@ Sections: 8 | Checklist items: 43
 | [ ]    | D01 T01 §6 | Tool Window Layout as One Shared Control            | windows-host, display-session | 7     |
 | [ ]    | D01 T01 §7 | Control Lifetime, Re-entrancy, and Safety Hardening | windows-host                  | 6     |
 | [ ]    | D01 T01 §8 | Control Interaction, A11y, and Rendering Fixes      | windows-host, display-session | 5     |
+| [ ]    | D01 T01 §9 | High Contrast System-Colour Palette Override        | windows-host                  | 3     |
 
 ### Phase 3: The framework
 
@@ -128,6 +129,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 12/80 verified sections, 10 ready to run now.
+Progress: 12/81 verified sections, 10 ready to run now.
 
-Checklist: 70/453 items completed (includes Commit items).
+Checklist: 70/456 items completed (includes Commit items).
