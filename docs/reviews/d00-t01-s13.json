@@ -1,0 +1,107 @@
+{
+  "ref": "D00 T01 \u00a713",
+  "title": "Clarify Exit 0 Docstring in lsp-diagnostics.py",
+  "implementation_sha": "644ff468cd93f56727df2d1af844dc877a233519",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/00-workspace/D00-T01-s13.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "python -m unittest scripts.tests.test_lsp_diagnostics -v -> 29 tests OK (89.323s)",
+    "python scripts/todo-graph.py validate -> valid: 80 sections",
+    "gates.yml: red at 644ff468cd93 (https://github.com/rizonesoft/Resolute-SDK/actions/runs/47638111927, Windows cc-cache NTFS delete-pending PermissionError race); repaired and reviewed in eca96c1..0542ae0 (docs/reviews/00-workspace/fix-eca96c1.md, Round 4 HIGHEST: none), green at 0542ae012be8 (https://github.com/rizonesoft/Resolute-SDK/actions/runs/47643391332)"
+  ],
+  "completion": {
+    "report": "docs/reviews/00-workspace/D00-T01-s13.md",
+    "verdict": "reconciled",
+    "candidate": "644ff468cd93f56727df2d1af844dc877a233519",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/00-workspace/D00-T01-s13.md",
+    "candidate": "a3d00e9185cd7a18d28f43b0f4605027932c3cbe",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "a3d00e9185cd7a18d28f43b0f4605027932c3cbe",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 4,
+  "pass_cap": 33
+}

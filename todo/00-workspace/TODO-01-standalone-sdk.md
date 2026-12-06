@@ -47,7 +47,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 10 | §10 | Memory-safety hardening policy for every build | §8, §9 | [x] |
 | 11 | §11 | AddressSanitizer preset and instrumentation probe | §10 | [ ] |
 | 12 | §12 | Preserve caller ErrorActionPreference in README | §1 | [x] |
-| 13 | §13 | Clarify exit 0 docstring in lsp-diagnostics.py | §5 | [ ] |
+| 13 | §13 | Clarify exit 0 docstring in lsp-diagnostics.py | §5 | [x] |
 | 14 | §14 | Elevated RegStudio smoke proof | §9 | [ ] |
 
 ## 1. Root CMake Project and Presets
@@ -378,9 +378,12 @@ Filed from `D00 T01 §5` reconciliation 4 (P3): the exit-code summary in `script
 1. Update `scripts/lsp-diagnostics.py:19-24` and `docs/language-servers.md:52-61` to match `exit_code()` precedence non-overlappingly (including all-idle = `0`, sole-failed = `3`, missing+partial = `1`, clean+missing = `3`), and add a falsifiable doc+precedence unit test in `scripts/tests/test_lsp_diagnostics.py`. Done when: `python -m unittest scripts.tests.test_lsp_diagnostics -v` and `python scripts/todo-graph.py validate` exit 0.
 
 - [x] Update `scripts/lsp-diagnostics.py:19-24` and `docs/language-servers.md:52-61` (keeping every table row `<= 120` chars) so exit `0` explicitly covers every requested server with matching files finishing cleanly plus all-idle runs (no matching files), exit `1` covers threshold diagnostics or any `failed`/`partial` alongside another server (including `missing` + `partial`), and exit `3` covers all requested servers `missing`/`skipped`/`failed` (including a sole init failure) or any `missing`/`skipped` with no `1` condition; add a falsifiable unit test `test_exit_code_docs_match_precedence_and_idle_rule` in `scripts/tests/test_lsp_diagnostics.py` reading both documents and exercising all five `exit_code()` cases. Done when: `python -m unittest scripts.tests.test_lsp_diagnostics -k test_missing_skipped_failed_and_partial_servers_set_the_exit -k test_no_file_of_any_servers_kind_is_a_pass_that_says_so -k test_exit_code_docs_match_precedence_and_idle_rule -v` and `python scripts/todo-graph.py validate` exit 0. Cheaper substitute: leaving `docs/language-servers.md:54` at "Every server finished", leaving exit `3` overlapping all-idle, or testing runtime exit codes without verifying both documents.
-- [ ] Commit: `docs: align lsp-diagnostics exit 0/1/3 docs with exit_code precedence`
+- [x] Commit: `docs: align lsp-diagnostics exit 0/1/3 docs with exit_code precedence`
 
 **Test checkpoint:** `python -m unittest scripts.tests.test_lsp_diagnostics -k test_missing_skipped_failed_and_partial_servers_set_the_exit -k test_no_file_of_any_servers_kind_is_a_pass_that_says_so -k test_exit_code_docs_match_precedence_and_idle_rule -v` and `python scripts/todo-graph.py validate` exit 0, with `scripts/lsp-diagnostics.py:19-24` and `docs/language-servers.md:52-61` quoted and verified against `exit_code()`.
+
+> **Verified:** 2026-12-06 | §13 | 644ff468cd93f56727df2d1af844dc877a233519
+> **Review:** `docs/reviews/d00-t01-s13.json`
 
 ## 14. Elevated RegStudio Smoke Proof
 
