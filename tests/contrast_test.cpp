@@ -180,10 +180,19 @@ TEST_CASE("StatusBar notification text meets 4.5:1 floor on tinted pill in both 
             const int w = 480;
             const int h = rui::Dpi::Scale(rui::StatusBar::BASE_HEIGHT, 96);
             sb.Resize(0, 0, w, h);
-            // Populate and hover the right segment behind the notification toast (toastX = w * 0.60 = 288)
-            // to prove underlying segment text/hover cannot lower pill text contrast.
+            // Populate, command-enable, and hover the right segment behind the notification toast
+            // (toastX = w * 0.60 = 288) so the segment highlight is visibly active before notification.
             sb.SetRightText(L"Background segment text");
+            sb.SetSegmentCommand(rui::Segment::Right, 9001);
             SendMessageW(sb.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(w - 40, h / 2));
+            rui::AnimationManager::Instance().Flush();
+
+            const Image preNotif = RenderControlOffscreen(
+                static_cast<UINT>(w), static_cast<UINT>(h),
+                [&](ID2D1RenderTarget* rt) { return sb.RenderTo(rt); });
+            const COLORREF hoveredSegPx = PixelAt(preNotif, static_cast<UINT>(w - 8), static_cast<UINT>(h / 2));
+            REQUIRE(hoveredSegPx != pal.statusBar);
+
             sb.ShowNotification(L"88888", notifyColor, 5000);
             rui::AnimationManager::Instance().Flush();
 
