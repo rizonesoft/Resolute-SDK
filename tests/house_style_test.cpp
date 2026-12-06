@@ -29,9 +29,9 @@
 
 namespace {
 
-// Every token the contract is required to cover, and the constant that owns it.
-// Adding a constant to a control without adding it here leaves it uncovered,
-// which the coverage test below catches.
+// Every token the contract is required to cover, mapped to the header constant
+// that owns it. Adding a constant to Tokens() without listing it in contract.md
+// (or listing an unknown constant in contract.md) fails the coverage tests below.
 const std::map<std::string, int>& Tokens() {
     static const std::map<std::string, int> tokens = {
         {"Sidebar::BASE_WIDTH",           rui::Sidebar::BASE_WIDTH},
@@ -110,7 +110,7 @@ bool TryParseStrictInt(const std::string& raw, int& out) {
 // cannot slip past the parser silently.
 ParsedContract ParseContractStream(std::istream& input) {
     ParsedContract result;
-    const std::regex row(R"(^\|[^|]*\|([^|]*)\|\s*`([A-Za-z]+::[A-Z_]+)`\s*\|)");
+    const std::regex row(R"(^\s*\|?[^|]*\|([^|]*)\|\s*`([A-Za-z]+::[A-Z_]+)`\s*\|?\s*$)");
     std::string line;
     int lineNo = 0;
     while (std::getline(input, line)) {
@@ -211,14 +211,16 @@ TEST_CASE("The contract names no token the code does not have", "[ui][housestyle
 
 TEST_CASE("House-style contract parser rejects duplicate symbol rows", "[ui][housestyle]") {
     std::istringstream fixture(
-        "| Width | 999 | `Sidebar::BASE_WIDTH` |\n"
-        "| Width | 200 | `Sidebar::BASE_WIDTH` |\n");
+        "| Width | 999 | `Sidebar::BASE_WIDTH`\n"
+        "| Width | 200 | `Sidebar::BASE_WIDTH` |\n"
+        "Height | 41 | `Toolbar::BASE_HEIGHT`\n"
+        "| Height | 40 | `Toolbar::BASE_HEIGHT` |\n");
     const auto parsed = ParseContractStream(fixture);
     const std::string summary = JoinErrors(parsed.errors);
     CAPTURE(summary);
-    REQUIRE_FALSE(parsed.errors.empty());
-    CHECK(summary.find("Sidebar::BASE_WIDTH") != std::string::npos);
-    CHECK(summary.find("lines 1 and 2") != std::string::npos);
+    REQUIRE(parsed.errors.size() >= 2);
+    CHECK(summary.find("duplicate symbol Sidebar::BASE_WIDTH on lines 1 and 2") != std::string::npos);
+    CHECK(summary.find("duplicate symbol Toolbar::BASE_HEIGHT on lines 3 and 4") != std::string::npos);
 }
 
 TEST_CASE("House-style contract parser rejects malformed value rows", "[ui][housestyle]") {
