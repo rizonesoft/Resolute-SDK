@@ -5,6 +5,7 @@
 // to a shared 60fps timer.
 
 #include <windows.h>
+#include <atomic>
 #include <cstdint>
 #include <cmath>
 #include <functional>
@@ -102,20 +103,28 @@ struct RESUI_API Animation {
     // between the update and the completion (D00 T02 §7).
     bool Step(float dt) {
         if (finished) return false;
+        if (dt < 0.0f) dt = 0.0f;
+        const float effDelay = delay < 0.0f ? 0.0f : delay;
         elapsed += dt;
 
         // Handle delay
-        if (elapsed < delay) return false;
+        if (elapsed < effDelay) return false;
         started = true;
 
-        float t = (elapsed - delay) / duration;
-        if (t >= 1.0f) {
+        float t = 1.0f;
+        if (duration <= 0.0f) {
             t = 1.0f;
             finished = true;
+        } else {
+            t = (elapsed - effDelay) / duration;
+            if (t >= 1.0f) {
+                t = 1.0f;
+                finished = true;
+            }
         }
 
         progress = t;
-        float easedT = easing(t);
+        const float easedT = easing ? easing(t) : ease::Linear(t);
         current = from + (to - from) * easedT;
         return true;
     }
@@ -200,12 +209,20 @@ public:
     // Number of active animations
     int Count() const;
 
+    // UI-thread affinity diagnostics (Audit #10)
+    DWORD    UiThreadId() const;
+    uint64_t WrongThreadRejectCount() const;
+    void     ResetWrongThreadRejectCount();
+
 private:
     AnimationManager() = default;
 
     void OnTick();
     void TickAll(float dt);
     bool Dropped(const Animation& a) const;
+    bool EnsureUiThread(bool bindIfUnset);
+    int  ComputeCountOnUiThread() const;
+    void SyncLiveCount();
 
     static void CALLBACK TimerCallback(HWND hwnd, UINT msg, UINT_PTR id, DWORD time);
 
@@ -220,10 +237,18 @@ private:
     // cancels an animation never reshapes the vector being iterated;
     // cancellations made during the tick are recorded here and honored
     // before any later callback runs (D00 T02 §7).
-    bool                     m_ticking    = false;
-    bool                     m_cancelAll  = false;
-    std::vector<uint32_t>    m_cancelledIds;
-    std::vector<const void*> m_deadOwners;
+    const std::vector<Animation>* m_activeTicking    = nullptr;
+    const std::vector<Animation>* m_activeKept       = nullptr;
+    size_t                        m_activeIndex      = 0;
+    bool                          m_ticking          = false;
+    bool                          m_cancelAll        = false;
+    bool                          m_activeInComplete = false;
+    std::vector<uint32_t>         m_cancelledIds;
+    std::vector<const void*>      m_deadOwners;
+
+    std::atomic<DWORD>            m_uiThreadId{0};
+    std::atomic<int>              m_liveCount{0};
+    std::atomic<uint64_t>         m_wrongThreadRejects{0};
 
     static constexpr UINT kFrameInterval = 16; // ~60fps
 };

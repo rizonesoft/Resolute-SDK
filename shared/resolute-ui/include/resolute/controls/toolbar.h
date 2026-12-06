@@ -6,6 +6,8 @@
 #include <windows.h>
 #include <wrl/client.h>
 #include <d2d1.h>
+#include <memory>
+#include <utility>
 #include "../export.h"
 #include "../dpi.h"
 #include "../theme.h"
@@ -40,7 +42,10 @@ class RESUI_API Toolbar {
 public:
     // Cancels every animation whose callbacks reach this control, so
     // none runs against it after teardown (D00 T02 §7).
+    Toolbar() = default;
     ~Toolbar();
+    Toolbar(const Toolbar&) = delete;
+    Toolbar& operator=(const Toolbar&) = delete;
     static constexpr int BASE_HEIGHT    = 40;
     static constexpr int BASE_FONT_SIZE = 13;
     static constexpr int BASE_ICON_SIZE = 16;
@@ -64,7 +69,20 @@ public:
     D2D1_RECT_F OverflowRect(float totalWidth) const;
     void UpdateDpi(int dpi);
 
+    // Diagnostics & test hooks (Audit #2, #18, #20)
+    int PressedIndex() const { return m_pressed; }
+    struct OverflowMenuTestHooks {
+        bool failPopupAppend = false;
+        int  submenuDestroyCount = 0;
+    };
+    using ModalChoiceFn = WORD (*)(HWND hwnd, bool isOverflow);
+    static void SetOverflowMenuTestHooks(OverflowMenuTestHooks* hooks);
+    static void SetModalChoiceHookForTest(ModalChoiceFn fn);
+
 private:
+    std::shared_ptr<bool> m_windowAlive;
+    static OverflowMenuTestHooks* s_overflowMenuHooks;
+    static ModalChoiceFn          s_modalChoiceHook;
     // ── Item Model ──────────────────────────────────────────
     enum class ItemKind : uint8_t {
         Button,       // regular clickable button (icon ± label)

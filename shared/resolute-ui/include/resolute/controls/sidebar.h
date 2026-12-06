@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 #include <d2d1.h>
 #include <commctrl.h>
+#include <memory>
 #include <string>
 #include <vector>
 #include "../export.h"
@@ -49,6 +50,8 @@ public:
     // Cancels every animation whose callbacks reach this control, so
     // none runs against it after teardown (D00 T02 §7).
     ~Sidebar();
+    Sidebar(const Sidebar&) = delete;
+    Sidebar& operator=(const Sidebar&) = delete;
     static constexpr int BASE_WIDTH       = 200;
     static constexpr int BASE_ITEM_HEIGHT = 40;
     static constexpr int BASE_PADDING_X   = 16;
@@ -104,9 +107,17 @@ public:
     RECT ItemScreenRect(int idx) const;
     void SelectAndNotify(int idx);
 
+    // Test-only hooks for Audit #12 (nullable DirectWrite factory / badge format).
+    using BadgeDWriteFactoryFn = IDWriteFactory* (*)();
+    using BadgeTextFormatFn    = ComPtr<IDWriteTextFormat> (*)(int dpi);
+    static void SetBadgeDWriteHooksForTest(BadgeDWriteFactoryFn factoryFn, BadgeTextFormatFn formatFn);
+
 private:
     friend class SidebarUiaProvider;
-    SidebarUiaProvider* m_uiaProvider = nullptr;
+    SidebarUiaProvider*   m_uiaProvider = nullptr;
+    std::shared_ptr<bool> m_windowAlive;
+    static BadgeDWriteFactoryFn s_badgeDWriteFactoryHook;
+    static BadgeTextFormatFn    s_badgeTextFormatHook;
     HWND m_hwnd     = nullptr;
     HWND m_parent   = nullptr;
     HWND m_tooltip  = nullptr;

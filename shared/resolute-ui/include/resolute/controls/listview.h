@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 #include <d2d1.h>
 #include <dwrite.h>
+#include <memory>
 #include <string>
 #include <vector>
 #include <functional>
@@ -56,7 +57,10 @@ class RESUI_API ListView {
 public:
     // Cancels every animation whose callbacks reach this control, so
     // none runs against it after teardown (D00 T02 §7).
+    ListView() = default;
     ~ListView();
+    ListView(const ListView&) = delete;
+    ListView& operator=(const ListView&) = delete;
     // ── Layout Constants (unscaled) ─────────────────────────
     static constexpr int BASE_ROW_HEIGHT       = 28;
     static constexpr int BASE_HEADER_HEIGHT    = 32;
@@ -118,7 +122,23 @@ public:
     // ── Fallback Icon ───────────────────────────────────────
     void SetFallbackIcon(HICON icon);
 
+    // ── Diagnostics & Safety Helpers (Audit #7, #13) ────────
+    float ScrollY() const { return m_scrollY; }
+    bool  IsResizingColumn() const { return m_resizingCol >= 0; }
+    bool  IsScrollbarDragging() const { return m_scrollbarDragging; }
+    static bool ComputeIconBufferLayout(int w, int h, size_t& outPixels, size_t& outBytes, UINT32& outPitch);
+
+    struct IconConvertTestHooks {
+        bool failGetDIBits = false;
+        bool throwOnAlloc  = false;
+        int  dcReleaseCount = 0;
+        int  bmpDeleteCount = 0;
+    };
+    static void SetIconConvertTestHooks(IconConvertTestHooks* hooks);
+
 private:
+    std::shared_ptr<bool> m_windowAlive;
+    static IconConvertTestHooks* s_iconHooks;
     HWND m_hwnd     = nullptr;
     HWND m_parent   = nullptr;
     int  m_id       = 0;

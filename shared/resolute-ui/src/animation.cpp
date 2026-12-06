@@ -8,8 +8,73 @@ AnimationManager& AnimationManager::Instance() {
     return instance;
 }
 
+// ── UI-Thread Affinity (Audit #10) ──────────────────────────
+bool AnimationManager::EnsureUiThread(bool bindIfUnset) {
+    const DWORD tid = GetCurrentThreadId();
+    DWORD expected = m_uiThreadId.load(std::memory_order_acquire);
+    if (expected == 0) {
+        if (!bindIfUnset) return true;
+        if (m_uiThreadId.compare_exchange_strong(expected, tid, std::memory_order_acq_rel)) {
+            return true;
+        }
+    }
+    if (expected == tid) return true;
+    m_wrongThreadRejects.fetch_add(1, std::memory_order_relaxed);
+    return false;
+}
+
+DWORD AnimationManager::UiThreadId() const {
+    return m_uiThreadId.load(std::memory_order_acquire);
+}
+
+uint64_t AnimationManager::WrongThreadRejectCount() const {
+    return m_wrongThreadRejects.load(std::memory_order_relaxed);
+}
+
+void AnimationManager::ResetWrongThreadRejectCount() {
+    m_wrongThreadRejects.store(0, std::memory_order_relaxed);
+}
+
+int AnimationManager::ComputeCountOnUiThread() const {
+    if (!m_ticking) {
+        return static_cast<int>(m_animations.size());
+    }
+    int count = 0;
+    if (m_activeKept) {
+        for (const auto& a : *m_activeKept) {
+            if (!Dropped(a)) ++count;
+        }
+    }
+    if (m_activeTicking) {
+        const size_t n = m_activeTicking->size();
+        if (!m_activeInComplete && m_activeIndex < n) {
+            const auto& cur = (*m_activeTicking)[m_activeIndex];
+            if (!cur.finished && !Dropped(cur)) ++count;
+        }
+        for (size_t j = m_activeIndex + 1u; j < n; ++j) {
+            if (!Dropped((*m_activeTicking)[j])) ++count;
+        }
+    }
+    for (const auto& added : m_animations) {
+        if (!Dropped(added)) ++count;
+    }
+    return count;
+}
+
+void AnimationManager::SyncLiveCount() {
+    m_liveCount.store(ComputeCountOnUiThread(), std::memory_order_release);
+}
+
 // ── Timer ───────────────────────────────────────────────────
 void AnimationManager::Start(HWND hostWindow) {
+    if (hostWindow && IsWindow(hostWindow)) {
+        const DWORD hostTid = GetWindowThreadProcessId(hostWindow, nullptr);
+        if (hostTid != 0 && hostTid != GetCurrentThreadId()) {
+            m_wrongThreadRejects.fetch_add(1, std::memory_order_relaxed);
+            return;
+        }
+    }
+    if (!EnsureUiThread(true)) return;
     if (m_running) return;
     m_hostWindow = hostWindow;
     m_lastTick   = GetTickCount();
@@ -18,13 +83,19 @@ void AnimationManager::Start(HWND hostWindow) {
 }
 
 void AnimationManager::Stop() {
+    if (!EnsureUiThread(false)) return;
     if (m_running) {
         KillTimer(m_hostWindow, m_timerId);
         m_timerId = 0;
         m_running = false;
     }
     m_animations.clear();
-    if (m_ticking) m_cancelAll = true;
+    if (m_ticking) {
+        m_cancelAll = true;
+    } else {
+        m_uiThreadId.store(0, std::memory_order_release);
+    }
+    SyncLiveCount();
 }
 
 void CALLBACK AnimationManager::TimerCallback(HWND, UINT, UINT_PTR, DWORD) {
@@ -32,6 +103,7 @@ void CALLBACK AnimationManager::TimerCallback(HWND, UINT, UINT_PTR, DWORD) {
 }
 
 void AnimationManager::OnTick() {
+    if (!EnsureUiThread(false)) return;
     // A callback that pumps a nested message loop can dispatch another
     // timer tick; it is skipped, so it cannot clear this frame's
     // cancellations mid-frame (panel round 1 of the D00 T02 §7 review).
@@ -53,8 +125,15 @@ void AnimationManager::TickAll(float dt) {
     // and skip every later callback of the frame.
     std::vector<Animation> ticking;
     ticking.swap(m_animations);
-    m_ticking   = true;
-    m_cancelAll = false;
+    std::vector<Animation> kept;
+    kept.reserve(ticking.size());
+
+    m_activeTicking    = &ticking;
+    m_activeKept       = &kept;
+    m_activeIndex      = 0;
+    m_activeInComplete = false;
+    m_ticking          = true;
+    m_cancelAll        = false;
     m_cancelledIds.clear();
     m_deadOwners.clear();
 
@@ -63,32 +142,45 @@ void AnimationManager::TickAll(float dt) {
         bool active = true;
         ~TickScopeGuard() {
             if (active) {
-                self->m_ticking = false;
+                self->m_ticking          = false;
+                self->m_activeTicking    = nullptr;
+                self->m_activeKept       = nullptr;
+                self->m_activeIndex      = 0;
+                self->m_activeInComplete = false;
                 self->m_cancelledIds.clear();
                 self->m_deadOwners.clear();
-                self->m_cancelAll = false;
+                self->m_cancelAll        = false;
+                self->SyncLiveCount();
             }
         }
     } tickGuard{this};
 
-    std::vector<Animation> kept;
-    kept.reserve(ticking.size());
-    for (auto& anim : ticking) {
+    for (size_t i = 0; i < ticking.size(); ++i) {
+        m_activeIndex      = i;
+        m_activeInComplete = false;
+        auto& anim         = ticking[i];
         if (Dropped(anim)) continue;
         if (anim.Step(dt)) {
+            SyncLiveCount();
             if (anim.onUpdate) anim.onUpdate(anim.current, anim);
             // The update may have torn its own owner down: its completion
             // must not run against it (independent review of D00 T02 §7).
             if (Dropped(anim)) continue;
             if (anim.finished) {
+                m_activeInComplete = true;
+                SyncLiveCount();
                 if (anim.onComplete) anim.onComplete();
                 continue;
             }
         }
         kept.push_back(std::move(anim));
     }
-    tickGuard.active = false;
-    m_ticking = false;
+    tickGuard.active   = false;
+    m_ticking          = false;
+    m_activeTicking    = nullptr;
+    m_activeKept       = nullptr;
+    m_activeIndex      = 0;
+    m_activeInComplete = false;
 
     // A callback later in the frame may have cancelled an animation that
     // already ticked and was kept: filter against the frame's final
@@ -101,6 +193,7 @@ void AnimationManager::TickAll(float dt) {
     m_cancelledIds.clear();
     m_deadOwners.clear();
     m_cancelAll = false;
+    SyncLiveCount();
 }
 
 bool AnimationManager::Dropped(const Animation& a) const {
@@ -111,10 +204,14 @@ bool AnimationManager::Dropped(const Animation& a) const {
 
 // ── Add / Animate ───────────────────────────────────────────
 uint32_t AnimationManager::Add(Animation anim) {
+    if (!EnsureUiThread(true)) return 0;
+    if (!anim.easing) anim.easing = ease::Linear;
+    if (anim.delay < 0.0f) anim.delay = 0.0f;
     const uint32_t id = m_nextId++;
     anim.id      = id;
     anim.current = anim.from;
     m_animations.push_back(std::move(anim));
+    SyncLiveCount();
     return id;
 }
 
@@ -191,30 +288,37 @@ void AnimationManager::AnimateStaggeredFor(
 
 // ── Cancel ──────────────────────────────────────────────────
 void AnimationManager::Cancel(uint32_t id) {
+    if (!EnsureUiThread(false)) return;
     if (m_ticking) m_cancelledIds.push_back(id);
     m_animations.erase(
         std::remove_if(m_animations.begin(), m_animations.end(),
             [id](const Animation& a) { return a.id == id; }),
         m_animations.end()
     );
+    SyncLiveCount();
 }
 
 void AnimationManager::CancelAll() {
+    if (!EnsureUiThread(false)) return;
     if (m_ticking) m_cancelAll = true;
     m_animations.clear();
+    SyncLiveCount();
 }
 
 void AnimationManager::CancelOwner(const void* owner) {
     if (!owner) return;
+    if (!EnsureUiThread(false)) return;
     if (m_ticking) m_deadOwners.push_back(owner);
     m_animations.erase(
         std::remove_if(m_animations.begin(), m_animations.end(),
             [owner](const Animation& a) { return a.owner == owner; }),
         m_animations.end()
     );
+    SyncLiveCount();
 }
 
 int AnimationManager::Flush(int maxPasses) {
+    if (!EnsureUiThread(false)) return Count();
     if (m_ticking) return Count();
     for (int pass = 0; pass < maxPasses && !m_animations.empty(); ++pass)
         TickAll(1.0e9f);  // longer than any duration and delay
@@ -223,11 +327,15 @@ int AnimationManager::Flush(int maxPasses) {
 
 // ── Queries ─────────────────────────────────────────────────
 bool AnimationManager::IsAnimating() const {
-    return !m_animations.empty();
+    return Count() > 0;
 }
 
 int AnimationManager::Count() const {
-    return static_cast<int>(m_animations.size());
+    const DWORD uiTid = m_uiThreadId.load(std::memory_order_acquire);
+    if (uiTid == 0 || uiTid == GetCurrentThreadId()) {
+        return ComputeCountOnUiThread();
+    }
+    return m_liveCount.load(std::memory_order_acquire);
 }
 
 } // namespace rui

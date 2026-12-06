@@ -7,7 +7,39 @@
 
 namespace rui {
 
-Toolbar::~Toolbar() { AnimationManager::Instance().CancelOwner(this); }
+Toolbar::OverflowMenuTestHooks* Toolbar::s_overflowMenuHooks = nullptr;
+Toolbar::ModalChoiceFn          Toolbar::s_modalChoiceHook   = nullptr;
+
+void Toolbar::SetOverflowMenuTestHooks(OverflowMenuTestHooks* hooks) {
+    s_overflowMenuHooks = hooks;
+}
+
+void Toolbar::SetModalChoiceHookForTest(ModalChoiceFn fn) {
+    s_modalChoiceHook = fn;
+}
+
+Toolbar::~Toolbar() {
+    if (m_windowAlive) {
+        *m_windowAlive = false;
+        m_windowAlive.reset();
+    }
+    AnimationManager::Instance().CancelOwner(this);
+    if (m_hwnd) {
+        HWND h = m_hwnd;
+        m_hwnd = nullptr;
+        if (m_tooltipTimer) {
+            KillTimer(h, m_tooltipTimer);
+            m_tooltipTimer = 0;
+        }
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        if (IsWindow(h)) {
+            DestroyWindow(h);
+        }
+    }
+    ReleaseDeviceResources();
+    m_hwndRt.Reset();
+    m_rt.Reset();
+}
 
 // ── Accessors ───────────────────────────────────────────────
 int  Toolbar::ScaledHeight() const { return Dpi::Scale(BASE_HEIGHT, m_dpi); }
@@ -36,6 +68,20 @@ const char* Toolbar::CurrentThemeIcon() const {
 
 // ── Create ──────────────────────────────────────────────────
 void Toolbar::Create(HWND parent, HINSTANCE hInst, int id) {
+    if (m_windowAlive) {
+        *m_windowAlive = false;
+    }
+    if (m_hwnd) {
+        HWND old = m_hwnd;
+        m_hwnd = nullptr;
+        if (m_tooltipTimer) {
+            KillTimer(old, m_tooltipTimer);
+            m_tooltipTimer = 0;
+        }
+        SetWindowLongPtrW(old, GWLP_USERDATA, 0);
+        if (IsWindow(old)) DestroyWindow(old);
+    }
+    m_windowAlive = std::make_shared<bool>(true);
     m_parent = parent;
 
     for (int i = 0; i < kItemCount; i++) {
@@ -190,9 +236,16 @@ HMENU Toolbar::BuildOverflowMenu() const {
             // A dropdown keeps its choices: its own id is not a command
             // anything handles (independent review of D00 T02 §9).
             HMENU sub = CreatePopupMenu();
+            if (!sub) continue;
             for (int k = 0; k < kItems[i].choiceCount; k++)
                 AppendMenuW(sub, MF_STRING, kItems[i].choices[k].id, kItems[i].choices[k].label);
-            AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sub), label);
+            const BOOL attached = (s_overflowMenuHooks && s_overflowMenuHooks->failPopupAppend)
+                ? FALSE
+                : AppendMenuW(menu, MF_POPUP, reinterpret_cast<UINT_PTR>(sub), label);
+            if (!attached) {
+                DestroyMenu(sub);
+                if (s_overflowMenuHooks) ++s_overflowMenuHooks->submenuDestroyCount;
+            }
             continue;
         }
         AppendMenuW(menu, MF_STRING, kItems[i].id, label);
@@ -667,12 +720,15 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     case WM_LBUTTONUP: {
+        const auto alive = self->m_windowAlive;
         if (self->m_pressed >= 0 || self->m_pressed == -2) {
             int pressedIdx = self->m_pressed;
 
             // Overflow button: show popup with hidden items if still overflowing;
             // if a resize cleared overflow during capture, cancel the press without indexing m_pressScale[-2].
             if (pressedIdx == -2) {
+                self->m_pressed = -1;
+                if (GetCapture() == hwnd) ReleaseCapture();
                 if (self->m_overflowStart >= 0) {
                     RECT rc;
                     GetClientRect(hwnd, &rc);
@@ -681,23 +737,28 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     POINT pt = { static_cast<LONG>(overRc.left),
                         static_cast<LONG>(static_cast<float>(self->Height())) };
                     ClientToScreen(hwnd, &pt);
-                    WORD choiceId = static_cast<WORD>(TrackPopupMenu(hMenu,
-                        TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
-                        pt.x, pt.y, 0, hwnd, nullptr));
-                    DestroyMenu(hMenu);
+                    WORD choiceId = 0;
+                    if (Toolbar::s_modalChoiceHook) {
+                        choiceId = Toolbar::s_modalChoiceHook(hwnd, true);
+                    } else if (hMenu) {
+                        choiceId = static_cast<WORD>(TrackPopupMenu(hMenu,
+                            TPM_RETURNCMD | TPM_NONOTIFY | TPM_LEFTALIGN | TPM_TOPALIGN,
+                            pt.x, pt.y, 0, hwnd, nullptr));
+                    }
+                    if (hMenu) DestroyMenu(hMenu);
+                    if (!alive || !*alive) return 0;
                     if (choiceId) {
                         SendMessageW(self->m_parent, WM_COMMAND,
                             MAKEWPARAM(choiceId, 0), reinterpret_cast<LPARAM>(hwnd));
+                        if (!alive || !*alive) return 0;
                     }
                 }
-                self->m_pressed = -1;
-                ReleaseCapture();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
             if (pressedIdx < 0 || pressedIdx >= kItemCount) {
                 self->m_pressed = -1;
-                ReleaseCapture();
+                if (GetCapture() == hwnd) ReleaseCapture();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
@@ -713,6 +774,9 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             GetClientRect(hwnd, &rc);
             int idx = self->HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), static_cast<float>(rc.right));
 
+            self->m_pressed = -1;
+            if (GetCapture() == hwnd) ReleaseCapture();
+
             if (idx == pressedIdx) {
                 const auto& item = kItems[idx];
 
@@ -721,12 +785,14 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     auto btnRc = self->ItemRect(idx, static_cast<float>(rc.right));
                     POINT pt = { static_cast<LONG>(btnRc.left), static_cast<LONG>(btnRc.bottom) };
                     ClientToScreen(hwnd, &pt);
-                    ReleaseCapture();  // must release BEFORE popup — otherwise toolbar eats mouse
-                    WORD choiceId = PopupMenu::Show(hwnd, pt,
-                        item.choices, item.choiceCount, self->m_dpi);
+                    WORD choiceId = Toolbar::s_modalChoiceHook
+                        ? Toolbar::s_modalChoiceHook(hwnd, false)
+                        : PopupMenu::Show(hwnd, pt, item.choices, item.choiceCount, self->m_dpi);
+                    if (!alive || !*alive) return 0;
                     if (choiceId) {
                         SendMessageW(self->m_parent, WM_COMMAND,
                             MAKEWPARAM(choiceId, 0), reinterpret_cast<LPARAM>(hwnd));
+                        if (!alive || !*alive) return 0;
                     }
                 } else {
                     if (item.id == IDC_TB_REFRESH) {
@@ -743,19 +809,34 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                             RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
                         SendMessageW(self->m_parent, WM_COMMAND,
                             MAKEWPARAM(item.id, 0), reinterpret_cast<LPARAM>(hwnd));
+                        if (!alive || !*alive) return 0;
                     } else {
                         SendMessageW(self->m_parent, WM_COMMAND,
                             MAKEWPARAM(item.id, 0), reinterpret_cast<LPARAM>(hwnd));
+                        if (!alive || !*alive) return 0;
                     }
                 }
             }
 
-            self->m_pressed = -1;
-            ReleaseCapture();
             InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
     }
+
+    case WM_CAPTURECHANGED:
+        self->m_pressed = -1;
+        for (float& s : self->m_pressScale) s = 1.0f;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+
+    case WM_CANCELMODE:
+        self->m_pressed = -1;
+        for (float& s : self->m_pressScale) s = 1.0f;
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_MOUSEMOVE: {
         RECT rc;
@@ -854,10 +935,12 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case VK_SPACE:
             if (self->m_focused >= 0 && self->m_focused < kItemCount &&
                 kItems[self->m_focused].kind != ItemKind::Separator) {
+                const auto alive = self->m_windowAlive;
                 const auto& item = kItems[self->m_focused];
 
                 SendMessageW(self->m_parent, WM_COMMAND,
                     MAKEWPARAM(item.id, 0), reinterpret_cast<LPARAM>(hwnd));
+                if (!alive || !*alive) return 0;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             return 0;
@@ -883,6 +966,23 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
     }
 
     // WM_MEASUREITEM / WM_DRAWITEM no longer needed — custom PopupMenu renders via D2D
+
+    case WM_NCDESTROY:
+        if (self->m_windowAlive) {
+            *self->m_windowAlive = false;
+            self->m_windowAlive.reset();
+        }
+        AnimationManager::Instance().CancelOwner(self);
+        if (self->m_tooltipTimer) {
+            KillTimer(hwnd, self->m_tooltipTimer);
+            self->m_tooltipTimer = 0;
+        }
+        self->ReleaseDeviceResources();
+        self->m_hwndRt.Reset();
+        self->m_rt.Reset();
+        self->m_hwnd = nullptr;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_ERASEBKGND:
         return 1;

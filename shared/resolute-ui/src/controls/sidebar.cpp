@@ -351,10 +351,17 @@ HRESULT STDMETHODCALLTYPE SidebarItemUiaProvider::Navigate(NavigateDirection dir
 }
 }  // namespace
 
-Sidebar::ReducedMotionQueryFn Sidebar::s_reducedMotionHook = nullptr;
+Sidebar::ReducedMotionQueryFn Sidebar::s_reducedMotionHook      = nullptr;
+Sidebar::BadgeDWriteFactoryFn Sidebar::s_badgeDWriteFactoryHook = nullptr;
+Sidebar::BadgeTextFormatFn    Sidebar::s_badgeTextFormatHook    = nullptr;
 
 void Sidebar::SetReducedMotionQueryHook(ReducedMotionQueryFn hook) {
     s_reducedMotionHook = hook;
+}
+
+void Sidebar::SetBadgeDWriteHooksForTest(BadgeDWriteFactoryFn factoryFn, BadgeTextFormatFn formatFn) {
+    s_badgeDWriteFactoryHook = factoryFn;
+    s_badgeTextFormatHook    = formatFn;
 }
 
 bool Sidebar::IsReducedMotion() {
@@ -371,12 +378,31 @@ Sidebar::Sidebar() {
 }
 
 Sidebar::~Sidebar() {
+    if (m_windowAlive) {
+        *m_windowAlive = false;
+        m_windowAlive.reset();
+    }
     AnimationManager::Instance().CancelOwner(this);
     if (m_uiaProvider) {
         m_uiaProvider->Disconnect();
         m_uiaProvider->Release();
         m_uiaProvider = nullptr;
     }
+    if (m_tooltip) {
+        DestroyWindow(m_tooltip);
+        m_tooltip = nullptr;
+    }
+    if (m_hwnd) {
+        HWND h = m_hwnd;
+        m_hwnd = nullptr;
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        if (IsWindow(h)) {
+            DestroyWindow(h);
+        }
+    }
+    ReleaseDeviceResources();
+    m_hwndRt.Reset();
+    m_rt.Reset();
 }
 
 RECT Sidebar::ItemScreenRect(int idx) const {
@@ -398,11 +424,15 @@ RECT Sidebar::ItemScreenRect(int idx) const {
 
 void Sidebar::SelectAndNotify(int idx) {
     if (idx < 0 || idx >= static_cast<int>(m_items.size())) return;
+    const auto alive = m_windowAlive;
     Select(idx);
     if (m_parent && m_hwnd) {
         const WORD ctrlId = static_cast<WORD>(GetWindowLongPtrW(m_hwnd, GWLP_ID));
-        SendMessageW(m_parent, WM_COMMAND, MAKEWPARAM(ctrlId, static_cast<WORD>(idx)),
-                     reinterpret_cast<LPARAM>(m_hwnd));
+        HWND h = m_hwnd;
+        HWND p = m_parent;
+        SendMessageW(p, WM_COMMAND, MAKEWPARAM(ctrlId, static_cast<WORD>(idx)),
+                     reinterpret_cast<LPARAM>(h));
+        if (alive && !*alive) return;
     }
 }
 
@@ -541,6 +571,16 @@ void Sidebar::ApplyFilter() {
 
 // ── Create ──────────────────────────────────────────────────
 void Sidebar::Create(HWND parent, HINSTANCE hInst, int id) {
+    if (m_windowAlive) {
+        *m_windowAlive = false;
+    }
+    if (m_hwnd) {
+        HWND old = m_hwnd;
+        m_hwnd = nullptr;
+        SetWindowLongPtrW(old, GWLP_USERDATA, 0);
+        if (IsWindow(old)) DestroyWindow(old);
+    }
+    m_windowAlive = std::make_shared<bool>(true);
     m_parent = parent;
 
     const size_t n = m_items.size();
@@ -1013,61 +1053,71 @@ void Sidebar::OnPaint() {
 
             // Badge pill (right-aligned)
             if (m_badgeCounts[i] > 0) {
-                wchar_t badge[16];
-                int badgeLen = swprintf(badge, 16, L"%d", m_badgeCounts[i]);
-                auto badgeFmt = Typography::Format(TypeStyle::Caption, FontWeight::Medium, m_dpi);
+                IDWriteFactory* dwrite = s_badgeDWriteFactoryHook
+                    ? s_badgeDWriteFactoryHook()
+                    : RenderContext::DWrite();
+                auto badgeFmt = s_badgeTextFormatHook
+                    ? s_badgeTextFormatHook(m_dpi)
+                    : Typography::Format(TypeStyle::Caption, FontWeight::Medium, m_dpi);
+                if (dwrite && badgeFmt) {
+                    wchar_t badge[16];
+                    int badgeLen = swprintf(badge, 16, L"%d", m_badgeCounts[i]);
 
-                float pillH = Dpi::ScaleF(18.0f, m_dpi);
-                float pillPadX = Dpi::ScaleF(6.0f, m_dpi);
-                float pillMinW = Dpi::ScaleF(22.0f, m_dpi);
-                float pillR = pillH * 0.5f;
+                    float pillH = Dpi::ScaleF(18.0f, m_dpi);
+                    float pillPadX = Dpi::ScaleF(6.0f, m_dpi);
+                    float pillMinW = Dpi::ScaleF(22.0f, m_dpi);
+                    float pillR = pillH * 0.5f;
 
-                // Measure badge text width
-                ComPtr<IDWriteTextLayout> badgeLayout;
-                RenderContext::DWrite()->CreateTextLayout(
-                    badge, badgeLen, badgeFmt.Get(), 100.0f, pillH, &badgeLayout);
-                DWRITE_TEXT_METRICS badgeMetrics{};
-                if (badgeLayout) badgeLayout->GetMetrics(&badgeMetrics);
-                float textW = badgeMetrics.width;
-                float pillW = (std::max)(pillMinW, textW + pillPadX * 2);
+                    // Measure badge text width
+                    ComPtr<IDWriteTextLayout> badgeLayout;
+                    dwrite->CreateTextLayout(
+                        badge, badgeLen, badgeFmt.Get(), 100.0f, pillH, &badgeLayout);
+                    DWRITE_TEXT_METRICS badgeMetrics{};
+                    if (badgeLayout) badgeLayout->GetMetrics(&badgeMetrics);
+                    float textW = badgeMetrics.width;
+                    float pillW = (std::max)(pillMinW, textW + pillPadX * 2);
 
-                float pillRight = size.width - margin - Dpi::ScaleF(10.0f, m_dpi);
-                float pillLeft = pillRight - pillW;
-                float pillTop = (top + bot - pillH) * 0.5f;
+                    float pillRight = size.width - margin - Dpi::ScaleF(10.0f, m_dpi);
+                    float pillLeft = pillRight - pillW;
+                    float pillTop = (top + bot - pillH) * 0.5f;
 
-                D2D1_RECT_F pillRc = D2D1::RectF(pillLeft, pillTop, pillRight, pillTop + pillH);
+                    D2D1_RECT_F pillRc = D2D1::RectF(pillLeft, pillTop, pillRight, pillTop + pillH);
 
-                // Background: subtle accent-tinted pill
-                auto pillBg = ToD2DColor(c.accent);
-                pillBg.a = 0.15f * labelAlpha;
-                ComPtr<ID2D1SolidColorBrush> pillBgBrush;
-                m_rt->CreateSolidColorBrush(pillBg, &pillBgBrush);
-                m_rt->FillRoundedRectangle(
-                    D2D1::RoundedRect(pillRc, pillR, pillR), pillBgBrush.Get());
+                    // Background: subtle accent-tinted pill
+                    auto pillBg = ToD2DColor(c.accent);
+                    pillBg.a = 0.15f * labelAlpha;
+                    ComPtr<ID2D1SolidColorBrush> pillBgBrush;
+                    m_rt->CreateSolidColorBrush(pillBg, &pillBgBrush);
+                    if (pillBgBrush) {
+                        const D2D1_ROUNDED_RECT pillRounded = D2D1::RoundedRect(pillRc, pillR, pillR);
+                        m_rt->FillRoundedRectangle(pillRounded, pillBgBrush.Get());
+                    }
 
-                // Text: contrast-safe accent color (>= 4.5:1 on actual row + tinted pill ground)
-                COLORREF rowBg = c.surface;
-                if (m_hoverAlpha[i] > 0.001f) {
-                    rowBg = Theme::BlendOver(c.surfaceHover, rowBg, m_hoverAlpha[i] * alpha);
+                    // Text: contrast-safe accent color (>= 4.5:1 on actual row + tinted pill ground)
+                    COLORREF rowBg = c.surface;
+                    if (m_hoverAlpha[i] > 0.001f) {
+                        rowBg = Theme::BlendOver(c.surfaceHover, rowBg, m_hoverAlpha[i] * alpha);
+                    }
+                    if (isSelected) {
+                        rowBg = Theme::BlendOver(c.accentSubtle, rowBg, alpha);
+                    }
+                    if (isPressed) {
+                        rowBg = Theme::BlendOver(c.scrim, rowBg, 0.15f * alpha);
+                    }
+                    COLORREF pillGround = Theme::BlendOver(c.accent, rowBg, 0.15f * labelAlpha);
+                    auto pillTextColor = ToD2DColor(Theme::EnsureContrast(c.accent, pillGround, 4.5f));
+                    pillTextColor.a = labelAlpha;
+                    ComPtr<ID2D1SolidColorBrush> pillTextBrush;
+                    m_rt->CreateSolidColorBrush(pillTextColor, &pillTextBrush);
+                    if (pillTextBrush) {
+                        D2D1_RECT_F pillTextRc = D2D1::RectF(
+                            pillLeft, pillTop, pillRight, pillTop + pillH);
+                        badgeFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                        badgeFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                        m_rt->DrawText(badge, badgeLen, badgeFmt.Get(),
+                            pillTextRc, pillTextBrush.Get());
+                    }
                 }
-                if (isSelected) {
-                    rowBg = Theme::BlendOver(c.accentSubtle, rowBg, alpha);
-                }
-                if (isPressed) {
-                    rowBg = Theme::BlendOver(c.scrim, rowBg, 0.15f * alpha);
-                }
-                COLORREF pillGround = Theme::BlendOver(c.accent, rowBg, 0.15f * labelAlpha);
-                auto pillTextColor = ToD2DColor(Theme::EnsureContrast(c.accent, pillGround, 4.5f));
-                pillTextColor.a = labelAlpha;
-                ComPtr<ID2D1SolidColorBrush> pillTextBrush;
-                m_rt->CreateSolidColorBrush(pillTextColor, &pillTextBrush);
-                D2D1_RECT_F pillTextRc = D2D1::RectF(
-                    pillLeft, pillTop, pillRight, pillTop + pillH);
-                // Center text in pill
-                badgeFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                badgeFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                m_rt->DrawText(badge, badgeLen, badgeFmt.Get(),
-                    pillTextRc, pillTextBrush.Get());
             }
         }
         visIdx++;
@@ -1264,6 +1314,7 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_LBUTTONDOWN: {
+        const auto alive = self->m_windowAlive;
         float clickX = static_cast<float>(GET_X_LPARAM(lp));
         float clickY = static_cast<float>(GET_Y_LPARAM(lp));
 
@@ -1313,10 +1364,12 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             SendMessageW(self->m_parent, WM_COMMAND,
                 MAKEWPARAM(GetDlgCtrlID(hwnd), idx),
                 reinterpret_cast<LPARAM>(hwnd));
+            if (!alive || !*alive) return 0;
         }
 
         // Set keyboard focus but don't show focus ring for mouse clicks
         SetFocus(hwnd);
+        if (!alive || !*alive) return 0;
         self->m_kbFocus = false;  // mouse click, not keyboard nav
         self->m_focused = idx >= 0 ? idx : self->m_focused;
         return 0;
@@ -1379,13 +1432,35 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         self->m_dragSrc = -1;
         self->m_dragTarget = -1;
-        ReleaseCapture();
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
 
+    case WM_CAPTURECHANGED:
+        self->m_pressed    = -1;
+        self->m_dragging   = false;
+        self->m_dragSrc    = -1;
+        self->m_dragTarget = -1;
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return 0;
+
+    case WM_CANCELMODE:
+        self->m_pressed    = -1;
+        self->m_dragging   = false;
+        self->m_dragSrc    = -1;
+        self->m_dragTarget = -1;
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return DefWindowProcW(hwnd, msg, wp, lp);
+
     case WM_RBUTTONUP: {
         if (!self->m_reorderEnabled) return 0;
+        const auto alive = self->m_windowAlive;
         const int nItems = static_cast<int>(self->m_items.size());
         int mouseY = GET_Y_LPARAM(lp);
         int idx = self->HitTest(mouseY);
@@ -1405,6 +1480,9 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         UINT cmd = TrackPopupMenu(popup, TPM_RETURNCMD | TPM_RIGHTBUTTON,
             pt.x, pt.y, 0, hwnd, nullptr);
         DestroyMenu(popup);
+        if (!alive || !*alive) return 0;
+        const int curCount = static_cast<int>(self->m_items.size());
+        if (idx < 0 || idx >= curCount) return 0;
 
         if (cmd == IDM_CTX_MOVEUP && idx > 0) {
             const size_t curIdx  = static_cast<size_t>(idx);
@@ -1421,7 +1499,7 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             else if (self->m_selected == idx - 1) self->m_selected = idx;
             self->m_selectionY = self->ItemYCenter(self->m_selected);
             self->m_selectionTargetY = self->m_selectionY;
-        } else if (cmd == IDM_CTX_MOVEDOWN && idx < nItems - 1) {
+        } else if (cmd == IDM_CTX_MOVEDOWN && idx < curCount - 1) {
             const size_t curIdx  = static_cast<size_t>(idx);
             const size_t nextIdx = curIdx + 1u;
             std::swap(self->m_items[curIdx], self->m_items[nextIdx]);
@@ -1658,6 +1736,28 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return UiaReturnRawElementProvider(hwnd, wp, lp, self->m_uiaProvider);
         }
         break;
+
+    case WM_NCDESTROY:
+        if (self->m_windowAlive) {
+            *self->m_windowAlive = false;
+            self->m_windowAlive.reset();
+        }
+        AnimationManager::Instance().CancelOwner(self);
+        if (self->m_uiaProvider) {
+            self->m_uiaProvider->Disconnect();
+            self->m_uiaProvider->Release();
+            self->m_uiaProvider = nullptr;
+        }
+        if (self->m_tooltip) {
+            DestroyWindow(self->m_tooltip);
+            self->m_tooltip = nullptr;
+        }
+        self->ReleaseDeviceResources();
+        self->m_hwndRt.Reset();
+        self->m_rt.Reset();
+        self->m_hwnd = nullptr;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_ERASEBKGND:
         return 1;

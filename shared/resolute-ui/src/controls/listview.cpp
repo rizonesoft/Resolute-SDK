@@ -5,10 +5,60 @@
 #include <windowsx.h>
 #include <cmath>
 #include <algorithm>
+#include <limits>
+#include <new>
 
 namespace rui {
 
-ListView::~ListView() { AnimationManager::Instance().CancelOwner(this); }
+ListView::IconConvertTestHooks* ListView::s_iconHooks = nullptr;
+
+void ListView::SetIconConvertTestHooks(IconConvertTestHooks* hooks) {
+    s_iconHooks = hooks;
+}
+
+bool ListView::ComputeIconBufferLayout(int w, int h, size_t& outPixels, size_t& outBytes, UINT32& outPitch) {
+    outPixels = 0;
+    outBytes  = 0;
+    outPitch  = 0;
+    constexpr int kMaxIconDim = 16384;
+    if (w <= 0 || h <= 0 || w > kMaxIconDim || h > kMaxIconDim) return false;
+    const size_t uw = static_cast<size_t>(w);
+    const size_t uh = static_cast<size_t>(h);
+    if (uw > (std::numeric_limits<size_t>::max)() / uh) return false;
+    const size_t pixels = uw * uh;
+    if (pixels > (std::numeric_limits<size_t>::max)() / 4u) return false;
+    const size_t bytes = pixels * 4u;
+    const size_t pitch = uw * 4u;
+    if (pitch > (std::numeric_limits<UINT32>::max)()) return false;
+    outPixels = pixels;
+    outBytes  = bytes;
+    outPitch  = static_cast<UINT32>(pitch);
+    return true;
+}
+
+ListView::~ListView() {
+    if (m_windowAlive) {
+        *m_windowAlive = false;
+        m_windowAlive.reset();
+    }
+    AnimationManager::Instance().CancelOwner(this);
+    if (m_hwnd) {
+        HWND h = m_hwnd;
+        m_hwnd = nullptr;
+        if (m_editClickTimer) {
+            KillTimer(h, m_editClickTimer);
+            m_editClickTimer = 0;
+        }
+        KillTimer(h, 0xAA01);
+        SetWindowLongPtrW(h, GWLP_USERDATA, 0);
+        if (IsWindow(h)) {
+            DestroyWindow(h);
+        }
+    }
+    ReleaseDeviceResources();
+    m_hwndRt.Reset();
+    m_rt.Reset();
+}
 
 // ── Accessors ───────────────────────────────────────────────
 HWND ListView::Handle() const { return m_hwnd; }
@@ -79,6 +129,21 @@ int ListView::GridRows() const {
 
 // ── Create ──────────────────────────────────────────────────
 void ListView::Create(HWND parent, HINSTANCE hInst, int id) {
+    if (m_windowAlive) {
+        *m_windowAlive = false;
+    }
+    if (m_hwnd) {
+        HWND old = m_hwnd;
+        m_hwnd = nullptr;
+        KillTimer(old, 0xAA01);
+        if (m_editClickTimer) {
+            KillTimer(old, m_editClickTimer);
+            m_editClickTimer = 0;
+        }
+        SetWindowLongPtrW(old, GWLP_USERDATA, 0);
+        if (IsWindow(old)) DestroyWindow(old);
+    }
+    m_windowAlive = std::make_shared<bool>(true);
     m_parent = parent;
     m_id = id;
 
@@ -118,18 +183,45 @@ ID2D1Bitmap* ListView::GetIconBitmap(HICON hIcon) {
     ICONINFO ii{};
     if (!GetIconInfo(hIcon, &ii)) return nullptr;
 
+    struct BitmapGuard {
+        HBITMAP& bmp;
+        ~BitmapGuard() {
+            if (bmp) {
+                DeleteObject(bmp);
+                bmp = nullptr;
+                if (ListView::s_iconHooks) ++ListView::s_iconHooks->bmpDeleteCount;
+            }
+        }
+    };
+    BitmapGuard colorGuard{ii.hbmColor};
+    BitmapGuard maskGuard{ii.hbmMask};
+
     BITMAP bm{};
-    GetObject(ii.hbmColor ? ii.hbmColor : ii.hbmMask, sizeof(bm), &bm);
-    int w = bm.bmWidth;
-    int h = bm.bmHeight;
-    if (w <= 0 || h <= 0) {
-        if (ii.hbmColor) DeleteObject(ii.hbmColor);
-        if (ii.hbmMask) DeleteObject(ii.hbmMask);
+    if (GetObject(ii.hbmColor ? ii.hbmColor : ii.hbmMask, sizeof(bm), &bm) == 0) {
+        return nullptr;
+    }
+    const int w = bm.bmWidth;
+    const int h = bm.bmHeight;
+    size_t pixelCount = 0;
+    size_t byteCount  = 0;
+    UINT32 pitch      = 0;
+    if (!ComputeIconBufferLayout(w, h, pixelCount, byteCount, pitch)) {
         return nullptr;
     }
 
     // Extract BGRA pixels via GetDIBits
     HDC hdc = GetDC(nullptr);
+    if (!hdc) return nullptr;
+    struct DcGuard {
+        HDC dc;
+        ~DcGuard() {
+            if (dc) {
+                ReleaseDC(nullptr, dc);
+                if (ListView::s_iconHooks) ++ListView::s_iconHooks->dcReleaseCount;
+            }
+        }
+    } dcGuard{hdc};
+
     BITMAPINFO bmi{};
     bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
     bmi.bmiHeader.biWidth = w;
@@ -138,32 +230,43 @@ ID2D1Bitmap* ListView::GetIconBitmap(HICON hIcon) {
     bmi.bmiHeader.biBitCount = 32;
     bmi.bmiHeader.biCompression = BI_RGB;
 
-    std::vector<uint8_t> pixels(w * h * 4);
-    if (ii.hbmColor) {
-        GetDIBits(hdc, ii.hbmColor, 0, h, pixels.data(), &bmi, DIB_RGB_COLORS);
+    std::vector<uint8_t> pixels;
+    try {
+        if (s_iconHooks && s_iconHooks->throwOnAlloc) {
+            throw std::bad_alloc();
+        }
+        pixels.assign(byteCount, 0u);
+    } catch (const std::bad_alloc&) {
+        return nullptr;
     }
-    ReleaseDC(nullptr, hdc);
-    if (ii.hbmColor) DeleteObject(ii.hbmColor);
-    if (ii.hbmMask) DeleteObject(ii.hbmMask);
+
+    if (ii.hbmColor) {
+        const int scanlines = (s_iconHooks && s_iconHooks->failGetDIBits)
+            ? 0
+            : GetDIBits(hdc, ii.hbmColor, 0, static_cast<UINT>(h), pixels.data(), &bmi, DIB_RGB_COLORS);
+        if (scanlines != h) {
+            return nullptr;
+        }
+    }
 
     // Detect if icon has a real alpha channel:
     // Scan all pixels — if ANY has non-zero alpha, alpha channel is valid.
     // Legacy 24-bit icons have all alpha bytes = 0.
     bool hasAlpha = false;
-    for (int i = 0; i < w * h; i++) {
-        if (pixels[i * 4 + 3] != 0) { hasAlpha = true; break; }
+    for (size_t i = 0; i < pixelCount; ++i) {
+        if (pixels[i * 4u + 3u] != 0) { hasAlpha = true; break; }
     }
 
     // Convert BGRA → premultiplied RGBA
-    for (int i = 0; i < w * h; i++) {
-        uint8_t b = pixels[i * 4 + 0];
-        uint8_t g = pixels[i * 4 + 1];
-        uint8_t r = pixels[i * 4 + 2];
-        uint8_t a = hasAlpha ? pixels[i * 4 + 3] : 255;
-        pixels[i * 4 + 0] = static_cast<uint8_t>(r * a / 255);
-        pixels[i * 4 + 1] = static_cast<uint8_t>(g * a / 255);
-        pixels[i * 4 + 2] = static_cast<uint8_t>(b * a / 255);
-        pixels[i * 4 + 3] = a;
+    for (size_t i = 0; i < pixelCount; ++i) {
+        const uint8_t b = pixels[i * 4u + 0u];
+        const uint8_t g = pixels[i * 4u + 1u];
+        const uint8_t r = pixels[i * 4u + 2u];
+        const uint8_t a = hasAlpha ? pixels[i * 4u + 3u] : 255u;
+        pixels[i * 4u + 0u] = static_cast<uint8_t>(r * a / 255u);
+        pixels[i * 4u + 1u] = static_cast<uint8_t>(g * a / 255u);
+        pixels[i * 4u + 2u] = static_cast<uint8_t>(b * a / 255u);
+        pixels[i * 4u + 3u] = a;
     }
 
     // Create D2D bitmap
@@ -174,9 +277,11 @@ ID2D1Bitmap* ListView::GetIconBitmap(HICON hIcon) {
     bmpProps.dpiY = 96.0f;
 
     ComPtr<ID2D1Bitmap> bitmap;
-    m_rt->CreateBitmap(D2D1::SizeU(w, h), pixels.data(), w * 4, bmpProps, &bitmap);
+    const HRESULT hr = m_rt->CreateBitmap(
+        D2D1::SizeU(static_cast<UINT32>(w), static_cast<UINT32>(h)),
+        pixels.data(), pitch, bmpProps, &bitmap);
 
-    if (bitmap) {
+    if (SUCCEEDED(hr) && bitmap) {
         m_iconCache[hIcon] = bitmap;
         return bitmap.Get();
     }
@@ -207,7 +312,44 @@ void ListView::UpdateDpi(int dpi) {
 void ListView::SetFallbackIcon(HICON icon) { m_fallbackIcon = icon; }
 
 // ── Data ────────────────────────────────────────────────────
-void ListView::SetItemCount(int count) { m_itemCount = count; m_scrollbarVisible = true; Repaint(); }
+void ListView::SetItemCount(int count) {
+    m_itemCount = (std::max)(0, count);
+
+    auto& mgr = AnimationManager::Instance();
+    if (m_scrollAnimId) { mgr.Cancel(m_scrollAnimId); m_scrollAnimId = 0; }
+    if (m_selAnimId)    { mgr.Cancel(m_selAnimId);    m_selAnimId    = 0; }
+    if (m_selFadeId)    { mgr.Cancel(m_selFadeId);    m_selFadeId    = 0; }
+
+    if (m_itemCount == 0) {
+        m_selected = -1;
+    } else if (m_selected >= m_itemCount) {
+        m_selected = m_itemCount - 1;
+    }
+    if (m_selected >= 0) {
+        m_selHighlightY = static_cast<float>(m_selected) * RowHeight() + ContentTop();
+    }
+    if (m_hovered >= m_itemCount) {
+        m_hovered = -1;
+    }
+    if (m_editActive && m_editItemIdx >= m_itemCount) {
+        EndEdit(false);
+    }
+    if (m_lastClickIdx >= m_itemCount) {
+        m_lastClickIdx = -1;
+        if (m_hwnd && m_editClickTimer) {
+            KillTimer(m_hwnd, m_editClickTimer);
+            m_editClickTimer = 0;
+        }
+    }
+
+    const float maxS = MaxScrollY();
+    m_scrollY       = (std::clamp)(m_scrollY, 0.0f, maxS);
+    m_scrollTargetY = (std::clamp)(m_scrollTargetY, 0.0f, maxS);
+    RECT rc{};
+    if (m_hwnd) GetClientRect(m_hwnd, &rc);
+    m_scrollbarVisible = TotalContentHeight() > static_cast<float>(rc.bottom) - ContentTop();
+    Repaint();
+}
 void ListView::SetItemProvider(ItemProvider fn) { m_provider = std::move(fn); Repaint(); }
 
 // ── Columns ─────────────────────────────────────────────────
@@ -464,6 +606,7 @@ void ListView::BeginEdit(int itemIdx, int colIdx) {
 
 void ListView::EndEdit(bool commit) {
     if (!m_editActive) return;
+    const auto alive = m_windowAlive;
     auto& mgr = AnimationManager::Instance();
     if (m_cursorAnimId) { mgr.Cancel(m_cursorAnimId); m_cursorAnimId = 0; }
     m_editActive = false;
@@ -471,6 +614,7 @@ void ListView::EndEdit(bool commit) {
     if (commit) {
         SendMessageW(m_parent, WM_COMMAND, MAKEWPARAM(IDC_LISTVIEW_EDITED, 0),
             reinterpret_cast<LPARAM>(m_hwnd));
+        if (alive && !*alive) return;
     }
     Repaint();
 }
@@ -1019,7 +1163,9 @@ LRESULT CALLBACK ListView::ListViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         return 0;
 
     case WM_LBUTTONDOWN: {
+        const auto alive = self->m_windowAlive;
         SetFocus(hwnd);
+        if (!alive || !*alive) return 0;
         int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
 
         // Scrollbar drag start
@@ -1058,8 +1204,12 @@ LRESULT CALLBACK ListView::ListViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             hitRow = self->GridHitTest(mx, my);
 
         if (hitRow >= 0) {
-            // End any active edit
-            if (self->m_editActive) self->EndEdit(true);
+            // End any active edit; parent may destroy wrapper or HWND during IDC_LISTVIEW_EDITED
+            if (self->m_editActive) {
+                self->EndEdit(true);
+                if (!alive || !*alive) return 0;
+                if (hitRow >= self->m_itemCount) return 0;
+            }
 
             // Slow double-click detection for inline edit
             if (hitRow == self->m_lastClickIdx && self->m_editClickTimer) {
@@ -1074,6 +1224,7 @@ LRESULT CALLBACK ListView::ListViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             SendMessageW(self->m_parent, WM_COMMAND,
                 MAKEWPARAM(self->m_id, IDC_LISTVIEW_SELECT),
                 reinterpret_cast<LPARAM>(hwnd));
+            if (!alive || !*alive) return 0;
 
             // Start slow double-click timer (500ms)
             self->m_editClickTimer = SetTimer(hwnd, 0xAA02, 500, nullptr);
@@ -1086,14 +1237,29 @@ LRESULT CALLBACK ListView::ListViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
     case WM_LBUTTONUP:
         if (self->m_resizingCol >= 0) {
             self->m_resizingCol = -1;
-            ReleaseCapture();
+            if (GetCapture() == hwnd) ReleaseCapture();
         }
         if (self->m_scrollbarDragging) {
             self->m_scrollbarDragging = false;
-            ReleaseCapture();
+            if (GetCapture() == hwnd) ReleaseCapture();
             self->ScheduleScrollbarHide();
         }
         return 0;
+
+    case WM_CAPTURECHANGED:
+        self->m_resizingCol       = -1;
+        self->m_scrollbarDragging = false;
+        self->Repaint();
+        return 0;
+
+    case WM_CANCELMODE:
+        self->m_resizingCol       = -1;
+        self->m_scrollbarDragging = false;
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
+        self->Repaint();
+        return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_LBUTTONDBLCLK: {
         int mx = GET_X_LPARAM(lp), my = GET_Y_LPARAM(lp);
@@ -1178,6 +1344,24 @@ LRESULT CALLBACK ListView::ListViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
             self->m_lastClickIdx = -1;
         }
         return 0;
+
+    case WM_NCDESTROY:
+        if (self->m_windowAlive) {
+            *self->m_windowAlive = false;
+            self->m_windowAlive.reset();
+        }
+        AnimationManager::Instance().CancelOwner(self);
+        KillTimer(hwnd, 0xAA01);
+        if (self->m_editClickTimer) {
+            KillTimer(hwnd, self->m_editClickTimer);
+            self->m_editClickTimer = 0;
+        }
+        self->ReleaseDeviceResources();
+        self->m_hwndRt.Reset();
+        self->m_rt.Reset();
+        self->m_hwnd = nullptr;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+        return DefWindowProcW(hwnd, msg, wp, lp);
 
     case WM_ERASEBKGND:
         return 1;
