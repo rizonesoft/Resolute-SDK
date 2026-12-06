@@ -796,8 +796,19 @@ def plan_record(root, report, ref, commits=None, start=None):
         commit_ok(root, candidate)
     if start is not None:  # stamping: the plan was reviewed before the build began
         ancestor = _git(root, "merge-base", "--is-ancestor", candidate, start, timeout=30)
-        require(ancestor.returncode == 0, f"the plan review's candidate {candidate} is not the commit the build began "
-                                          f"at ({start}) or an ancestor of it: review the plan before the build: {ref}")
+        pre_build_only = False
+        if ancestor.returncode != 0 and not kept_chain_files(root, ref):
+            descends = _git(root, "merge-base", "--is-ancestor", start, candidate, timeout=30)
+            if descends.returncode == 0:
+                receipts = receipts_folder(root)
+                non_plan = _git(
+                    root, "diff", "--name-only", start, candidate, "--", ".",
+                    ":(exclude)todo", f":(exclude){receipts}", timeout=30,
+                )
+                pre_build_only = non_plan.returncode == 0 and not non_plan.stdout.strip()
+        require(ancestor.returncode == 0 or pre_build_only,
+                f"the plan review's candidate {candidate} is not the commit the build began "
+                f"at ({start}) or an ancestor of it: review the plan before the build: {ref}")
         if kept_chain_files(root, ref):
             require(candidate == start,
                     f"the re-planned section's plan review must review the correction commit ({start}), not an "
