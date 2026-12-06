@@ -152,7 +152,9 @@ The offscreen render goldens pin what each control looks like per theme and scal
 
 ## 5. Chart Control for Values Over Time
 
-MemBoost and Firemin both show memory use over time, and the operator asked for graphs in both on 2026-11-15. A graph is a control, so it is built once here: a tool names its series and the library draws them. `DESIGN.md` section 16 forbids a tool drawing its own.
+> **Started:** 2026-12-06T18:32:00Z
+
+MemBoost and Firemin both show memory use over time, and the operator asked for graphs in both on 2026-11-15. A graph is a control, so it is built once here: a tool names its series and the library draws them. `DESIGN.md` section 16 forbids a tool drawing its own. **Corrected 2026-12-06:** Link `uiautomationcore` (standard Windows OS library present in `reskit/llvm-mingw`) in `shared/resolute-ui/CMakeLists.txt` so `Chart` implements native `IRawElementProviderFragmentRoot` / `IRawElementProviderFragment` / `IValueProvider` via `WM_GETOBJECT` and `tests/chart_test.cpp` verifies it with a real `IUIAutomation` client tree walk; place all chart unit, driven, UIA, performance, and golden-render cases in `tests/chart_test.cpp` tagged `[ui][chart]` (and `[render][chart]` for the 4 offscreen goldens `tests/golden/chart-{light,dark}-{96,144}.png`); add `Chart` to `CHANGELOG.md` as a consumer-visible addition.
 
 **Phase:** 2
 **Needs:** windows-host, display-session
