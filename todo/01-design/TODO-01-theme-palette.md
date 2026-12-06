@@ -102,7 +102,9 @@ The two palettes in `theme.cpp` take the values `DESIGN.md` section 3 states, an
 
 ## 3. Rendered Goldens Re-Captured
 
-The offscreen render goldens pin what each control looks like per theme and scale. A palette change makes every one of them differ, and each difference has to be the palette and nothing else.
+> **Started:** 2026-12-06T16:54:00Z
+
+The offscreen render goldens pin what each control looks like per theme and scale. A palette change makes every one of them differ, and each difference has to be the palette and nothing else. **Corrected 2026-12-06:** All 48 `tests/golden/*.png` files were re-captured in `D01 T01 §1` (`79bdd0fc5222ad06e00684a7e955808dabb559b0`) using `RESOLUTE_UPDATE_GOLDENS=1` so `gates.yml` stayed green when the palette landed (`kChannelTolerance == 8` unchanged). This section verifies all 48 committed goldens against fresh Debug and Release `ctest -L render` runs with `RESOLUTE_UPDATE_GOLDENS` unset, adds a reusable geometry-diff script (`scripts/golden-geometry-check.py`) with unit tests (`scripts/tests/test_golden_geometry_check.py`) proving `0/48` shape or bounding-box changes against the pre-palette baseline `aae9e31549bc7132ea1bb176c1b05d324e0d3502` (where all 48 goldens matched `Resolute@f1de0f46`), and proves the negative check by temporarily substituting one pre-palette golden (`tests/golden/sidebar-dark-96.png`), observing `ctest --preset debug -L render` fail, and restoring it.
 
 **Phase:** 2
 **Needs:** windows-host, display-session
