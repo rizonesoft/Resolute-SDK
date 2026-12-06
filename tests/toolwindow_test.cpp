@@ -836,13 +836,13 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
         sampleChart.UpdateDpi(v.dpi);
 
         struct SampleRow {
-            const wchar_t* process;
-            const wchar_t* workingSet;
-            const wchar_t* stateWord;
-            const char*    stateIcon;
-            bool           isHealthy;
+            std::wstring process;
+            std::wstring workingSet;
+            std::wstring stateWord;
+            std::string  stateIcon;
+            bool         isHealthy;
         };
-        const SampleRow sampleRows[] = {
+        std::vector<SampleRow> sampleRows = {
             {L"firefox.exe",  L"218 MB", L"Healthy", "check-circle", true},
             {L"chrome.exe",   L"146 MB", L"Trimmed", "check",        false},
             {L"explorer.exe", L"48 MB",  L"Healthy", "check-circle", true},
@@ -853,6 +853,7 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
         int trimClicks = 0;
         int refreshClicks = 0;
         rui::ListItem rowScratch;
+        rui::ToolWindow tw;
 
         rui::ToolWindowConfig cfg;
         cfg.title = L"MemBoost";
@@ -862,8 +863,19 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
             {
                 L"memory", L"Memory", "system", L"3 processes monitored, 412 MB working set",
                 {
-                    {1, L"Refresh",  "", false, true, L"", [&]() { ++refreshClicks; }},
-                    {2, L"Trim Now", "", true,  true, L"", [&]() { ++trimClicks; }},
+                    {1, L"Refresh",  "", false, true, L"", [&]() {
+                        ++refreshClicks;
+                        tw.SetSectionStatusText(0, L"3 processes monitored, 412 MB working set (refreshed)");
+                    }},
+                    {2, L"Trim Now", "", true,  true, L"", [&]() {
+                        ++trimClicks;
+                        sampleRows[0].workingSet = L"132 MB";
+                        sampleRows[0].stateWord  = L"Trimmed";
+                        sampleRows[0].stateIcon  = "check";
+                        sampleRows[0].isHealthy  = false;
+                        liveList.SetItemCount(static_cast<int>(sampleRows.size()));
+                        tw.SetSectionStatusText(0, L"3 processes monitored, 326 MB working set (trimmed)");
+                    }},
                 },
                 [&](HWND parent) -> HWND {
                     contentHost = CreateWindowExW(
@@ -875,11 +887,13 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
                         liveList.AddColumn(L"Process", 260);
                         liveList.AddColumn(L"Working Set", 140);
                         liveList.AddColumn(L"State", 160);
-                        liveList.SetItemCount(3);
+                        liveList.SetItemCount(static_cast<int>(sampleRows.size()));
                         liveList.SetItemProvider([&](int idx) -> const rui::ListItem& {
                             rowScratch.cells.clear();
-                            if (idx >= 0 && idx < 3) {
-                                rowScratch.cells = {sampleRows[idx].process, sampleRows[idx].workingSet, sampleRows[idx].stateWord};
+                            if (idx >= 0 && idx < static_cast<int>(sampleRows.size())) {
+                                const auto& sr = sampleRows[static_cast<size_t>(idx)];
+                                rowScratch.cells = {sr.process, sr.workingSet, sr.stateWord};
+                                rowScratch.category = sr.stateWord;
                             }
                             return rowScratch;
                         });
@@ -937,17 +951,17 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
                     // Rows: monospace process + right-aligned monospace Working Set + icon & word State
                     const float icoSz = rui::Dpi::ScaleF(14.0f, v.dpi);
                     float y = hdrTop + hdrH + rui::Dpi::ScaleF(2.0f, v.dpi);
-                    for (int r = 0; r < 3; ++r) {
+                    for (size_t r = 0; r < sampleRows.size(); ++r) {
                         if (r % 2 == 1) {
                             br->SetColor(rui::ToD2DColor(c.surface, 0.55f));
                             rt->FillRectangle(D2D1::RectF(left, y, right, y + rowH), br.Get());
                         }
                         br->SetColor(rui::ToD2DColor(c.text));
                         monoFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                        rt->DrawText(sampleRows[r].process, static_cast<UINT32>(wcslen(sampleRows[r].process)),
+                        rt->DrawText(sampleRows[r].process.c_str(), static_cast<UINT32>(sampleRows[r].process.size()),
                                      monoFmt.Get(), D2D1::RectF(left, y, col2X, y + rowH), br.Get());
                         monoFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
-                        rt->DrawText(sampleRows[r].workingSet, static_cast<UINT32>(wcslen(sampleRows[r].workingSet)),
+                        rt->DrawText(sampleRows[r].workingSet.c_str(), static_cast<UINT32>(sampleRows[r].workingSet.size()),
                                      monoFmt.Get(), D2D1::RectF(col2X, y, col2X + col2W, y + rowH), br.Get());
 
                         const COLORREF stCol = rui::Theme::EnsureContrast(
@@ -956,11 +970,11 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
                                                (static_cast<uint32_t>(GetGValue(stCol)) << 8u) |
                                                static_cast<uint32_t>(GetBValue(stCol));
                         const float iy = y + (rowH - icoSz) * 0.5f;
-                        rui::RenderContext::DrawSvgIcon(rt, sampleRows[r].stateIcon,
+                        rui::RenderContext::DrawSvgIcon(rt, sampleRows[r].stateIcon.c_str(),
                                                         D2D1::RectF(col3X, iy, col3X + icoSz, iy + icoSz), stRgb, 1.0f);
                         br->SetColor(rui::ToD2DColor(c.text));
                         bodyFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
-                        rt->DrawText(sampleRows[r].stateWord, static_cast<UINT32>(wcslen(sampleRows[r].stateWord)),
+                        rt->DrawText(sampleRows[r].stateWord.c_str(), static_cast<UINT32>(sampleRows[r].stateWord.size()),
                                      bodyFmt.Get(),
                                      D2D1::RectF(col3X + icoSz + rui::Dpi::ScaleF(6.0f, v.dpi), y, right, y + rowH),
                                      br.Get());
@@ -990,7 +1004,6 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
             {L"processes", L"Processes", "programs", L"3 processes", {}, {}, {}, {}, {}},
         };
 
-        rui::ToolWindow tw;
         REQUIRE(tw.Create(cfg, GetModuleHandleW(nullptr), host.hwnd));
         REQUIRE(contentHost != nullptr);
         REQUIRE(liveList.Handle() != nullptr);
@@ -1000,8 +1013,6 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
         const UINT h = static_cast<UINT>(rui::Dpi::Scale(540, v.dpi));
         tw.Resize(0, 0, static_cast<int>(w), static_cast<int>(h));
         rui::AnimationManager::Instance().Flush();
-        REQUIRE(tw.InvokePrimaryAction());
-        REQUIRE(trimClicks == 1);
 
         const auto actual = RenderToolWindowOffscreen(tw, w, h);
         const auto path = captureDir / v.file;
@@ -1013,5 +1024,14 @@ TEST_CASE("ToolWindow captures match in light and dark at 96 and 144 DPI", "[ren
             INFO("Capture variant: " << v.file);
             REQUIRE(TwDiffPixels(actual, expected) == 0);
         }
+
+        // Verify Trim Now mutates the live process row and full-width status text, and changes rendered output.
+        REQUIRE(tw.InvokePrimaryAction());
+        REQUIRE(trimClicks == 1);
+        REQUIRE(sampleRows[0].workingSet == L"132 MB");
+        REQUIRE(sampleRows[0].stateWord == L"Trimmed");
+        REQUIRE(tw.StatusText() == L"3 processes monitored, 326 MB working set (trimmed)");
+        const auto afterTrim = RenderToolWindowOffscreen(tw, w, h);
+        REQUIRE(TwDiffPixels(afterTrim, actual) > 0);
     }
 }
