@@ -1389,10 +1389,33 @@ def eval_build_clean(root: Path, tool, spec, ctx):
     return "PASS", f"recorded {measured} finding(s) <= baseline {ceiling}, log and baseline hashes bound"
 
 
+def eval_hardening(root: Path, tool, spec, ctx):
+    """C34: shipped executable carries the suite memory-safety hardening image flags."""
+    exe = root / spec["exe"]
+    if not exe.is_file():
+        return ("FAIL", f"executable missing: {spec['exe']}")
+    checker = SDK_ROOT / "scripts" / "hardening-check.py"
+    if not checker.is_file():
+        raise Refusal(f"hardening-check.py missing: {checker}")
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    proc = subprocess.run(
+        [sys.executable, str(checker), str(exe)],
+        capture_output=True,
+        text=True,
+        errors="replace",
+        creationflags=creationflags,
+    )
+    out = (proc.stdout or proc.stderr or "").strip()
+    if proc.returncode == 0:
+        return ("PASS", out or f"hardening flags verified on {spec['exe']}")
+    return ("FAIL", out or f"hardening-check failed (exit {proc.returncode}) on {spec['exe']}")
+
+
 EVALUATORS = {
     "C22": eval_generated_values,
     "C23": eval_layout,
     "C24": eval_build_clean,
+    "C34": eval_hardening,
 }
 
 REPAIR_SUBJECT_RES = [

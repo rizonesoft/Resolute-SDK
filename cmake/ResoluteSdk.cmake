@@ -21,6 +21,7 @@ get_filename_component(RESOLUTE_SDK_DIR "${CMAKE_CURRENT_LIST_DIR}/.." ABSOLUTE)
 
 include("${CMAKE_CURRENT_LIST_DIR}/ResolutePlatform.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ResoluteLinkPolicy.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/ResoluteHardening.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ResoluteJobPools.cmake")
 # The warning policy is applied per target, because a FetchContent dependency
 # is a subdirectory of the build and would inherit anything set at the root.

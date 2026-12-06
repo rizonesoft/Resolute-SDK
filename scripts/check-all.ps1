@@ -328,6 +328,16 @@ $GateSpecs = @(
         Advisory           = $false
     },
     [ordered]@{
+        Name               = 'hardening'
+        LogFile            = 'gate-hardening.log'
+        Exe                = 'pwsh'
+        Args               = @('-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\hardening-gate.ps1'), '-RepoRoot', $RepoRoot, '-PythonExe', $StdlibPython)
+        SkipOnSkipBuild    = $true
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
         Name               = 'toolchain'
         LogFile            = 'gate-toolchain.log'
         Exe                = 'pwsh'

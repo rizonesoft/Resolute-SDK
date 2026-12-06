@@ -80,3 +80,16 @@ target_link_options(resolute_tests PRIVATE -municode)
 list(APPEND CMAKE_MODULE_PATH ${catch2_SOURCE_DIR}/extras)
 include(Catch)
 catch_discover_tests(resolute_tests ADD_TAGS_AS_LABELS PROPERTIES SKIP_RETURN_CODE 4)
+
+# Memory-safety hardening probe (D00 T01 section 10): verifies _LIBCPP_HARDENING_MODE_FAST
+# traps out-of-bounds std::vector::operator[] with exit 0xC000001D.
+add_executable(resolute_oob_probe hardening/oob_probe.cpp)
+resolute_set_warnings(resolute_oob_probe)
+set_target_properties(resolute_oob_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+)
+add_test(
+    NAME hardening_oob_probe
+    COMMAND "${CMAKE_COMMAND}" "-DPROBE_EXE=$<TARGET_FILE:resolute_oob_probe>" -P "${CMAKE_CURRENT_SOURCE_DIR}/hardening/run_oob_probe.cmake"
+)
+set_tests_properties(hardening_oob_probe PROPERTIES LABELS "hardening")
