@@ -1,0 +1,107 @@
+{
+  "ref": "D00 T01 \u00a712",
+  "title": "Preserve Caller ErrorActionPreference in README",
+  "implementation_sha": "1e298fdbc51194cd24520bcfba38cb7694eb1fe3",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/00-workspace/D00-T01-s12.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "python -m unittest scripts.tests.test_readme_snippet -v -> Ran 5 tests, OK",
+    "python scripts/todo-graph.py validate -> valid: 80 sections",
+    "gates.yml: green at 1e298fdbc511 (https://github.com/rizonesoft/Resolute-SDK/actions/runs/47636910821)"
+  ],
+  "completion": {
+    "report": "docs/reviews/00-workspace/D00-T01-s12.md",
+    "verdict": "reconciled",
+    "candidate": "1e298fdbc51194cd24520bcfba38cb7694eb1fe3",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/00-workspace/D00-T01-s12.md",
+    "candidate": "46841f78da6bab94af49adb9ff3e5e09d6f4ca40",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "46841f78da6bab94af49adb9ff3e5e09d6f4ca40",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 4,
+  "pass_cap": 33
+}
