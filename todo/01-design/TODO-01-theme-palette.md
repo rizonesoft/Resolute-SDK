@@ -37,13 +37,14 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 3 | §3 | Rendered goldens re-captured | §1, D00 T01 §3 | [x] |
 | 4 | §4 | House-style contract moved from Resolute | D00 T01 §3 | [x] |
 | 5 | §5 | Chart control for values over time | §1, §9 | [x] |
-| 6 | §6 | Tool window layout as one shared control | §1 | [ ] |
+| 6 | §6 | Tool window layout as one shared control | §1 | [x] |
 | 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [ ] |
 | 8 | §8 | Control interaction, a11y, and rendering fixes | §1, D00 T01 §3 | [ ] |
 | 9 | §9 | High contrast system-colour palette override | §1 | [x] |
 | 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [ ] |
 | 11 | §11 | In-memory golden geometry unit tests | §3 | [ ] |
 | 12 | §12 | Chart headful UIA SetFocus and review-record check | §5 | [ ] |
+| 13 | §13 | Verify ToolWindow capture provenance note | §6 | [ ] |
 
 ## 1. Palette Values in the Theme
 
@@ -213,6 +214,9 @@ MemBoost and Firemin both show memory use over time, and the operator asked for 
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L toolwindow` passes and the four captures exist under `docs/captures/`.
 
+> **Verified:** 2026-12-07 | §6 | cac600d5983148051de2d9b7e2e858b028af4d6e
+> **Review:** `docs/reviews/d01-t01-s6.json`
+
 ## 7. Control Lifetime, Re-entrancy, and Safety Hardening
 
 Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`docs/reviews/2026-11-25-cpp-safety-audit.md`, findings #1, #2, #7, #10, #12, #13, #18, #20, #21, #22; finding #11 was fixed in `d613820`). Hardens HWND/wrapper teardown, synchronous notification re-entrancy, virtual list bounds on shrink, mouse-capture cancellation, DirectWrite/GDI error paths, and `AnimationManager` thread-affinity, in-callback query, and input validation contracts.
@@ -335,6 +339,23 @@ Filed from `D01 T01 §5` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s5.md
 - [ ] Commit: `test(ui): add headful UIA SetFocus coverage for Chart series children`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L chart` and `-L headful` pass in Debug and Release.
+
+## 13. Verify ToolWindow Capture Provenance Note
+
+Filed from `D01 T01 §6` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s6.md`): P3 record finding noting `docs/captures/toolwindow-README.md` should describe the live `rui::Chart` as rendering its own memory-usage series while `rui::ListView` binds to the 3-row process model (already clarified in `8bc33f7`; verify provenance accuracy across `docs/captures/toolwindow-README.md` and `tests/toolwindow_test.cpp`).
+
+**Phase:** 2
+**Needs:** windows-host
+**Surface:** no
+
+**Build order:**
+
+1. Verify `docs/captures/toolwindow-README.md` matches the live `ListView` and `Chart` wiring in `tests/toolwindow_test.cpp` and keep `ctest -L toolwindow` green. Done when: provenance description matches code and Debug/Release `-L toolwindow` pass.
+
+- [ ] Verify `docs/captures/toolwindow-README.md` accurately distinguishes the live `ListView` (bound to `sampleRows`), the live `Chart` (rendering its own Working Set and Commit Size series), and the offscreen `renderContent` callback, and confirm Debug and Release `ctest -L toolwindow --no-tests=error` pass. Done when: provenance matches code with zero discrepancies. Cheaper substitute: leaving stale provenance unchecked.
+- [ ] Commit: `docs: verify ToolWindow capture provenance against live sample controls`
+
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L toolwindow --no-tests=error` passes and `docs/captures/toolwindow-README.md` matches `tests/toolwindow_test.cpp`.
 
 ## Verification
 

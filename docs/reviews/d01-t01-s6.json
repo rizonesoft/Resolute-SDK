@@ -1,0 +1,113 @@
+{
+  "ref": "D01 T01 \u00a76",
+  "title": "Tool Window Layout as One Shared Control",
+  "implementation_sha": "cac600d5983148051de2d9b7e2e858b028af4d6e",
+  "date": "2026-12-07",
+  "reviews": [
+    {
+      "round": 2,
+      "report": "docs/reviews/01-design/D01-T01-s6.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "ctest --preset debug -L toolwindow --no-tests=error -> 7/7 passed",
+    "ctest --preset release -L toolwindow --no-tests=error -> 7/7 passed",
+    "ctest --preset debug -L render -> 19/19 passed",
+    "ctest --preset debug -L icons -> 5/5 passed",
+    "python scripts/design-lint.py -> exit 0",
+    "python scripts/tidy-ratchet.py -> 93/93 (ratcheted 96 -> 93)",
+    "python scripts/ci_status.py --commit cac600d5983148051de2d9b7e2e858b028af4d6e -> gates.yml success (47711281058)"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s6.md",
+    "verdict": "filed",
+    "candidate": "cac600d5983148051de2d9b7e2e858b028af4d6e",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": [
+      "D01 T01 \u00a713"
+    ]
+  },
+  "rounds_spent": 2,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s6.md",
+    "candidate": "0f4581c5df370d00637731df6acc1f1e76d9ec68",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "0f4581c5df370d00637731df6acc1f1e76d9ec68",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 4,
+  "pass_cap": 33
+}
