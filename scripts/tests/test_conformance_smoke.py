@@ -113,17 +113,16 @@ def _hardened_pe_bytes() -> bytes:
     clang = Path(__file__).resolve().parents[2] / "reskit" / "llvm-mingw" / "bin" / "clang++.exe"
     if not clang.is_file():
         raise AssertionError(f"pinned compiler missing for hardened stub PE fixture: {clang}")
-    _run_bounded = _load_module(
+    cmake_mod = _load_module(
         "sdk_cmake_policies_for_tests", Path(__file__).resolve().with_name("test_cmake_policies.py")
-    )._run
+    )
 
-    with tempfile.TemporaryDirectory(prefix="resolute-hardened-pe-") as td:
-        tmp = Path(td)
+    with cmake_mod._tempdir() as tmp:
         src = tmp / "stub.cpp"
         out = tmp / "stub.exe"
         src.write_text("int main() { return 0; }\n", encoding="utf-8")
         try:
-            proc = _run_bounded(
+            proc = cmake_mod._run(
                 [str(clang), "-O2", "-mguard=cf", "-Wl,-Xlink=-cetcompat", str(src), "-o", str(out)],
                 cwd=tmp,
                 timeout=60,

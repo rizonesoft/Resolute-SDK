@@ -73,6 +73,7 @@ if sys.platform == "win32":
     _CREATE_UNICODE_ENVIRONMENT = 0x00000400
     _EXTENDED_STARTUPINFO_PRESENT = 0x00080000
     _PROC_THREAD_ATTRIBUTE_HANDLE_LIST = 0x00020002
+    _PROC_THREAD_ATTRIBUTE_JOB_LIST = 0x0002000D
     _STARTF_USESTDHANDLES = 0x00000100
     _HANDLE_FLAG_INHERIT = 0x00000001
     _WAIT_OBJECT_0 = 0x00000000
@@ -260,12 +261,14 @@ if sys.platform == "win32":
             out_r, out_w = _make_pipe()
             err_r, err_w = _make_pipe()
 
-            # Restrict handle inheritance strictly to our stdout/stderr pipe write ends.
+            # Restrict handle inheritance strictly to our stdout/stderr pipe write ends
+            # and assign the process to the kill-on-close Job Object atomically at creation.
             handle_array = (wintypes.HANDLE * 2)(out_w, err_w)
+            job_array = (wintypes.HANDLE * 1)(job)
             attr_size = ctypes.c_size_t(0)
-            _kernel32.InitializeProcThreadAttributeList(None, 1, 0, ctypes.byref(attr_size))
+            _kernel32.InitializeProcThreadAttributeList(None, 2, 0, ctypes.byref(attr_size))
             attr_buf = ctypes.create_string_buffer(attr_size.value)
-            if not _kernel32.InitializeProcThreadAttributeList(attr_buf, 1, 0, ctypes.byref(attr_size)):
+            if not _kernel32.InitializeProcThreadAttributeList(attr_buf, 2, 0, ctypes.byref(attr_size)):
                 raise OSError(ctypes.get_last_error(), "InitializeProcThreadAttributeList failed")
             attr_initialized = True
             if not _kernel32.UpdateProcThreadAttribute(
@@ -277,7 +280,17 @@ if sys.platform == "win32":
                 None,
                 None,
             ):
-                raise OSError(ctypes.get_last_error(), "UpdateProcThreadAttribute failed")
+                raise OSError(ctypes.get_last_error(), "UpdateProcThreadAttribute(HANDLE_LIST) failed")
+            if not _kernel32.UpdateProcThreadAttribute(
+                attr_buf,
+                0,
+                _PROC_THREAD_ATTRIBUTE_JOB_LIST,
+                job_array,
+                ctypes.sizeof(job_array),
+                None,
+                None,
+            ):
+                raise OSError(ctypes.get_last_error(), "UpdateProcThreadAttribute(JOB_LIST) failed")
 
             siex = _STARTUPINFOEXW()
             siex.StartupInfo.cb = ctypes.sizeof(_STARTUPINFOEXW)
@@ -318,10 +331,7 @@ if sys.platform == "win32":
             _kernel32.CloseHandle(err_w)
             err_w = None
 
-            if not _kernel32.AssignProcessToJobObject(job, h_proc):
-                err = ctypes.get_last_error()
-                _kernel32.TerminateProcess(h_proc, 1)
-                raise OSError(err, "AssignProcessToJobObject failed")
+            # Process was assigned to job atomically via PROC_THREAD_ATTRIBUTE_JOB_LIST.
             assigned = True
 
             out_t = threading.Thread(target=_drain_handle, args=(out_r, out_chunks), daemon=True)
@@ -539,11 +549,17 @@ class CMakePolicyTests(unittest.TestCase):
             self.assertNotIn(str(gpid), chk.stdout, f"grandchild PID {gpid} survived timeout")
 
     def test_run_terminates_unassigned_child_on_job_assign_failure(self):
-        """Regression: if AssignProcessToJobObject fails, the created suspended child actually terminates."""
+        """Regression: atomic JOB_LIST assignment terminates a suspended child if startup fails before resume."""
         from unittest import mock
 
         real_create = _kernel32.CreateProcessW
+        real_update = _kernel32.UpdateProcThreadAttribute
         retained = []
+        seen_attrs = []
+
+        def spy_update(*args):
+            seen_attrs.append(args[2])
+            return real_update(*args)
 
         def spy_create(*args):
             ok = real_create(*args)
@@ -557,15 +573,18 @@ class CMakePolicyTests(unittest.TestCase):
             return ok
 
         try:
-            with mock.patch.object(_kernel32, "CreateProcessW", side_effect=spy_create), mock.patch.object(
-                _kernel32, "AssignProcessToJobObject", return_value=0
+            with (
+                mock.patch.object(_kernel32, "UpdateProcThreadAttribute", side_effect=spy_update),
+                mock.patch.object(_kernel32, "CreateProcessW", side_effect=spy_create),
+                mock.patch.object(_kernel32, "ResumeThread", return_value=0xFFFFFFFF),
             ):
                 with self.assertRaises(OSError) as ctx:
                     _run_win32([sys.executable, "-c", "import time; time.sleep(60)"], timeout=5)
-            self.assertIn("AssignProcessToJobObject failed", str(ctx.exception))
+            self.assertIn(_PROC_THREAD_ATTRIBUTE_JOB_LIST, seen_attrs)
+            self.assertIn("ResumeThread failed", str(ctx.exception))
             self.assertEqual(len(retained), 1, "expected one created child process handle")
             wait_res = _kernel32.WaitForSingleObject(retained[0], 5000)
-            self.assertEqual(wait_res, _WAIT_OBJECT_0, "suspended child did not terminate after AssignProcessToJobObject failure")
+            self.assertEqual(wait_res, _WAIT_OBJECT_0, "suspended child did not terminate after startup failure")
             exit_code = wintypes.DWORD(0)
             self.assertTrue(_kernel32.GetExitCodeProcess(retained[0], ctypes.byref(exit_code)))
             self.assertEqual(int(exit_code.value), 1)
