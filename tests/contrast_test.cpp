@@ -53,14 +53,29 @@ struct Image {
 };
 
 IWICImagingFactory* ContrastWic() {
+    static HRESULT hr = E_FAIL;
     static ComPtr<IWICImagingFactory> factory = [] {
         CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
         ComPtr<IWICImagingFactory> f;
-        CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f));
+        hr = CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&f));
         return f;
     }();
+    INFO("WIC CoCreateInstance HRESULT=" << hr);
+    REQUIRE(SUCCEEDED(hr));
+    REQUIRE(factory != nullptr);
     return factory.Get();
 }
+
+struct RestoreThemeState {
+    rui::ColorPalette dark = rui::DarkPalette;
+    rui::ColorPalette light = rui::LightPalette;
+    bool isDark = rui::Theme::IsDark();
+    ~RestoreThemeState() {
+        rui::DarkPalette = dark;
+        rui::LightPalette = light;
+        rui::Theme::SetDark(isDark);
+    }
+};
 
 Image RenderControlOffscreen(UINT w, UINT h, const std::function<bool(ID2D1RenderTarget*)>& paint) {
     Image img{w, h, {}};
@@ -148,7 +163,7 @@ TEST_CASE("WCAG contrast floor holds for every text and border token pair in bot
 
 TEST_CASE("StatusBar notification text meets 4.5:1 floor on tinted pill in both themes",
           "[ui][theme][contrast]") {
-    const bool savedIsDark = rui::Theme::IsDark();
+    RestoreThemeState restore;
     uitest::HiddenHost host(L"ResoluteContrastStatusHost");
     REQUIRE(host.ready);
 
@@ -165,6 +180,10 @@ TEST_CASE("StatusBar notification text meets 4.5:1 floor on tinted pill in both 
             const int w = 480;
             const int h = rui::Dpi::Scale(rui::StatusBar::BASE_HEIGHT, 96);
             sb.Resize(0, 0, w, h);
+            // Populate and hover the right segment behind the notification toast (toastX = w * 0.60 = 288)
+            // to prove underlying segment text/hover cannot lower pill text contrast.
+            sb.SetRightText(L"Background segment text");
+            SendMessageW(sb.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(w - 40, h / 2));
             sb.ShowNotification(L"88888", notifyColor, 5000);
             rui::AnimationManager::Instance().Flush();
 
@@ -172,12 +191,15 @@ TEST_CASE("StatusBar notification text meets 4.5:1 floor on tinted pill in both 
                 static_cast<UINT>(w), static_cast<UINT>(h),
                 [&](ID2D1RenderTarget* rt) { return sb.RenderTo(rt); });
 
-            const COLORREF pillGround = rui::Theme::BlendOver(notifyColor, pal.statusBar, 0.15f);
+            // Sample actual rendered pill interior inside the 8px left padding (toastX = 288 -> x = 291, y = h / 2).
+            const UINT toastX = static_cast<UINT>(w * 0.60);
+            const COLORREF renderedPillGround = PixelAt(img, toastX + 3, static_cast<UINT>(h / 2));
+
+            // Scan glyph pixels inside the pill text area (x in [toastX + 8, toastX + 46]) against renderedPillGround.
             double maxTextContrast = 0.0;
-            // Notification pill sits in the right half of the status bar.
             for (UINT y = 4; y < static_cast<UINT>(h - 4); ++y) {
-                for (UINT x = 180; x < static_cast<UINT>(w - 4); ++x) {
-                    const double cr = WcagContrast(PixelAt(img, x, y), pillGround);
+                for (UINT x = toastX + 8; x < toastX + 46 && x < img.w; ++x) {
+                    const double cr = WcagContrast(PixelAt(img, x, y), renderedPillGround);
                     if (cr > maxTextContrast) maxTextContrast = cr;
                 }
             }
@@ -192,14 +214,13 @@ TEST_CASE("StatusBar notification text meets 4.5:1 floor on tinted pill in both 
         }
     }
     std::fflush(stdout);
-    rui::Theme::SetDark(savedIsDark);
 }
 
 TEST_CASE("Toolbar settled hover border and focus ring meet 3:1 floor in both themes",
           "[ui][theme][contrast]") {
+    RestoreThemeState restore;
     const rui::ColorPalette savedDark = rui::DarkPalette;
     const rui::ColorPalette savedLight = rui::LightPalette;
-    const bool savedIsDark = rui::Theme::IsDark();
 
     uitest::HiddenHost host(L"ResoluteContrastToolbarHost");
     REQUIRE(host.ready);
@@ -231,12 +252,20 @@ TEST_CASE("Toolbar settled hover border and focus ring meet 3:1 floor in both th
                 static_cast<UINT>(w), static_cast<UINT>(h),
                 [&](ID2D1RenderTarget* rt) { return tb.RenderTo(rt); });
 
-            // Measure hover border along top edge of button 0 (x in [20, 80], y in [2, 8]).
-            double maxHoverBorderCr = 0.0;
-            for (UINT y = 2; y <= 8 && y < img.h; ++y) {
+            // Sample actual rendered hover fill inside button 0 (away from icon/text) and toolbar exterior.
+            const COLORREF renderedHoverFill = PixelAt(img, 50, 7);
+            const COLORREF renderedToolbarBg = PixelAt(img, 260, static_cast<UINT>(h / 2));
+
+            // Measure hover border along top edge of button 0 against BOTH exterior toolbarBg and interior hover fill.
+            double maxHoverBorderVsToolbar = 0.0;
+            double maxHoverBorderVsFill = 0.0;
+            for (UINT y = 2; y <= 6 && y < img.h; ++y) {
                 for (UINT x = 20; x <= 80 && x < img.w; ++x) {
-                    const double cr = WcagContrast(PixelAt(img, x, y), toolbarBg);
-                    if (cr > maxHoverBorderCr) maxHoverBorderCr = cr;
+                    const COLORREF px = PixelAt(img, x, y);
+                    const double crOut = WcagContrast(px, renderedToolbarBg);
+                    const double crIn = WcagContrast(px, renderedHoverFill);
+                    if (crOut > maxHoverBorderVsToolbar) maxHoverBorderVsToolbar = crOut;
+                    if (crIn > maxHoverBorderVsFill) maxHoverBorderVsFill = crIn;
                 }
             }
 
@@ -244,27 +273,26 @@ TEST_CASE("Toolbar settled hover border and focus ring meet 3:1 floor in both th
             double maxFocusRingCr = 0.0;
             for (UINT y = 2; y <= 8 && y < img.h; ++y) {
                 for (UINT x = 115; x <= 145 && x < img.w; ++x) {
-                    const double cr = WcagContrast(PixelAt(img, x, y), toolbarBg);
+                    const double cr = WcagContrast(PixelAt(img, x, y), renderedToolbarBg);
                     if (cr > maxFocusRingCr) maxFocusRingCr = cr;
                 }
             }
 
             const char* accentLabel = accentOpt.has_value() ? "near-ground-accent" : "amber-fallback";
-            std::printf("[contrast] %s | Toolbar hover border (%s) | %.2f:1 (floor 3.0:1)\n",
-                        dark ? "Dark" : "Light", accentLabel, maxHoverBorderCr);
+            std::printf("[contrast] %s | Toolbar hover border (%s) | out=%.2f:1 in=%.2f:1 (floor 3.0:1)\n",
+                        dark ? "Dark" : "Light", accentLabel, maxHoverBorderVsToolbar, maxHoverBorderVsFill);
             std::printf("[contrast] %s | Toolbar focus ring   (%s) | %.2f:1 (floor 3.0:1)\n",
                         dark ? "Dark" : "Light", accentLabel, maxFocusRingCr);
             INFO("theme=" << (dark ? "Dark" : "Light") << " accent=" << accentLabel
-                          << " hoverBorder=" << maxHoverBorderCr << " focusRing=" << maxFocusRingCr);
-            CHECK(maxHoverBorderCr >= 3.0);
+                          << " hoverOut=" << maxHoverBorderVsToolbar
+                          << " hoverIn=" << maxHoverBorderVsFill
+                          << " focusRing=" << maxFocusRingCr);
+            CHECK(maxHoverBorderVsToolbar >= 3.0);
+            CHECK(maxHoverBorderVsFill >= 3.0);
             CHECK(maxFocusRingCr >= 3.0);
 
             DestroyWindow(tb.Handle());
         }
     }
     std::fflush(stdout);
-
-    rui::DarkPalette = savedDark;
-    rui::LightPalette = savedLight;
-    rui::Theme::SetDark(savedIsDark);
 }

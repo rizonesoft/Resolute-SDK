@@ -558,12 +558,20 @@ void StatusBar::OnPaint() {
             toastX + notifyWidth, size.height - notifyPadY
         );
 
+        const auto pillRounded = D2D1::RoundedRect(pillRc, 3.0f, 3.0f);
+
+        // Opaque status-bar backing so underlying segment text or hover fill
+        // never bleeds through the translucent notification pill.
+        auto notifyBackdropColor = ToD2DColor(c.statusBar, m_notifyAlpha);
+        ComPtr<ID2D1SolidColorBrush> notifyBackdropBrush;
+        m_rt->CreateSolidColorBrush(notifyBackdropColor, &notifyBackdropBrush);
+        m_rt->FillRoundedRectangle(pillRounded, notifyBackdropBrush.Get());
+
         auto notifyBgColor = ToD2DColor(m_notifyColor);
         notifyBgColor.a = 0.15f * m_notifyAlpha;
         ComPtr<ID2D1SolidColorBrush> notifyBgBrush;
         m_rt->CreateSolidColorBrush(notifyBgColor, &notifyBgBrush);
-        m_rt->FillRoundedRectangle(
-            D2D1::RoundedRect(pillRc, 3.0f, 3.0f), notifyBgBrush.Get());
+        m_rt->FillRoundedRectangle(pillRounded, notifyBgBrush.Get());
 
         COLORREF pillGround = Theme::BlendOver(m_notifyColor, c.statusBar, 0.15f * m_notifyAlpha);
         auto notifyTextColor = ToD2DColor(
