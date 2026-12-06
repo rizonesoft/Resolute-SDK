@@ -33,7 +33,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | Order | Section | Deliverable | Depends On | Status |
 | ----- | ------- | ----------- | ---------- | ------ |
 | 1 | §1 | Palette values in the theme | -- | [x] |
-| 2 | §2 | Contrast floor test for token pairs | §1 | [ ] |
+| 2 | §2 | Contrast floor test for token pairs | §1 | [x] |
 | 3 | §3 | Rendered goldens re-captured | §1, D00 T01 §3 | [ ] |
 | 4 | §4 | House-style contract moved from Resolute | D00 T01 §3 | [ ] |
 | 5 | §5 | Chart control for values over time | §1 | [ ] |
@@ -93,9 +93,12 @@ The two palettes in `theme.cpp` take the values `DESIGN.md` section 3 states, an
 - [x] Add `tests/contrast_test.cpp` (`[ui][theme][contrast]`) computing WCAG 2.1 relative luminance and contrast independently for `text` (on `background`, `surface`, `surfaceHover`, `toolbar`, `accentSubtle`, `surfaceBase`, `surfaceLow`, `surfaceMid`, `surfaceHigh`), `textSecondary` (on `background`, `surface`, `surfaceHover`, `toolbar`, `surfaceBase`, `surfaceLow`, `surfaceMid`, `surfaceHigh`), `statusBarText` (on `statusBar`, `surfaceHover`), and `StatusBar` notification text on its tinted pill (default accent and ground-matching colour, hardening `statusbar.cpp:568`), at 4.5:1 in both themes. Done when: `ctest --preset debug -L contrast -V` passes and prints every pair's theme, name, measured ratio, and floor. Cheaper substitute: asserting a hand-typed ratio, which is not a measurement.
 - [x] Add the unified 3:1 pairs in `tests/contrast_test.cpp`: `border` on `background`, `surface`, `surfaceHover`, `toolbar`, and `statusBar`; `accent` on `background` and `surface`; and settled composited rendered checks for `Toolbar` hover border (`toolbar.cpp:447-448`) and keyboard focus ring (`toolbar.cpp:598-599`) under both Amber fallback and a near-ground system accent in both themes. Done when: all pairs and rendered indicators pass >= 3.0:1 in both themes.
 - [x] Prove both floors can fail: (1) lower `textSecondary` in `theme.cpp`, rebuild `debug`, and observe the named 4.5:1 failure with pair/ratio/floor; (2) set `border` equal to `background` in `theme.cpp`, rebuild `debug`, and observe the named 3.0:1 failure (`1.00:1`); then revert, rebuild `debug` and `release`, and re-run green. Done when: both negative failures and restored passes are recorded.
-- [ ] Commit: `tests: the contrast floor is measured for every token pair`
+- [x] Commit: `tests: the contrast floor is measured for every token pair`
 
 **Test checkpoint:** Rebuild `debug` and `release` (`cmake --build --preset debug` and `cmake --build --preset release`), run `reskit\cmake\bin\ctest.exe --preset debug -L contrast -V` confirming both themes and every pair/ratio/floor appear and pass, run full `ctest --preset debug` and `ctest --preset release`, run `python scripts/design-lint.py`, and record both negative rebuild proofs (`textSecondary` 4.5:1 and `border` 3.0:1).
+
+> **Verified:** 2026-12-06 | §2 | 85bd01fd82ec0bac6222b7ee14707aed7f9b930b
+> **Review:** `docs/reviews/d01-t01-s2.json`
 
 ## 3. Rendered Goldens Re-Captured
 

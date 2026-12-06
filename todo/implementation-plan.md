@@ -41,7 +41,7 @@ Sections: 10 | Checklist items: 48
 | Status | Reference   | Deliverable                                         | Needs                         | Items |
 | ------ | ----------- | --------------------------------------------------- | ----------------------------- | ----- |
 | [x]    | D01 T01 §1  | Palette Values in the Theme                         | windows-host                  | 6     |
-| [ ]    | D01 T01 §2  | Contrast Floor Test for Token Pairs                 | windows-host                  | 4     |
+| [x]    | D01 T01 §2  | Contrast Floor Test for Token Pairs                 | windows-host                  | 4     |
 | [ ]    | D01 T01 §3  | Rendered Goldens Re-Captured                        | windows-host, display-session | 3     |
 | [ ]    | D01 T01 §4  | House-Style Contract Moved From Resolute            | windows-host                  | 4     |
 | [ ]    | D01 T01 §5  | Chart Control for Values Over Time                  | windows-host, display-session | 8     |
@@ -130,6 +130,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 13/82 verified sections, 16 ready to run now.
+Progress: 14/82 verified sections, 15 ready to run now.
 
-Checklist: 79/458 items completed (includes Commit items).
+Checklist: 80/458 items completed (includes Commit items).

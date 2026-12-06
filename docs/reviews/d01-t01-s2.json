@@ -1,0 +1,105 @@
+{
+  "ref": "D01 T01 \u00a72",
+  "title": "Contrast Floor Test for Token Pairs",
+  "implementation_sha": "85bd01fd82ec0bac6222b7ee14707aed7f9b930b",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/01-design/D01-T01-s2.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "design-lint.py exit 0; Debug+Release builds exit 0; Debug -L contrast -V 3/3 (52 token pairs + StatusBar notification + Toolbar hover/focus); Debug 119/119; Release 119/119; negative proofs textSecondary (4.5:1) and border (3:1) both failed exit 8; gates.yml green at 85bd01fd82ec https://github.com/rizonesoft/Resolute-SDK/actions/runs/47673230858"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s2.md",
+    "verdict": "reconciled",
+    "candidate": "85bd01fd82ec0bac6222b7ee14707aed7f9b930b",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s2.md",
+    "candidate": "632f3f684dd2532b640018bcf5fe3d3f5f382c4e",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "632f3f684dd2532b640018bcf5fe3d3f5f382c4e",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 4,
+  "pass_cap": 33
+}
