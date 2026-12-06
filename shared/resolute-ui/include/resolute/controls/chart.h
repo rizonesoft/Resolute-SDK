@@ -148,6 +148,7 @@ public:
     const ChartPlotMetrics&            LastPlotMetrics() const { return m_lastMetrics; }
     const std::vector<ChartAxisLabel>& LastXAxisLabels() const { return m_lastXLabels; }
     const std::vector<ChartAxisLabel>& LastYAxisLabels() const { return m_lastYLabels; }
+    int                                LastLegendItemCount() const { return m_lastLegendItemCount; }
 
     // ── Reduced Motion ──────────────────────────────────────────
     using ReducedMotionQueryFn = bool(*)();
@@ -162,6 +163,7 @@ public:
     std::wstring UiaSeriesValue(int seriesIndex) const;
     D2D1_RECT_F  UiaSeriesBoundsScreen(int seriesIndex) const;
     int          FocusedSeriesIndex() const { return m_focusedSeries; }
+    void         FocusSeries(int seriesIndex);
     bool         IsAlive() const { return m_hwnd != nullptr; }
 
 private:
@@ -213,6 +215,7 @@ private:
     int      m_hoveredPoint      = -1;
     int      m_animSeriesIndex   = -1;
     int      m_lastPlotWidthPx   = 0;
+    int      m_lastLegendItemCount = 0;
     float    m_pointAnimProgress = 1.0f;
     uint32_t m_pointAnimId       = 0;
 
@@ -236,8 +239,9 @@ private:
 
     COLORREF SeriesColor(const ChartSeries& s, const ColorPalette& c) const;
     std::wstring EffectiveUnit(int seriesIdx) const;
-    std::wstring FormatTimestamp(int64_t timestampMs, bool includeDate, bool includeOffset) const;
-    std::wstring FormatValue(double val, const std::wstring& unit) const;
+    std::wstring FormatTimestamp(int64_t timestampMs, bool includeDate, bool includeOffset,
+                                 bool includeSeconds = false) const;
+    std::wstring FormatValue(double val, const std::wstring& unit, bool highPrecision = false) const;
     bool         WindowHasRepeatedLocalHour(int64_t startMs, int64_t endMs) const;
     ChartReadout BuildReadout(int seriesIdx, int pointIdx) const;
 

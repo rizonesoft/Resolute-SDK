@@ -306,6 +306,15 @@ TEST_CASE("Chart model round-trip, NaN/Inf rejection, ordering, and lifecycle", 
     chart.UpdateDpi(96);
     chart.Resize(0, 0, 480, 240);
 
+    // RenderTo reports failure on null and unbound DC render targets.
+    REQUIRE_FALSE(chart.RenderTo(nullptr));
+    const D2D1_RENDER_TARGET_PROPERTIES dcProps = D2D1::RenderTargetProperties(
+        D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+        D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED));
+    ComPtr<ID2D1DCRenderTarget> unboundDc;
+    REQUIRE(SUCCEEDED(rui::RenderContext::D2D()->CreateDCRenderTarget(&dcProps, &unboundDc)));
+    REQUIRE_FALSE(chart.RenderTo(unboundDc.Get()));
+
     // Empty chart renders safely with "No data" and invalid readout.
     auto emptyImg = RenderChartOffscreen(chart, 480, 240);
     REQUIRE(emptyImg.w == 480);
@@ -360,6 +369,40 @@ TEST_CASE("Chart model round-trip, NaN/Inf rejection, ordering, and lifecycle", 
     REQUIRE(chart.GetSeries(0)->points.size() == 3);
     REQUIRE(chart.GetSeries(0)->points[1].timestampMs == kBaseTimeMs + 30000);
     REQUIRE(chart.GetSeries(0)->points[1].value == 32.0);
+
+    // Self-aliasing SetSeriesPoints(0, GetSeries(0)->points) must preserve all points.
+    const size_t beforeSelfAlias = chart.GetSeries(0)->points.size();
+    REQUIRE(chart.SetSeriesPoints(0, chart.GetSeries(0)->points));
+    REQUIRE(chart.GetSeries(0)->points.size() == beforeSelfAlias);
+
+    // Distinct sub-decimal values 1 second apart must produce distinct readouts and UIA values.
+    rui::Chart precChart;
+    precChart.Create(host.hwnd, GetModuleHandleW(nullptr), 4011);
+    precChart.UpdateDpi(96);
+    precChart.Resize(0, 0, 480, 240);
+    rui::ChartTimeConfig precCfg;
+    precCfg.localeName = L"en-US";
+    precCfg.useUtc     = true;
+    precChart.SetTimeConfig(precCfg);
+    rui::ChartSeries precSeries;
+    precSeries.name = L"Working Set";
+    precSeries.unit = L"MB";
+    precSeries.points = {
+        {kBaseTimeMs + 1000, 42.01},
+        {kBaseTimeMs + 2000, 42.04},
+    };
+    precChart.AddSeries(precSeries);
+    SendMessageW(precChart.Handle(), WM_SETFOCUS, 0, 0);
+    SendMessageW(precChart.Handle(), WM_KEYDOWN, VK_HOME, 0);
+    const auto rPrec0 = precChart.FocusedReadout();
+    const auto uiaPrec0 = precChart.UiaRootValue();
+    SendMessageW(precChart.Handle(), WM_KEYDOWN, VK_RIGHT, 0);
+    const auto rPrec1 = precChart.FocusedReadout();
+    const auto uiaPrec1 = precChart.UiaRootValue();
+    REQUIRE(rPrec0.formattedValue == L"42.01 MB");
+    REQUIRE(rPrec1.formattedValue == L"42.04 MB");
+    REQUIRE(rPrec0.formattedTime != rPrec1.formattedTime);
+    REQUIRE(uiaPrec0 != uiaPrec1);
 
     // Single-point and constant-value zero-span scaling must produce valid finite metrics.
     rui::Chart constChart;
@@ -542,6 +585,33 @@ TEST_CASE("Chart pointer hover with crossing tie-break and keyboard navigation",
     SendMessageW(chart.Handle(), WM_MOUSELEAVE, 0, 0);
     REQUIRE_FALSE(chart.HoveredReadout().valid);
 
+    // Equal-timestamp samples: hover resolves nearest-Y among samples sharing the exact timestamp.
+    rui::Chart eqChart;
+    eqChart.Create(host.hwnd, GetModuleHandleW(nullptr), 4012);
+    eqChart.UpdateDpi(96);
+    eqChart.Resize(0, 0, 480, 240);
+    eqChart.SetVisibleTimeRange(kBaseTimeMs, kBaseTimeMs + 20000);
+    eqChart.SetValueRange(0.0, 100.0);
+    rui::ChartSeries eqS;
+    eqS.name = L"Burst";
+    eqS.unit = L"MB";
+    eqS.points = {
+        {kBaseTimeMs + 10000, 20.0},
+        {kBaseTimeMs + 10000, 80.0},
+    };
+    eqChart.AddSeries(eqS);
+    RenderChartOffscreen(eqChart, 480, 240);
+    const auto& eqM = eqChart.LastPlotMetrics();
+    const int eqX  = static_cast<int>(std::round(eqM.plotRect.left + 0.5f * (eqM.plotRect.right - eqM.plotRect.left)));
+    const int eqY1 = static_cast<int>(std::round(eqM.plotRect.bottom - 0.20f * (eqM.plotRect.bottom - eqM.plotRect.top)));
+    const int eqY2 = static_cast<int>(std::round(eqM.plotRect.bottom - 0.80f * (eqM.plotRect.bottom - eqM.plotRect.top)));
+    SendMessageW(eqChart.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(eqX, eqY1));
+    REQUIRE(eqChart.HoveredReadout().valid);
+    REQUIRE(eqChart.HoveredReadout().value == 20.0);
+    SendMessageW(eqChart.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(eqX, eqY2));
+    REQUIRE(eqChart.HoveredReadout().valid);
+    REQUIRE(eqChart.HoveredReadout().value == 80.0);
+
     // Keyboard navigation: focus ring renders, Left/Right traverse & clamp, Up/Down switch series, Home/End jump.
     SendMessageW(chart.Handle(), WM_SETFOCUS, 0, 0);
     REQUIRE(chart.HasKeyboardFocus());
@@ -647,12 +717,16 @@ TEST_CASE("Chart UI Automation exposes series, read-only values, empty state, an
     ComPtr<IUIAutomationElement> child;
     REQUIRE(SUCCEEDED(walker->GetFirstChildElement(root.Get(), &child)));
     std::vector<std::wstring> childNames;
+    ComPtr<IUIAutomationElement> secondChild;
     while (child) {
         BSTR name = nullptr;
         REQUIRE(SUCCEEDED(child->get_CurrentName(&name)));
         REQUIRE(name != nullptr);
         childNames.emplace_back(name);
         SysFreeString(name);
+        if (childNames.size() == 2) {
+            secondChild = child;
+        }
 
         ComPtr<IUIAutomationValuePattern> childVal;
         REQUIRE(SUCCEEDED(child->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&childVal))));
@@ -714,6 +788,31 @@ TEST_CASE("Chart UI Automation exposes series, read-only values, empty state, an
     }
     uia->RemoveAllEventHandlers();
     REQUIRE(spy->callCount.load() > 0);
+
+    // UIA SetFocus on series 1 must select series 1 (not leave focus on series 0).
+    REQUIRE(secondChild != nullptr);
+    SendMessageW(chart.Handle(), WM_KEYDOWN, VK_UP, 0);
+    REQUIRE(chart.FocusedSeriesIndex() == 0);
+    REQUIRE(SUCCEEDED(secondChild->SetFocus()));
+    REQUIRE(chart.FocusedSeriesIndex() == 1);
+    BSTR afterFocusVal = nullptr;
+    REQUIRE(SUCCEEDED(rootVal->get_CurrentValue(&afterFocusVal)));
+    const std::wstring focusValStr = afterFocusVal ? std::wstring(afterFocusVal) : std::wstring();
+    SysFreeString(afterFocusVal);
+    REQUIRE(focusValStr.find(L"Commit Size") != std::wstring::npos);
+
+    // Teardown with a client-held child reference must cleanly disconnect without leaking or crashing.
+    {
+        rui::Chart tempChart;
+        tempChart.Create(host.hwnd, GetModuleHandleW(nullptr), 4013);
+        tempChart.AddSeries(s0);
+        ComPtr<IUIAutomationElement> tempRoot;
+        REQUIRE(SUCCEEDED(uia->ElementFromHandle(tempChart.Handle(), &tempRoot)));
+        ComPtr<IUIAutomationElement> heldChild;
+        REQUIRE(SUCCEEDED(walker->GetFirstChildElement(tempRoot.Get(), &heldChild)));
+        REQUIRE(heldChild != nullptr);
+        // tempChart goes out of scope while heldChild and tempRoot are still alive.
+    }
 }
 
 // ── 5. 100,000-point full-pipeline frame budget ─────────────────
@@ -782,6 +881,16 @@ TEST_CASE("Chart 100,000-point series renders within frame budget and <= 1 point
     INFO("100k-point median full-pipeline render time: " << medianMs << " ms (budget " << kBudgetMs << " ms)");
     REQUIRE(medianMs <= kBudgetMs);
     REQUIRE(chart.LastDrawnPointCount() <= static_cast<size_t>(chart.LastPlotWidthPx()));
+
+    // Hovering across 100k points reuses cached frame metrics (O(S * log N), no full rescan).
+    const auto h0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 100; ++i) {
+        SendMessageW(chart.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(100 + i * 4, 120));
+    }
+    const double hoverMs = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - h0).count();
+    INFO("100x WM_MOUSEMOVE on 100k-point chart: " << hoverMs << " ms");
+    REQUIRE(hoverMs < 20.0);
 }
 
 // ── 6. High contrast system colours + distinct dash patterns ────
@@ -1055,6 +1164,24 @@ TEST_CASE("Chart axis labels handle locale, midnight rollover, DST repeated hour
             }
         }
     }
+
+    // Narrow chart at BASE_MIN_WIDTH with two long localized names keeps both series in the legend (ellipsis).
+    rui::Chart narrowLegend;
+    narrowLegend.Create(host.hwnd, GetModuleHandleW(nullptr), 4014);
+    narrowLegend.UpdateDpi(96);
+    narrowLegend.Resize(0, 0, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
+    rui::ChartSeries longA;
+    longA.name = L"Arbeitsspeicher Auslastung (Privat)";
+    longA.unit = L"MB";
+    longA.points = {{kBaseTimeMs, 20.0}, {kBaseTimeMs + 60000, 40.0}};
+    rui::ChartSeries longB;
+    longB.name = L"Zugesicherter Virtueller Speicher";
+    longB.unit = L"MB";
+    longB.points = {{kBaseTimeMs, 30.0}, {kBaseTimeMs + 60000, 50.0}};
+    narrowLegend.AddSeries(longA);
+    narrowLegend.AddSeries(longB);
+    RenderChartOffscreen(narrowLegend, rui::Chart::BASE_MIN_WIDTH, rui::Chart::BASE_MIN_HEIGHT);
+    REQUIRE(narrowLegend.LastLegendItemCount() == 2);
 }
 
 // ── 9. Offscreen goldens + independent oracles + mutation proof ─
@@ -1102,7 +1229,8 @@ TEST_CASE("Chart rendered goldens match in light and dark at 96 and 144 DPI and 
             [](const auto& lbl) { return lbl.text.find(L"MB") != std::wstring::npos; });
         REQUIRE(hasUnitLabel);
 
-        // Series 0 point at t=+180s (v=74.0) must draw accent ink at its expected plot coordinate.
+        // Series 0 point at t=+180s (v=74.0) must draw the exact accent stroke colour (not gridline/fill).
+        const COLORREF expectedStroke = rui::Theme::EnsureContrast(c.accent, c.surface, 3.0f);
         const float plotW = m.plotRect.right - m.plotRect.left;
         const float plotH = m.plotRect.bottom - m.plotRect.top;
         const int px3 = static_cast<int>(std::round(m.plotRect.left + 0.60f * plotW));
@@ -1110,7 +1238,7 @@ TEST_CASE("Chart rendered goldens match in light and dark at 96 and 144 DPI and 
         bool sawSeriesInk = false;
         for (int dx = -2; dx <= 2; ++dx) {
             for (int dy = -2; dy <= 2; ++dy) {
-                if (ColorDistance(PixelAt(actual, px3 + dx, py3 + dy), c.surface) > 25) {
+                if (ColorDistance(PixelAt(actual, px3 + dx, py3 + dy), expectedStroke) < 35) {
                     sawSeriesInk = true;
                 }
             }

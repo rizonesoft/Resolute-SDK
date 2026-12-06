@@ -125,7 +125,7 @@ public:
     ChartSeriesUiaProvider(ChartUiaProvider* root, Chart* chart, int seriesIndex);
     ~ChartSeriesUiaProvider();
 
-    void Disconnect() { m_chart = nullptr; }
+    void Disconnect();
 
     // IUnknown
     ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refCount; }
@@ -233,7 +233,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetFocus() override {
         if (!m_chart || !m_chart->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
-        ::SetFocus(m_chart->Handle());
+        m_chart->FocusSeries(m_seriesIndex);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override;
@@ -284,9 +284,7 @@ public:
 
     void Disconnect() {
         m_chart = nullptr;
-        for (auto* child : m_children) {
-            if (child) child->Disconnect();
-        }
+        ClearChildren();
     }
 
     ChartSeriesUiaProvider* GetOrCreateChild(int index) {
@@ -501,7 +499,19 @@ ChartSeriesUiaProvider::ChartSeriesUiaProvider(ChartUiaProvider* root, Chart* ch
 }
 
 ChartSeriesUiaProvider::~ChartSeriesUiaProvider() {
-    if (m_root) m_root->Release();
+    if (m_root) {
+        m_root->Release();
+        m_root = nullptr;
+    }
+}
+
+void ChartSeriesUiaProvider::Disconnect() {
+    m_chart = nullptr;
+    if (m_root) {
+        ChartUiaProvider* r = m_root;
+        m_root = nullptr;
+        r->Release();
+    }
 }
 
 HRESULT STDMETHODCALLTYPE ChartSeriesUiaProvider::Navigate(
@@ -593,8 +603,7 @@ void Chart::Create(HWND parent, HINSTANCE hInst, int id) {
     m_parent = parent;
     m_dpi    = Dpi::Get(parent);
 
-    static bool registered = false;
-    if (!registered) {
+    static const bool classRegistered = [hInst]() {
         WNDCLASSEXW wc{};
         wc.cbSize        = sizeof(wc);
         wc.style         = CS_HREDRAW | CS_VREDRAW;
@@ -602,8 +611,14 @@ void Chart::Create(HWND parent, HINSTANCE hInst, int id) {
         wc.hInstance     = hInst;
         wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
         wc.lpszClassName = L"ResoluteChart";
-        RegisterClassExW(&wc);
-        registered = true;
+        if (RegisterClassExW(&wc) != 0) {
+            return true;
+        }
+        return GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+    }();
+    if (!classRegistered) {
+        m_hwnd = nullptr;
+        return;
     }
 
     m_hwnd = CreateWindowExW(
@@ -656,7 +671,11 @@ void Chart::EnsureResources(ID2D1RenderTarget* rt) {
         m_solidBrush.Reset();
         m_brushTarget = rt;
         if (rt) {
-            rt->CreateSolidColorBrush(ToD2DColor(Theme::Colors().text), &m_solidBrush);
+            const HRESULT hr = rt->CreateSolidColorBrush(ToD2DColor(Theme::Colors().text), &m_solidBrush);
+            if (FAILED(hr)) {
+                m_paintHr = hr;
+                m_solidBrush.Reset();
+            }
         }
     }
     if (!m_strokeStyles[0] && RenderContext::D2D()) {
@@ -713,6 +732,7 @@ int Chart::AddSeries(const ChartSeries& series) {
     if (m_uiaProvider) {
         m_uiaProvider->ClearChildren();
     }
+    m_lastMetrics.valid = false;
     ClampSelectionsToWindow();
     Repaint();
     return static_cast<int>(m_series.size()) - 1;
@@ -729,6 +749,7 @@ void Chart::ClearSeries() {
     m_hoveredSeries = -1;
     m_hoveredPoint  = -1;
     m_hasHover      = false;
+    m_lastMetrics.valid = false;
     if (m_uiaProvider) {
         m_uiaProvider->ClearChildren();
     }
@@ -746,16 +767,18 @@ bool Chart::SetSeriesPoints(int index, const std::vector<ChartPoint>& points) {
     if (index < 0 || index >= static_cast<int>(m_series.size())) {
         return false;
     }
-    auto& dst = m_series[static_cast<size_t>(index)].points;
-    dst.clear();
-    dst.reserve(points.size());
+    // Build replacement vector first so self-aliasing (SetSeriesPoints(i, GetSeries(i)->points)) works safely.
+    std::vector<ChartPoint> filtered;
+    filtered.reserve(points.size());
     for (const auto& pt : points) {
         if (std::isfinite(pt.value)) {
-            dst.push_back(pt);
+            filtered.push_back(pt);
         }
     }
-    std::stable_sort(dst.begin(), dst.end(),
+    std::stable_sort(filtered.begin(), filtered.end(),
         [](const ChartPoint& a, const ChartPoint& b) { return a.timestampMs < b.timestampMs; });
+    m_series[static_cast<size_t>(index)].points = std::move(filtered);
+    m_lastMetrics.valid = false;
     ClampSelectionsToWindow();
     Repaint();
     return true;
@@ -811,6 +834,7 @@ bool Chart::AppendPoint(int index, int64_t timestampMs, double value) {
             });
     }
 
+    m_lastMetrics.valid = false;
     ClampSelectionsToWindow();
     Repaint();
     NotifyUiaValueChanged(index);
@@ -818,8 +842,9 @@ bool Chart::AppendPoint(int index, int64_t timestampMs, double value) {
 }
 
 void Chart::SetTimeWindowMs(int64_t windowMs) {
-    m_timeWindowMs  = (std::max)(static_cast<int64_t>(1000), windowMs);
-    m_hasCustomTime = false;
+    m_timeWindowMs      = (std::max)(static_cast<int64_t>(1000), windowMs);
+    m_hasCustomTime     = false;
+    m_lastMetrics.valid = false;
     ClampSelectionsToWindow();
     Repaint();
 }
@@ -828,15 +853,17 @@ void Chart::SetVisibleTimeRange(int64_t startMs, int64_t endMs) {
     if (endMs <= startMs) {
         endMs = startMs + 1000;
     }
-    m_hasCustomTime = true;
-    m_customStartMs = startMs;
-    m_customEndMs   = endMs;
+    m_hasCustomTime     = true;
+    m_customStartMs     = startMs;
+    m_customEndMs       = endMs;
+    m_lastMetrics.valid = false;
     ClampSelectionsToWindow();
     Repaint();
 }
 
 void Chart::ClearVisibleTimeRange() {
-    m_hasCustomTime = false;
+    m_hasCustomTime     = false;
+    m_lastMetrics.valid = false;
     ClampSelectionsToWindow();
     Repaint();
 }
@@ -845,9 +872,10 @@ void Chart::SetValueRange(double minVal, double maxVal) {
     if (!std::isfinite(minVal) || !std::isfinite(maxVal) || maxVal <= minVal) {
         return;
     }
-    m_hasCustomValue = true;
-    m_customMinVal   = minVal;
-    m_customMaxVal   = maxVal;
+    m_hasCustomValue    = true;
+    m_customMinVal      = minVal;
+    m_customMaxVal      = maxVal;
+    m_lastMetrics.valid = false;
     Repaint();
 }
 
@@ -1039,7 +1067,8 @@ bool Chart::WindowHasRepeatedLocalHour(int64_t startMs, int64_t endMs) const {
     return offEnd < offStart;
 }
 
-std::wstring Chart::FormatTimestamp(int64_t timestampMs, bool includeDate, bool includeOffset) const {
+std::wstring Chart::FormatTimestamp(int64_t timestampMs, bool includeDate, bool includeOffset,
+                                    bool includeSeconds) const {
     SYSTEMTIME local{};
     int offsetMin = 0;
     if (!ToConfiguredLocalTime(timestampMs, m_timeConfig, local, offsetMin)) {
@@ -1050,8 +1079,13 @@ std::wstring Chart::FormatTimestamp(int64_t timestampMs, bool includeDate, bool 
         : m_timeConfig.localeName.c_str();
 
     wchar_t timeBuf[64]{};
-    if (GetTimeFormatEx(locale, TIME_NOSECONDS, &local, nullptr, timeBuf, 64) == 0) {
-        swprintf(timeBuf, 64, L"%02u:%02u", local.wHour, local.wMinute);
+    const DWORD timeFlags = includeSeconds ? 0u : TIME_NOSECONDS;
+    if (GetTimeFormatEx(locale, timeFlags, &local, nullptr, timeBuf, 64) == 0) {
+        if (includeSeconds) {
+            swprintf(timeBuf, 64, L"%02u:%02u:%02u", local.wHour, local.wMinute, local.wSecond);
+        } else {
+            swprintf(timeBuf, 64, L"%02u:%02u", local.wHour, local.wMinute);
+        }
     }
 
     std::wstring out;
@@ -1070,8 +1104,29 @@ std::wstring Chart::FormatTimestamp(int64_t timestampMs, bool includeDate, bool 
     return out;
 }
 
-std::wstring Chart::FormatValue(double val, const std::wstring& unit) const {
+std::wstring Chart::FormatValue(double val, const std::wstring& unit, bool highPrecision) const {
     wchar_t buf[64]{};
+    if (highPrecision) {
+        swprintf(buf, 64, L"%.4f", val);
+        std::wstring num(buf);
+        const size_t dot = num.find(L'.');
+        if (dot != std::wstring::npos) {
+            while (!num.empty() && num.back() == L'0') {
+                num.pop_back();
+            }
+            if (!num.empty() && num.back() == L'.') {
+                num.pop_back();
+            }
+        }
+        if (num == L"-0") {
+            num = L"0";
+        }
+        if (!unit.empty()) {
+            num += L' ';
+            num += unit;
+        }
+        return num;
+    }
     const double rounded = std::round(val);
     if (std::abs(val - rounded) < 0.05) {
         swprintf(buf, 64, L"%.0f", rounded);
@@ -1107,8 +1162,8 @@ ChartReadout Chart::BuildReadout(int seriesIdx, int pointIdx) const {
     r.value          = pt.value;
     r.seriesName     = s.name;
     r.unit           = EffectiveUnit(seriesIdx);
-    r.formattedTime  = FormatTimestamp(pt.timestampMs, true, repeatedHour);
-    r.formattedValue = FormatValue(pt.value, r.unit);
+    r.formattedTime  = FormatTimestamp(pt.timestampMs, true, repeatedHour, true);
+    r.formattedValue = FormatValue(pt.value, r.unit, true);
     return r;
 }
 
@@ -1241,26 +1296,59 @@ void Chart::NotifyUiaValueChanged(int seriesIdx) {
     }
 }
 
+void Chart::FocusSeries(int seriesIndex) {
+    if (seriesIndex < 0 || seriesIndex >= static_cast<int>(m_series.size())) {
+        return;
+    }
+    m_hasFocus      = true;
+    m_focusedSeries = seriesIndex;
+    int64_t startMs = 0, endMs = 0;
+    ComputeVisibleRange(startMs, endMs);
+    int first = 0, last = -1;
+    VisibleIndexBounds(seriesIndex, startMs, endMs, first, last);
+    if (last >= first) {
+        if (m_focusedPoint < first || m_focusedPoint > last) {
+            m_focusedPoint = last;
+        }
+    } else {
+        m_focusedPoint = -1;
+    }
+    if (m_hwnd) {
+        ::SetFocus(m_hwnd);
+    }
+    Repaint();
+    NotifyUiaValueChanged(seriesIndex);
+}
+
 // ── Interaction (Always Over Original Unreduced Visible Samples) ─
 
 void Chart::UpdateHoverAt(int x, int y) {
     m_hoverPos = {x, y};
     int64_t startMs = 0, endMs = 0;
-    ComputeVisibleRange(startMs, endMs);
     double minVal = 0.0, maxVal = 1.0;
-    ComputeValueRange(startMs, endMs, minVal, maxVal);
+    D2D1_RECT_F plot = D2D1::RectF(0, 0, 0, 0);
 
-    D2D1_RECT_F plot = m_lastMetrics.valid ? m_lastMetrics.plotRect : D2D1::RectF(0, 0, 0, 0);
-    if (!m_lastMetrics.valid && m_hwnd) {
-        RECT cr{};
-        GetClientRect(m_hwnd, &cr);
-        const float leftPad   = Dpi::ScaleF(58.0f, m_dpi);
-        const float rightPad  = Dpi::ScaleF(12.0f, m_dpi);
-        const float topPad    = Dpi::ScaleF(22.0f, m_dpi);
-        const float bottomPad = Dpi::ScaleF(26.0f, m_dpi);
-        plot = D2D1::RectF(leftPad, topPad,
-                           (std::max)(leftPad + 1.0f, static_cast<float>(cr.right) - rightPad),
-                           (std::max)(topPad + 1.0f, static_cast<float>(cr.bottom) - bottomPad));
+    // Reuse cached painted frame metrics when valid so WM_MOUSEMOVE stays O(S * log N).
+    if (m_lastMetrics.valid) {
+        plot    = m_lastMetrics.plotRect;
+        startMs = m_lastMetrics.minTimestampMs;
+        endMs   = m_lastMetrics.maxTimestampMs;
+        minVal  = m_lastMetrics.minValue;
+        maxVal  = m_lastMetrics.maxValue;
+    } else {
+        ComputeVisibleRange(startMs, endMs);
+        ComputeValueRange(startMs, endMs, minVal, maxVal);
+        if (m_hwnd) {
+            RECT cr{};
+            GetClientRect(m_hwnd, &cr);
+            const float leftPad   = Dpi::ScaleF(56.0f, m_dpi);
+            const float rightPad  = Dpi::ScaleF(16.0f, m_dpi);
+            const float topPad    = Dpi::ScaleF(36.0f, m_dpi);
+            const float bottomPad = Dpi::ScaleF(34.0f, m_dpi);
+            plot = D2D1::RectF(leftPad, topPad,
+                               (std::max)(leftPad + 1.0f, static_cast<float>(cr.right) - rightPad),
+                               (std::max)(topPad + 1.0f, static_cast<float>(cr.bottom) - bottomPad));
+        }
     }
 
     const float plotW = plot.right - plot.left;
@@ -1280,6 +1368,26 @@ void Chart::UpdateHoverAt(int x, int y) {
     double bestDx  = (std::numeric_limits<double>::max)();
     double bestDy  = (std::numeric_limits<double>::max)();
 
+    auto considerIndex = [&](int s, int idx, const std::vector<ChartPoint>& pts) {
+        const auto& pt = pts[static_cast<size_t>(idx)];
+        const double px = plot.left +
+            (static_cast<double>(pt.timestampMs - startMs) / static_cast<double>(endMs - startMs)) * plotW;
+        const double py = plot.bottom - ((pt.value - minVal) / (maxVal - minVal)) * plotH;
+        const double dx = std::abs(px - fx);
+        const double dy = std::abs(py - fy);
+
+        // Primary key: nearest X within 1px tie tolerance; secondary key: nearest Y (handles crossing/equal-time).
+        constexpr double kTiePx = 1.0;
+        const bool better = (bestSeries < 0) || (dx + kTiePx < bestDx) ||
+                            (std::abs(dx - bestDx) <= kTiePx && dy + 0.5 < bestDy);
+        if (better) {
+            bestSeries = s;
+            bestPoint  = idx;
+            bestDx     = dx;
+            bestDy     = dy;
+        }
+    };
+
     for (int s = 0; s < static_cast<int>(m_series.size()); ++s) {
         int first = 0, last = -1;
         VisibleIndexBounds(s, startMs, endMs, first, last);
@@ -1291,29 +1399,21 @@ void Chart::UpdateHoverAt(int x, int y) {
         auto it = std::lower_bound(beginIt, endIt, targetTs,
             [](const ChartPoint& p, int64_t ts) { return p.timestampMs < ts; });
 
-        int candIndices[2] = { -1, -1 };
-        int candCount = 0;
-        if (it != endIt) candIndices[candCount++] = static_cast<int>(std::distance(pts.begin(), it));
-        if (it != beginIt) candIndices[candCount++] = static_cast<int>(std::distance(pts.begin(), it - 1));
-
-        for (int ci = 0; ci < candCount; ++ci) {
-            const int idx = candIndices[ci];
-            const auto& pt = pts[static_cast<size_t>(idx)];
-            const double px = plot.left +
-                (static_cast<double>(pt.timestampMs - startMs) / static_cast<double>(endMs - startMs)) * plotW;
-            const double py = plot.bottom - ((pt.value - minVal) / (maxVal - minVal)) * plotH;
-            const double dx = std::abs(px - fx);
-            const double dy = std::abs(py - fy);
-
-            // Primary key: nearest X within 1px tie tolerance; secondary key: nearest Y (handles crossing lines).
-            constexpr double kTiePx = 1.0;
-            const bool better = (bestSeries < 0) || (dx + kTiePx < bestDx) ||
-                                (std::abs(dx - bestDx) <= kTiePx && dy + 0.5 < bestDy);
-            if (better) {
-                bestSeries = s;
-                bestPoint  = idx;
-                bestDx     = dx;
-                bestDy     = dy;
+        // Include the full equal-timestamp run at `it` and the full equal-timestamp run before `it`.
+        if (it != endIt) {
+            const int64_t eqTs = it->timestampMs;
+            for (auto cur = it; cur != endIt && cur->timestampMs == eqTs; ++cur) {
+                considerIndex(s, static_cast<int>(std::distance(pts.begin(), cur)), pts);
+            }
+        }
+        if (it != beginIt) {
+            auto prev = it - 1;
+            const int64_t prevTs = prev->timestampMs;
+            while (true) {
+                considerIndex(s, static_cast<int>(std::distance(pts.begin(), prev)), pts);
+                if (prev == beginIt) break;
+                --prev;
+                if (prev->timestampMs != prevTs) break;
             }
         }
     }
@@ -1415,16 +1515,23 @@ void Chart::JumpKeyboardEndpoint(bool toEnd) {
 
 void Chart::OnPaint() {
     if (!m_rt) CreateRenderTarget();
-    if (!m_rt) return;
+    if (!m_rt) {
+        if (SUCCEEDED(m_paintHr)) m_paintHr = E_FAIL;
+        return;
+    }
 
     EnsureResources(m_rt.Get());
-    if (!m_solidBrush) return;
+    if (!m_solidBrush) {
+        if (SUCCEEDED(m_paintHr)) m_paintHr = E_FAIL;
+        return;
+    }
 
     const auto& c = Theme::Colors();
     const bool highContrast = Theme::IsHighContrast();
     const D2D1_SIZE_F size = m_rt->GetSize();
 
-    m_lastDrawnPoints = 0;
+    m_lastDrawnPoints     = 0;
+    m_lastLegendItemCount = 0;
     m_lastXLabels.clear();
     m_lastYLabels.clear();
 
@@ -1496,7 +1603,7 @@ void Chart::OnPaint() {
         legendMaxRight = utcRc.left - Dpi::ScaleF(8.0f, m_dpi);
     }
 
-    // ── Legend Strip (top, filled swatch for area + latest value) ──
+    // ── Legend Strip (top, filled swatch for area + latest value, ellipsis on overflow) ──
     if (m_captionFmt && !m_series.empty()) {
         float lx = plotRc.left;
         const float ly = padOuter;
@@ -1504,13 +1611,33 @@ void Chart::OnPaint() {
         const float swatchH = Dpi::ScaleF(8.0f, m_dpi);
         const float gap     = Dpi::ScaleF(6.0f, m_dpi);
         const float itemGap = Dpi::ScaleF(16.0f, m_dpi);
+        const float availW  = (std::max)(1.0f, legendMaxRight - plotRc.left);
+        const int   nSeries = static_cast<int>(m_series.size());
 
-        for (int s = 0; s < static_cast<int>(m_series.size()); ++s) {
+        ComPtr<IDWriteInlineObject> ellipsisSign;
+        if (RenderContext::DWrite()) {
+            RenderContext::DWrite()->CreateEllipsisTrimmingSign(m_captionFmt.Get(), &ellipsisSign);
+        }
+
+        auto measureText = [&](const std::wstring& txt) -> float {
+            ComPtr<IDWriteTextLayout> layout;
+            if (RenderContext::DWrite() &&
+                SUCCEEDED(RenderContext::DWrite()->CreateTextLayout(
+                    txt.c_str(), static_cast<UINT32>(txt.size()),
+                    m_captionFmt.Get(), availW, legendRowH, &layout))) {
+                DWRITE_TEXT_METRICS tm{};
+                if (SUCCEEDED(layout->GetMetrics(&tm))) {
+                    return std::ceil(tm.widthIncludingTrailingWhitespace) + 2.0f;
+                }
+            }
+            return Dpi::ScaleF(48.0f, m_dpi);
+        };
+
+        std::vector<std::wstring> labels(static_cast<size_t>(nSeries));
+        std::vector<float>        widths(static_cast<size_t>(nSeries), 0.0f);
+        float totalNaturalW = 0.0f;
+        for (int s = 0; s < nSeries; ++s) {
             const auto& series = m_series[static_cast<size_t>(s)];
-            const COLORREF rawCol = SeriesColor(series, c);
-            const COLORREF col = highContrast ? rawCol : Theme::EnsureContrast(rawCol, c.surface, 3.0f);
-            const float midY = ly + legendRowH * 0.5f;
-
             int first = 0, last = -1;
             VisibleIndexBounds(s, startMs, endMs, first, last);
             std::wstring fullLabel = series.name;
@@ -1518,30 +1645,44 @@ void Chart::OnPaint() {
                 fullLabel += L"  ";
                 fullLabel += FormatValue(series.points[static_cast<size_t>(last)].value, EffectiveUnit(s));
             }
+            labels[static_cast<size_t>(s)] = std::move(fullLabel);
+            widths[static_cast<size_t>(s)] = measureText(labels[static_cast<size_t>(s)]);
+            totalNaturalW += swatchW + gap + widths[static_cast<size_t>(s)] + 2.0f;
+            if (s > 0) totalNaturalW += itemGap;
+        }
 
-            auto measureText = [&](const std::wstring& txt) -> float {
-                ComPtr<IDWriteTextLayout> layout;
-                if (RenderContext::DWrite() &&
-                    SUCCEEDED(RenderContext::DWrite()->CreateTextLayout(
-                        txt.c_str(), static_cast<UINT32>(txt.size()),
-                        m_captionFmt.Get(), (std::max)(1.0f, legendMaxRight - lx), legendRowH, &layout))) {
-                    DWRITE_TEXT_METRICS tm{};
-                    if (SUCCEEDED(layout->GetMetrics(&tm))) {
-                        return std::ceil(tm.widthIncludingTrailingWhitespace) + 2.0f;
-                    }
-                }
-                return Dpi::ScaleF(48.0f, m_dpi);
-            };
+        // If full labels with values overflow, fall back to series names first.
+        if (totalNaturalW > availW) {
+            totalNaturalW = 0.0f;
+            for (int s = 0; s < nSeries; ++s) {
+                labels[static_cast<size_t>(s)] = m_series[static_cast<size_t>(s)].name;
+                widths[static_cast<size_t>(s)] = measureText(labels[static_cast<size_t>(s)]);
+                totalNaturalW += swatchW + gap + widths[static_cast<size_t>(s)] + 2.0f;
+                if (s > 0) totalNaturalW += itemGap;
+            }
+        }
 
-            std::wstring label = fullLabel;
-            float textW = measureText(label);
-            if (lx + swatchW + gap + textW > legendMaxRight && label != series.name) {
-                label = series.name;
-                textW = measureText(label);
+        // If names still overflow, allocate bounded equal slots with ellipsis trimming so no series is dropped.
+        const float compactGap = (totalNaturalW > availW) ? Dpi::ScaleF(8.0f, m_dpi) : itemGap;
+        const float maxSlotW   = (nSeries > 0)
+            ? (std::max)(swatchW + gap + Dpi::ScaleF(12.0f, m_dpi),
+                         (availW - compactGap * static_cast<float>(nSeries - 1)) / static_cast<float>(nSeries))
+            : availW;
+
+        for (int s = 0; s < nSeries; ++s) {
+            const auto& series = m_series[static_cast<size_t>(s)];
+            const COLORREF rawCol = SeriesColor(series, c);
+            const COLORREF col = highContrast ? rawCol : Theme::EnsureContrast(rawCol, c.surface, 3.0f);
+            const float midY = ly + legendRowH * 0.5f;
+
+            const float remaining = legendMaxRight - lx;
+            if (remaining < swatchW + 2.0f) {
+                break;
             }
-            if (lx + swatchW + gap + textW > legendMaxRight) {
-                continue;
-            }
+            const float naturalTextW = widths[static_cast<size_t>(s)] + 2.0f;
+            const float maxTextW = (totalNaturalW > availW)
+                ? (std::max)(1.0f, (std::min)(maxSlotW, remaining) - swatchW - gap)
+                : (std::min)(naturalTextW, (std::max)(1.0f, remaining - swatchW - gap));
 
             auto* style = m_strokeStyles[s % 4].Get();
             if (series.style == ChartSeriesStyle::FilledArea) {
@@ -1558,14 +1699,29 @@ void Chart::OnPaint() {
                                m_solidBrush.Get(), Dpi::ScaleF(2.0f, m_dpi), style);
             }
 
+            const std::wstring& label = labels[static_cast<size_t>(s)];
             m_solidBrush->SetColor(ToD2DColor(c.text));
             m_captionFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
             m_captionFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             m_captionFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            D2D1_RECT_F tr = D2D1::RectF(lx + swatchW + gap, ly, lx + swatchW + gap + textW + 2.0f, ly + legendRowH);
-            m_rt->DrawText(label.c_str(), static_cast<UINT32>(label.size()),
-                           m_captionFmt.Get(), tr, m_solidBrush.Get());
-            lx = tr.right + itemGap;
+
+            if (RenderContext::DWrite() && maxTextW < naturalTextW) {
+                ComPtr<IDWriteTextLayout> layout;
+                if (SUCCEEDED(RenderContext::DWrite()->CreateTextLayout(
+                        label.c_str(), static_cast<UINT32>(label.size()),
+                        m_captionFmt.Get(), maxTextW, legendRowH, &layout))) {
+                    DWRITE_TRIMMING trim{DWRITE_TRIMMING_GRANULARITY_CHARACTER, 0, 0};
+                    layout->SetTrimming(&trim, ellipsisSign.Get());
+                    m_rt->DrawTextLayout(D2D1::Point2F(lx + swatchW + gap, ly), layout.Get(), m_solidBrush.Get());
+                }
+            } else {
+                D2D1_RECT_F tr = D2D1::RectF(lx + swatchW + gap, ly, lx + swatchW + gap + maxTextW, ly + legendRowH);
+                m_rt->DrawText(label.c_str(), static_cast<UINT32>(label.size()),
+                               m_captionFmt.Get(), tr, m_solidBrush.Get());
+            }
+
+            ++m_lastLegendItemCount;
+            lx += swatchW + gap + maxTextW + compactGap;
         }
     }
 
