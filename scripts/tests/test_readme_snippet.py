@@ -43,8 +43,16 @@ def _extract_recovery_line(snippet: str) -> str:
     raise AssertionError("could not find commented recovery line '# if ($parked) ...' in README.md snippet")
 
 
-def _run_pwsh(script: str, cwd: Path, timeout: int = 30) -> subprocess.CompletedProcess[str]:
-    return _CMAKE_MOD._run(["pwsh", "-NoProfile", "-Command", script], cwd=cwd, timeout=timeout)
+def _run_pwsh(
+    script: str,
+    cwd: Path,
+    extra_env: dict[str, str] | None = None,
+    timeout: int = 30,
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    if extra_env:
+        env.update(extra_env)
+    return _CMAKE_MOD._run(["pwsh", "-NoProfile", "-Command", script], env=env, cwd=cwd, timeout=timeout)
 
 
 class ReadmeLauncherSnippetTests(unittest.TestCase):
@@ -68,26 +76,30 @@ class ReadmeLauncherSnippetTests(unittest.TestCase):
 
         for start_pref in ("Continue", "SilentlyContinue"):
             with self.subTest(start_pref=start_pref):
-                driver = f"""
-$ErrorActionPreference = '{start_pref}'
+                driver = """
+$ErrorActionPreference = $env:TEST_START_PREF
 $caught = ''
-try {{
-    . '{snippet_file}'
-}} catch {{
+try {
+    . $env:TEST_SNIPPET_FILE
+} catch {
     $caught = $_.Exception.Message
-}}
+}
 Write-Output "CAUGHT=$($caught.Length -gt 0)"
 Write-Output "AFTER=$ErrorActionPreference"
 Write-Output "PWD=$((Get-Location).Path)"
 """
-                proc = _run_pwsh(driver, cwd=sdk_dir)
+                proc = _run_pwsh(
+                    driver,
+                    cwd=sdk_dir,
+                    extra_env={"TEST_START_PREF": start_pref, "TEST_SNIPPET_FILE": str(snippet_file)},
+                )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn("CAUGHT=True", proc.stdout, proc.stdout)
                 self.assertIn(f"AFTER={start_pref}", proc.stdout, proc.stdout)
                 self.assertIn(f"PWD={sdk_dir}", proc.stdout, proc.stdout)
 
     def test_nonterminating_cmdlet_error_stops_before_next_step_and_restores_preference(self) -> None:
-        """If scripts/sdk.ps1 exits 0 without creating sdk/, Get-Item fails non-terminatingly unless Stop is active."""
+        """If scripts/sdk.ps1 exits 0 without creating sdk/, Get-Item itself must throw (proving Stop is active)."""
         snippet = _extract_launcher_snippet()
         sdk_dir = self.tmp / "Resolute-SDK"
         resolute_dir = self.tmp / "Resolute"
@@ -98,34 +110,76 @@ Write-Output "PWD=$((Get-Location).Path)"
 
         for start_pref in ("Continue", "SilentlyContinue"):
             with self.subTest(start_pref=start_pref):
-                driver = f"""
-$ErrorActionPreference = '{start_pref}'
+                driver = """
+$ErrorActionPreference = $env:TEST_START_PREF
 $global:Steps = @()
-function global:pwsh {{
+function global:pwsh {
     param([Parameter(ValueFromRemainingArguments=$true)]$Rest)
     $global:Steps += ($Rest -join ' ')
     $global:LASTEXITCODE = 0
-}}
-$caught = ''
-try {{
-    . '{snippet_file}'
-}} catch {{
-    $caught = $_.Exception.Message
-}}
-Write-Output "CAUGHT=$($caught.Length -gt 0)"
+}
+$caughtCmd = ''
+try {
+    . $env:TEST_SNIPPET_FILE
+} catch {
+    $caughtCmd = $_.InvocationInfo.MyCommand.Name
+}
+Write-Output "CAUGHT_CMD=$caughtCmd"
 Write-Output "STEPS=$($global:Steps -join '|')"
 Write-Output "AFTER=$ErrorActionPreference"
 Write-Output "PWD=$((Get-Location).Path)"
 """
-                proc = _run_pwsh(driver, cwd=sdk_dir)
+                proc = _run_pwsh(
+                    driver,
+                    cwd=sdk_dir,
+                    extra_env={"TEST_START_PREF": start_pref, "TEST_SNIPPET_FILE": str(snippet_file)},
+                )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-                self.assertIn("CAUGHT=True", proc.stdout, proc.stdout)
+                self.assertIn("CAUGHT_CMD=Get-Item", proc.stdout, proc.stdout)
                 self.assertIn("STEPS=scripts/sdk.ps1", proc.stdout, proc.stdout)
                 self.assertNotIn("build.ps1", proc.stdout, proc.stdout)
                 self.assertIn(f"AFTER={start_pref}", proc.stdout, proc.stdout)
                 self.assertIn(f"PWD={sdk_dir}", proc.stdout, proc.stdout)
 
-    def test_success_preserves_preference_and_parks_and_recovers_existing_sdk_clone(self) -> None:
+    def test_pop_location_failure_still_restores_preference(self) -> None:
+        snippet = _extract_launcher_snippet()
+        sdk_dir = self.tmp / "Resolute-SDK"
+        resolute_dir = self.tmp / "Resolute"
+        sdk_dir.mkdir()
+        resolute_dir.mkdir()
+        snippet_file = self.tmp / "snippet.ps1"
+        snippet_file.write_text(snippet, encoding="utf-8")
+
+        for start_pref in ("Continue", "SilentlyContinue"):
+            with self.subTest(start_pref=start_pref):
+                driver = """
+$ErrorActionPreference = $env:TEST_START_PREF
+function global:pwsh {
+    param([Parameter(ValueFromRemainingArguments=$true)]$Rest)
+    $global:LASTEXITCODE = 1
+}
+function global:Pop-Location {
+    throw "simulated disconnected drive on Pop-Location"
+}
+$caught = ''
+try {
+    . $env:TEST_SNIPPET_FILE
+} catch {
+    $caught = $_.Exception.Message
+}
+Write-Output "CAUGHT=$caught"
+Write-Output "AFTER=$ErrorActionPreference"
+"""
+                proc = _run_pwsh(
+                    driver,
+                    cwd=sdk_dir,
+                    extra_env={"TEST_START_PREF": start_pref, "TEST_SNIPPET_FILE": str(snippet_file)},
+                )
+                self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+                self.assertIn("CAUGHT=simulated disconnected drive on Pop-Location", proc.stdout, proc.stdout)
+                self.assertIn(f"AFTER={start_pref}", proc.stdout, proc.stdout)
+
+    def test_success_preserves_preference_and_parks_and_recovers_from_returned_prompt(self) -> None:
         snippet = _extract_launcher_snippet()
         recovery_line = _extract_recovery_line(snippet)
         sdk_dir = self.tmp / "Resolute-SDK"
@@ -134,6 +188,8 @@ Write-Output "PWD=$((Get-Location).Path)"
         resolute_dir.mkdir()
         snippet_file = self.tmp / "snippet.ps1"
         snippet_file.write_text(snippet, encoding="utf-8")
+        recovery_file = self.tmp / "recovery.ps1"
+        recovery_file.write_text(recovery_line + "\n", encoding="utf-8")
 
         for start_pref in ("Continue", "SilentlyContinue"):
             with self.subTest(start_pref=start_pref):
@@ -147,38 +203,43 @@ Write-Output "PWD=$((Get-Location).Path)"
                 (resolute_dir / "sdk").mkdir()
                 (resolute_dir / "sdk" / "sentinel.txt").write_text("original-clone", encoding="utf-8")
 
-                driver = f"""
-$ErrorActionPreference = '{start_pref}'
+                driver = """
+$ErrorActionPreference = $env:TEST_START_PREF
 $global:Steps = @()
-function global:pwsh {{
+function global:pwsh {
     param([Parameter(ValueFromRemainingArguments=$true)]$Rest)
     $cmd = $Rest -join ' '
     $global:Steps += $cmd
-    if ($cmd -eq 'scripts/sdk.ps1') {{
+    if ($cmd -eq 'scripts/sdk.ps1') {
         New-Item -ItemType Junction -Path sdk -Target $env:RESOLUTE_SDK_DIR | Out-Null
-    }}
+    }
     $global:LASTEXITCODE = 0
-}}
-function global:sdk\\reskit\\cmake\\bin\\ctest.exe {{
+}
+function global:sdk\\reskit\\cmake\\bin\\ctest.exe {
     param([Parameter(ValueFromRemainingArguments=$true)]$Rest)
     $global:Steps += ('ctest ' + ($Rest -join ' '))
     $global:LASTEXITCODE = 0
-}}
-. '{snippet_file}'
+}
+. $env:TEST_SNIPPET_FILE
 Write-Output "AFTER=$ErrorActionPreference"
 Write-Output "PARKED=$parked"
 Write-Output "STEPS=$($global:Steps -join '|')"
 Write-Output "PWD=$((Get-Location).Path)"
-Push-Location '{resolute_dir}'
-try {{
-    {recovery_line}
-}} finally {{
-    Pop-Location
-}}
-Write-Output "RESTORED=$(Test-Path -LiteralPath '{resolute_dir}\\sdk\\sentinel.txt')"
-Write-Output "BAK_GONE=$(-not (Test-Path -LiteralPath '{resolute_dir}\\sdk.bak'))"
+# Execute the documented recovery command directly from the returned Resolute-SDK prompt.
+. $env:TEST_RECOVERY_FILE
+Write-Output "RESTORED=$(Test-Path -LiteralPath (Join-Path $env:TEST_RESOLUTE_DIR 'sdk\\sentinel.txt'))"
+Write-Output "BAK_GONE=$(-not (Test-Path -LiteralPath (Join-Path $env:TEST_RESOLUTE_DIR 'sdk.bak')))"
 """
-                proc = _run_pwsh(driver, cwd=sdk_dir)
+                proc = _run_pwsh(
+                    driver,
+                    cwd=sdk_dir,
+                    extra_env={
+                        "TEST_START_PREF": start_pref,
+                        "TEST_SNIPPET_FILE": str(snippet_file),
+                        "TEST_RECOVERY_FILE": str(recovery_file),
+                        "TEST_RESOLUTE_DIR": str(resolute_dir),
+                    },
+                )
                 self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
                 self.assertIn(f"AFTER={start_pref}", proc.stdout, proc.stdout)
                 self.assertIn("PARKED=True", proc.stdout, proc.stdout)
