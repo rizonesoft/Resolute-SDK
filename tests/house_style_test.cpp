@@ -105,22 +105,61 @@ bool TryParseStrictInt(const std::string& raw, int& out) {
 }
 
 // Rows look like: | Width | 200 | `Sidebar::BASE_WIDTH` |
-// Recognizes data rows by their `Class::CONST` third column independently of
-// value validation so malformed values (e.g. `201 px`) and duplicate symbols
-// cannot slip past the parser silently.
+// Recognizes 3-column Markdown table data rows structurally (skipping the
+// `Token | Value | Constant` header and `---` separator rows) independently of
+// symbol character class or integer validation so numbered constants (such as
+// `ListView::BASE_ICON_2X`), malformed symbols, malformed values, and duplicate
+// symbols can never be skipped silently.
+bool IsSeparatorCell(const std::string& cell) {
+    if (cell.empty()) {
+        return false;
+    }
+    bool hasDash = false;
+    for (char c : cell) {
+        if (c == '-') {
+            hasDash = true;
+        } else if (c != ':' && c != ' ' && c != '\t') {
+            return false;
+        }
+    }
+    return hasDash;
+}
+
 ParsedContract ParseContractStream(std::istream& input) {
     ParsedContract result;
-    const std::regex row(R"(^\s*\|?[^|]*\|([^|]*)\|\s*`([A-Za-z]+::[A-Z_]+)`\s*\|?\s*$)");
+    const std::regex tableRow(R"(^\s*\|?([^|]+)\|([^|]*)\|([^|]*)\|?\s*$)");
+    const std::regex validSymbol(R"(^[A-Za-z_][A-Za-z0-9_]*::[A-Za-z_][A-Za-z0-9_]*$)");
     std::string line;
     int lineNo = 0;
     while (std::getline(input, line)) {
         ++lineNo;
-        std::smatch match;
-        if (!std::regex_search(line, match, row)) {
+        if (line.find('|') == std::string::npos) {
             continue;
         }
-        const std::string rawVal = Trim(match[1].str());
-        const std::string symbol = match[2].str();
+        std::smatch match;
+        if (!std::regex_match(line, match, tableRow)) {
+            continue;
+        }
+        const std::string col1 = Trim(match[1].str());
+        const std::string rawVal = Trim(match[2].str());
+        const std::string rawSym = Trim(match[3].str());
+
+        if (col1 == "Token" && rawVal == "Value" && rawSym == "Constant") {
+            continue;
+        }
+        if (IsSeparatorCell(col1) && IsSeparatorCell(rawVal) && IsSeparatorCell(rawSym)) {
+            continue;
+        }
+
+        std::string symbol = rawSym;
+        if (symbol.size() >= 2 && symbol.front() == '`' && symbol.back() == '`') {
+            symbol = Trim(symbol.substr(1, symbol.size() - 2));
+        }
+        if (!std::regex_match(symbol, validSymbol)) {
+            result.errors.push_back(
+                "line " + std::to_string(lineNo) + ": malformed symbol '" + rawSym + "'");
+            continue;
+        }
 
         const auto seen = result.firstLine.find(symbol);
         const bool isDuplicate = (seen != result.firstLine.end());
@@ -233,4 +272,26 @@ TEST_CASE("House-style contract parser rejects malformed value rows", "[ui][hous
     REQUIRE(parsed.errors.size() >= 2);
     CHECK(summary.find("line 1: malformed value '201 px' for Sidebar::BASE_WIDTH") != std::string::npos);
     CHECK(summary.find("duplicate symbol Sidebar::BASE_WIDTH on lines 1 and 2") != std::string::npos);
+}
+
+TEST_CASE("House-style contract parser captures numbered symbols and rejects malformed symbols", "[ui][housestyle]") {
+    std::istringstream fixture(
+        "| Token | Value | Constant |\n"
+        "| --- | ---: | --- |\n"
+        "| Width | 200 | `Sidebar::BASE_WIDTH` |\n"
+        "| Large 2x | 64 | `ListView::BASE_ICON_2X` |\n");
+    const auto parsed = ParseContractStream(fixture);
+    INFO("parse errors: " << JoinErrors(parsed.errors));
+    REQUIRE(parsed.errors.empty());
+    REQUIRE(parsed.values.size() == 2);
+    CHECK(parsed.values.at("Sidebar::BASE_WIDTH") == 200);
+    CHECK(parsed.values.at("ListView::BASE_ICON_2X") == 64);
+    CHECK(Tokens().count("ListView::BASE_ICON_2X") == 0);
+
+    std::istringstream badSym("| Broken | 10 | `not-a-symbol` |\n");
+    const auto bad = ParseContractStream(badSym);
+    const std::string summary = JoinErrors(bad.errors);
+    CAPTURE(summary);
+    REQUIRE_FALSE(bad.errors.empty());
+    CHECK(summary.find("line 1: malformed symbol '`not-a-symbol`'") != std::string::npos);
 }
