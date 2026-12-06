@@ -127,7 +127,9 @@ The offscreen render goldens pin what each control looks like per theme and scal
 
 ## 4. House-Style Contract Moved From Resolute
 
-`docs/captures/house-style/contract.md` in Resolute lists the constants the shared controls are built from, and a test fails when the code and the contract disagree. It describes SDK code, so it belongs here with the test that reads it.
+> **Started:** 2026-12-06T17:37:00Z
+
+`docs/captures/house-style/contract.md` in Resolute lists the constants the shared controls are built from, and a test fails when the code and the contract disagree. It describes SDK code, so it belongs here with the test that reads it. **Corrected 2026-12-06:** `tests/CMakeLists.txt` in Resolute-SDK must define `RESOLUTE_CONTRACT_PATH="${CMAKE_SOURCE_DIR}/docs/captures/house-style/contract.md"` so `tests/house_style_test.cpp` resolves the contract here. In `D:\GitHub\Resolute`, `todo/00-workspace/TODO-02-test-backbone.md` carries historical `Verified:` prose and three `<!-- claim: ... -->` directives (lines 369, 372, 373) plus `docs/captures/house-style/README.md` and `tests/CMakeLists.txt:34` (`RESOLUTE_CONTRACT_PATH`); following `D00 T01 §3`'s established `sdk/` convention, the Resolute commit that bumps `sdk.json` removes `docs/captures/house-style/contract.md`, `tests/house_style_test.cpp`, and `RESOLUTE_CONTRACT_PATH`, repoints `docs/captures/house-style/README.md` and the three `claim:` lines to `sdk/`, and leaves historical `Verified:` prose untouched (`git grep house_style -- ':!todo/'` returns nothing, and Resolute's `ctest` + `todo-claims.py` pass).
 
 **Phase:** 2
 **Needs:** windows-host
@@ -135,14 +137,15 @@ The offscreen render goldens pin what each control looks like per theme and scal
 
 **Build order:**
 
-1. Move the contract and its test here and repoint `DESIGN.md`. Done when: the test passes here and Resolute no longer carries either.
+1. Move `docs/captures/house-style/contract.md` and `tests/house_style_test.cpp` into Resolute-SDK, wire `RESOLUTE_CONTRACT_PATH` in `tests/CMakeLists.txt`, repoint `DESIGN.md` "How it binds" to `docs/captures/house-style/contract.md`, and verify Debug + Release `-L housestyle` plus a negative constant-mismatch proof. Done when: both presets pass here and mutating a contract constant fails `-L housestyle` naming the symbol.
+2. Push the Resolute-SDK commit, then bump `D:\GitHub\Resolute\sdk.json` to that commit, remove both moved files and `RESOLUTE_CONTRACT_PATH` from Resolute, repoint `docs/captures/house-style/README.md` and `todo/00-workspace/TODO-02-test-backbone.md` claims to `sdk/`, and run Resolute's build, test suite, and `todo-claims.py`. Done when: `git grep house_style -- ':!todo/'` in Resolute returns nothing, `docs/captures/house-style/contract.md` and `tests/house_style_test.cpp` are absent there, and Resolute's suite passes.
 
-- [ ] Move `docs/captures/house-style/contract.md` and `tests/house_style_test.cpp` from Resolute to the same paths here. Done when: `ctest --preset debug -L housestyle` passes here. Cheaper substitute: copying them, which leaves two contracts.
-- [ ] Repoint the "How it binds" paragraph of `DESIGN.md` at the contract's path in this repository. Done when: every path that paragraph names exists here.
-- [ ] Remove both files from Resolute in the commit that bumps its `sdk.json`. Done when: `git grep house_style` in Resolute finds nothing and its suite passes.
+- [ ] Move `docs/captures/house-style/contract.md` and `tests/house_style_test.cpp` from Resolute to the same paths here and define `RESOLUTE_CONTRACT_PATH` in `tests/CMakeLists.txt`. Done when: `ctest --preset debug -L housestyle` and `ctest --preset release -L housestyle` pass here, and mutating one constant in `contract.md` fails `-L housestyle` naming the symbol before restoring green. Cheaper substitute: copying them, which leaves two contracts.
+- [ ] Repoint the "How it binds" paragraph of `DESIGN.md` at `docs/captures/house-style/contract.md` in this repository. Done when: every path that paragraph names (`todo/README.md`, `DESIGN.md`, `docs/captures/house-style/contract.md`) exists here.
+- [ ] Remove both files (and `RESOLUTE_CONTRACT_PATH` in `tests/CMakeLists.txt`) from Resolute in the commit that bumps its `sdk.json` (and update `docs/captures/house-style/README.md` + `sdk/` `claim:` lines). Done when: `git grep house_style -- ':!todo/'` in Resolute finds nothing, neither moved file exists in Resolute, and Resolute's suite passes.
 - [ ] Commit: `design: the house-style contract lives with the controls it describes`
 
-**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L housestyle` passes, and fails when one constant in the contract is changed.
+**Test checkpoint:** Rebuild `debug` and `release`, run `reskit\cmake\bin\ctest.exe --preset debug -L housestyle` and `reskit\cmake\bin\ctest.exe --preset release -L housestyle`, prove mutating one constant in `contract.md` fails `-L housestyle` naming the symbol (then restore green), and verify Resolute's bumped `sdk.json` build + `ctest` + `todo-claims.py` pass with both moved files removed.
 
 ## 5. Chart Control for Values Over Time
 
