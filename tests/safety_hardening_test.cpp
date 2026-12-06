@@ -434,7 +434,21 @@ TEST_CASE("Audit #2: Synchronous notifications and modal returns survive destruc
 
 TEST_CASE("Audit #7: ListView SetItemCount clamps selection, scroll, and edit state across animations", "[ui][safety]") {
     ScopedSafetyUi env;
-    uitest::HiddenHost host(L"ResoluteSafetyAudit7Host");
+    int selCmdCount  = 0;
+    int editCmdCount = 0;
+    static int* s_selCmd  = nullptr;
+    static int* s_editCmd = nullptr;
+    s_selCmd  = &selCmdCount;
+    s_editCmd = &editCmdCount;
+    auto shrinkParentProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+        if (msg == WM_COMMAND) {
+            if (HIWORD(wp) == rui::IDC_LISTVIEW_SELECT && s_selCmd) ++(*s_selCmd);
+            if (LOWORD(wp) == rui::IDC_LISTVIEW_EDITED && s_editCmd) ++(*s_editCmd);
+            return 0;
+        }
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    };
+    uitest::HiddenHost host(L"ResoluteSafetyAudit7Host", shrinkParentProc);
     REQUIRE(host.ready);
 
     rui::ListItem item;
@@ -442,27 +456,45 @@ TEST_CASE("Audit #7: ListView SetItemCount clamps selection, scroll, and edit st
 
     rui::ListView lv;
     lv.Create(host.hwnd, GetModuleHandleW(nullptr), 6201);
+    lv.UpdateDpi(96);
     lv.Resize(0, 0, 400, 200);
     lv.AddColumn(L"Name", 240);
     lv.SetItemProvider([&](int) -> const rui::ListItem& { return item; });
 
-    // Details layout
+    // Details layout: click row 2 to arm m_lastClickIdx + 0xAA02 slow-double-click timer,
+    // scroll & edit row 40, then shrink to 2, advance animation + timer, and verify next key & click.
     lv.SetViewMode(rui::ViewMode::Details);
     lv.SetItemCount(50);
+    // Click row 2 (header 32px + 2*28px + 14px = 102px) to arm m_lastClickIdx=2 and timer 0xAA02
+    SendMessageW(lv.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 102));
+    REQUIRE(lv.SelectedIndex() == 2);
     lv.Select(40);
     lv.ScrollToItem(40);
     lv.BeginEdit(40, 0);
     REQUIRE(lv.SelectedIndex() == 40);
     REQUIRE(lv.IsEditing());
 
-    // Shrink to 5: cancels edit, clamps selection to 4 and scroll to valid range immediately AND after Flush!
-    lv.SetItemCount(5);
-    REQUIRE(lv.SelectedIndex() == 4);
+    // Shrink to 2: cancels edit, clears m_lastClickIdx (2 >= 2), clamps selection to 1 and scroll to 0.
+    lv.SetItemCount(2);
+    REQUIRE(lv.SelectedIndex() == 1);
     REQUIRE_FALSE(lv.IsEditing());
     REQUIRE(lv.ScrollY() == 0.0f);
     rui::AnimationManager::Instance().Flush();
-    REQUIRE(lv.SelectedIndex() == 4);
+    SendMessageW(lv.Handle(), WM_TIMER, 0xAA02, 0);
+    REQUIRE(lv.SelectedIndex() == 1);
     REQUIRE(lv.ScrollY() == 0.0f);
+
+    // Next key (VK_UP) delivers valid selection (0), never out of range, and never commits removed edit.
+    const int selBeforeKey = selCmdCount;
+    SendMessageW(lv.Handle(), WM_KEYDOWN, VK_UP, 0);
+    REQUIRE(lv.SelectedIndex() == 0);
+    REQUIRE(selCmdCount == selBeforeKey + 1);
+    REQUIRE(editCmdCount == 0);
+    // Next click on row 0 selects without triggering stale slow-double-click edit on removed row 2.
+    SendMessageW(lv.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(40, 46));
+    REQUIRE(lv.SelectedIndex() == 0);
+    REQUIRE_FALSE(lv.IsEditing());
+    REQUIRE(editCmdCount == 0);
 
     // Shrink to 0 and negative count -> selection becomes -1, item count 0.
     lv.SetItemCount(0);
@@ -472,17 +504,34 @@ TEST_CASE("Audit #7: ListView SetItemCount clamps selection, scroll, and edit st
     REQUIRE(lv.ItemCount() == 0);
     REQUIRE(lv.SelectedIndex() == -1);
 
-    // Grid layout (LargeIcons)
+    // Grid layout (LargeIcons): arm pending click on item 3, shrink to 2, advance animation + timer,
+    // and verify next key & click deliver only valid in-range selection without stale edit.
     lv.SetViewMode(rui::ViewMode::LargeIcons);
     lv.SetItemCount(60);
+    // Row 0, col 3 (cellW=96 -> x=3*96+48=336, y=40) arms m_lastClickIdx=3 and timer 0xAA02
+    SendMessageW(lv.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(336, 40));
+    REQUIRE(lv.SelectedIndex() == 3);
     lv.Select(55);
     lv.ScrollToItem(55);
-    lv.SetItemCount(3);
-    REQUIRE(lv.SelectedIndex() == 2);
+    lv.SetItemCount(2);
+    REQUIRE(lv.SelectedIndex() == 1);
     REQUIRE(lv.ScrollY() == 0.0f);
     rui::AnimationManager::Instance().Flush();
-    REQUIRE(lv.SelectedIndex() == 2);
+    SendMessageW(lv.Handle(), WM_TIMER, 0xAA02, 0);
+    REQUIRE(lv.SelectedIndex() == 1);
     REQUIRE(lv.ScrollY() == 0.0f);
+
+    const int gridSelBeforeKey = selCmdCount;
+    SendMessageW(lv.Handle(), WM_KEYDOWN, VK_UP, 0);
+    REQUIRE(lv.SelectedIndex() == 0);
+    REQUIRE(selCmdCount == gridSelBeforeKey + 1);
+    SendMessageW(lv.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(48, 40));
+    REQUIRE(lv.SelectedIndex() == 0);
+    REQUIRE_FALSE(lv.IsEditing());
+    REQUIRE(editCmdCount == 0);
+
+    s_selCmd  = nullptr;
+    s_editCmd = nullptr;
 }
 
 // ── Audit #18: WM_CAPTURECHANGED and WM_CANCELMODE across Sidebar, ListView, Toolbar ──
