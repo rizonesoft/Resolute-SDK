@@ -359,7 +359,7 @@ Filed from `D00 T01 §1` chain-2 reconciliation 2 (P3): the PowerShell launcher 
 
 > **Started:** 2026-12-06T10:11Z
 
-Filed from `D00 T01 §5` reconciliation 4 (P3): the exit-code summary in `scripts/lsp-diagnostics.py:20` previously said "every server that ran finished", overlapping exit `3` when one server finishes cleanly and another with matching files is missing or skipped. Already fixed in `e5cbfa0`; verify and stamp cleanly.
+Filed from `D00 T01 §5` reconciliation 4 (P3): the exit-code summary in `scripts/lsp-diagnostics.py:20` previously said "every server that ran finished", overlapping exit `3` when one server finishes cleanly and another with matching files is missing or skipped. **Corrected 2026-12-06 (plan review):** Folded all 3 findings: (1) update both `scripts/lsp-diagnostics.py:19-24` and `docs/language-servers.md:52-61` (rows `<= 120` chars) so exit `0` explicitly covers both clean matching runs and all-idle runs (no matching files), and exit `3` does not overlap all-idle runs; (2) state the exact `exit_code()` precedence (`scripts/lsp-diagnostics.py:101-106`): all requested servers `missing`/`skipped`/`failed` -> `3` (including a sole server that fails init), else threshold diagnostics or any `failed`/`partial` -> `1` (including `missing` + `partial`), else any `missing`/`skipped` -> `3`, else `0`; (3) add a falsifiable unit test in `scripts/tests/test_lsp_diagnostics.py` verifying both documents' exit `0`/`1`/`3` wording and the matching `exit_code()` precedence cases (clean matching, all-idle, clean+missing, sole-failed, missing+partial), and quote both documents' exit descriptions and observed outcomes in the completion record.
 
 **Phase:** 1
 **Needs:** none
@@ -367,12 +367,12 @@ Filed from `D00 T01 §5` reconciliation 4 (P3): the exit-code summary in `script
 
 **Build order:**
 
-1. Verify `scripts/lsp-diagnostics.py:20` exit 0 summary requires every requested server with matching files to have run and finished, non-overlapping with exit `3`. Done when: `scripts/lsp-diagnostics.py` docstring and `docs/language-servers.md` match `exit_code`.
+1. Update `scripts/lsp-diagnostics.py:19-24` and `docs/language-servers.md:52-61` to match `exit_code()` precedence non-overlappingly (including all-idle = `0`, sole-failed = `3`, missing+partial = `1`, clean+missing = `3`), and add a falsifiable doc+precedence unit test in `scripts/tests/test_lsp_diagnostics.py`. Done when: `python -m unittest scripts.tests.test_lsp_diagnostics -v` and `python scripts/todo-graph.py validate` exit 0.
 
-- [ ] Verify `scripts/lsp-diagnostics.py:20` and `docs/language-servers.md:56` both state exit `0` only when every requested server with matching files ran and finished cleanly, and exit `3` when any requested server with matching files is missing or skipped (with threshold diagnostics taking precedence as exit `1`). Done when: `python scripts/todo-graph.py validate` and `python -m unittest scripts.tests.test_lsp_diagnostics -k test_missing_skipped_failed_and_partial_servers_set_the_exit -v` exit 0. Cheaper substitute: leaving the exit 0 and exit 3 descriptions overlapping.
-- [ ] Commit: `docs: verify non-overlapping exit 0 and exit 3 docs in lsp-diagnostics.py`
+- [x] Update `scripts/lsp-diagnostics.py:19-24` and `docs/language-servers.md:52-61` (keeping every table row `<= 120` chars) so exit `0` explicitly covers every requested server with matching files finishing cleanly plus all-idle runs (no matching files), exit `1` covers threshold diagnostics or any `failed`/`partial` alongside another server (including `missing` + `partial`), and exit `3` covers all requested servers `missing`/`skipped`/`failed` (including a sole init failure) or any `missing`/`skipped` with no `1` condition; add a falsifiable unit test `test_exit_code_docs_match_precedence_and_idle_rule` in `scripts/tests/test_lsp_diagnostics.py` reading both documents and exercising all five `exit_code()` cases. Done when: `python -m unittest scripts.tests.test_lsp_diagnostics -k test_missing_skipped_failed_and_partial_servers_set_the_exit -k test_no_file_of_any_servers_kind_is_a_pass_that_says_so -k test_exit_code_docs_match_precedence_and_idle_rule -v` and `python scripts/todo-graph.py validate` exit 0. Cheaper substitute: leaving `docs/language-servers.md:54` at "Every server finished", leaving exit `3` overlapping all-idle, or testing runtime exit codes without verifying both documents.
+- [ ] Commit: `docs: align lsp-diagnostics exit 0/1/3 docs with exit_code precedence`
 
-**Test checkpoint:** `python scripts/todo-graph.py validate` exits 0 and `scripts/lsp-diagnostics.py:20` plus `docs/language-servers.md:56` non-overlappingly match `exit_code`.
+**Test checkpoint:** `python -m unittest scripts.tests.test_lsp_diagnostics -k test_missing_skipped_failed_and_partial_servers_set_the_exit -k test_no_file_of_any_servers_kind_is_a_pass_that_says_so -k test_exit_code_docs_match_precedence_and_idle_rule -v` and `python scripts/todo-graph.py validate` exit 0, with `scripts/lsp-diagnostics.py:19-24` and `docs/language-servers.md:52-61` quoted and verified against `exit_code()`.
 
 ## 14. Elevated RegStudio Smoke Proof
 

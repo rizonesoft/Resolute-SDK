@@ -51,12 +51,10 @@ A file goes only to the servers that serve it. Each server ends with one outcome
 
 | Run | The client prints | Exit |
 | --- | --- | --- |
-| Every server finished, no diagnostic at or above its threshold | the diagnostics, if any | 0 |
-| A diagnostic at or above a server's threshold | the diagnostic | 1 |
-| One server not installed or skipped, another finished clean | `SKIPPED` for the one | 3 |
-| No requested server installed | `SKIPPED` for each | 3 |
-| A server could not finish, another finished clean | `FAILED` with the reason | 1 |
-| A server answered only some of its files | `PARTIAL` naming the files | 1 |
+| Every requested server with matching files finished clean, or all were idle | the diagnostics, if any | 0 |
+| Threshold diagnostic, or failed/partial (not all missing/skipped/failed) | the diagnostic / `FAILED` / `PARTIAL` | 1 |
+| One server missing or skipped, another finished clean (no `1` condition) | `SKIPPED` for the one | 3 |
+| All requested servers missing, skipped, or failed (none ok, idle, or partial) | `SKIPPED` or `FAILED` for each | 3 |
 | Bad usage, an unknown server, a table that does not load | one line saying which | 2 |
 
 `SKIPPED` means the server is not installed, or a file it requires is absent: nothing was checked by it. `FAILED` means it could not be run to the end (it would not start, refused, ended early or was stopped at a limit). `PARTIAL` means it ran and left some file unanswered or unread. Each server has its own threshold in the table (`severity`); `--severity` sets one for the run.

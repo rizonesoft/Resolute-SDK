@@ -17,10 +17,10 @@ file its entry requires is absent), `failed` (it could not be run to the end: th
 (some file was not answered or could not be read). A check that did not finish is never a pass.
 
 Exit codes:
-  0  every requested server with matching files ran and finished, with no diagnostic at or above its threshold
-  1  a diagnostic at or above a server's threshold, or a server that is failed or partial
+  0  every requested server with matching files ran and finished with no threshold diagnostic, or all servers were idle
+  1  a threshold diagnostic, or any failed/partial server when not all servers were missing/skipped/failed (beats missing/skipped)
   2  bad usage, an unknown server, a git command that failed, or a table that does not load
-  3  a requested server with matching files is missing or skipped, or no requested server could check anything
+  3  all requested servers were missing/skipped/failed (none ok, idle, or partial), or any missing/skipped with no 1 condition
 
 With `--json` every run that gets past its arguments prints one JSON document on standard output (`servers`,
 `diagnostics`, `failing`, `exit`, `error`), a refused run (exit 2) included: its `error` is the refusal.

@@ -608,6 +608,36 @@ class CommandLineTests(CommandLine):
         self.assertIn("lsp-diagnostics: no file in the input.", text)
         self.assertEqual((report["servers"]["absent"]["status"], report["diagnostics"]), ("idle", []))
 
+    def test_exit_code_docs_match_precedence_and_idle_rule(self):
+        # Verify the exact precedence in exit_code() across all five boundary cases.
+        self.assertEqual(lsp_diagnostics.exit_code([{"status": "ok"}], []), 0)
+        self.assertEqual(lsp_diagnostics.exit_code([{"status": "idle"}, {"status": "idle"}], []), 0)
+        self.assertEqual(lsp_diagnostics.exit_code([{"status": "ok"}, {"status": "missing"}], []), 3)
+        self.assertEqual(lsp_diagnostics.exit_code([{"status": "failed"}], []), 3)
+        self.assertEqual(lsp_diagnostics.exit_code([{"status": "missing"}, {"status": "partial"}], []), 1)
+        self.assertEqual(
+            lsp_diagnostics.exit_code([{"status": "ok"}, {"status": "missing"}], [{"severity": "error"}]),
+            1,
+        )
+
+        # Verify both documents state the non-overlapping exit 0 / 1 / 3 rules and table rows stay <= 120 chars.
+        repo_root = pathlib.Path(__file__).resolve().parents[2]
+        doc = lsp_diagnostics.__doc__ or ""
+        self.assertIn("every requested server with matching files ran and finished", doc)
+        self.assertIn("all servers were idle", doc)
+        self.assertNotIn("every server that ran finished", doc)
+        self.assertIn("all requested servers were missing/skipped/failed", doc)
+
+        guide_lines = (repo_root / "docs" / "language-servers.md").read_text(encoding="utf-8").splitlines()
+        table_rows = [ln for ln in guide_lines if ln.startswith("| ")]
+        self.assertTrue(any("Every requested server with matching files finished clean, or all were idle" in r and r.endswith("| 0 |") for r in table_rows))
+        self.assertTrue(any("not all missing/skipped/failed" in r and r.endswith("| 1 |") for r in table_rows))
+        self.assertTrue(any("One server missing or skipped" in r and r.endswith("| 3 |") for r in table_rows))
+        self.assertTrue(any("All requested servers missing, skipped, or failed" in r and r.endswith("| 3 |") for r in table_rows))
+        self.assertFalse(any(r.startswith("| Every server finished,") for r in table_rows))
+        for row in table_rows:
+            self.assertLessEqual(len(row), 120, f"table row exceeds 120 chars ({len(row)}): {row}")
+
     def test_bad_usage_an_unknown_server_and_a_broken_or_empty_table_are_one_line_and_exit_2(self):
         (self.project / lsp_table.TABLE).write_text('{"schema_version": 1, "servers": []}', encoding="utf-8")
         self.assert_refused(".conclave/lsp.json holds no server: add a stack's with "
