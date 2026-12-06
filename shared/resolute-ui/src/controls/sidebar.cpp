@@ -29,17 +29,10 @@ class SidebarItemUiaProvider final
     , public IRawElementProviderFragment
     , public ISelectionItemProvider {
 public:
-    SidebarItemUiaProvider(Sidebar* owner, IRawElementProviderFragmentRoot* root, int index)
-        : m_owner(owner), m_root(root), m_index(index) {
-        if (m_root) m_root->AddRef();
-    }
-    ~SidebarItemUiaProvider() {
-        if (m_root) m_root->Release();
-    }
+    SidebarItemUiaProvider(SidebarUiaProvider* root, int index);
+    ~SidebarItemUiaProvider();
     SidebarItemUiaProvider(const SidebarItemUiaProvider&) = delete;
     SidebarItemUiaProvider& operator=(const SidebarItemUiaProvider&) = delete;
-
-    void Disconnect() { m_owner = nullptr; }
 
     ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refCount; }
     ULONG STDMETHODCALLTYPE Release() override {
@@ -77,25 +70,7 @@ public:
         }
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) override {
-        if (!pRetVal) return E_INVALIDARG;
-        VariantInit(pRetVal);
-        if (!m_owner || m_index < 0 || m_index >= m_owner->ItemCount()) {
-            return UIA_E_ELEMENTNOTAVAILABLE;
-        }
-        if (propertyId == UIA_ControlTypePropertyId) {
-            pRetVal->vt   = VT_I4;
-            pRetVal->lVal = UIA_ListItemControlTypeId;
-        } else if (propertyId == UIA_NamePropertyId) {
-            const std::wstring lbl = m_owner->ItemLabel(m_index);
-            pRetVal->vt      = VT_BSTR;
-            pRetVal->bstrVal = SysAllocString(lbl.c_str());
-        } else if (propertyId == UIA_IsEnabledPropertyId) {
-            pRetVal->vt      = VT_BOOL;
-            pRetVal->boolVal = VARIANT_TRUE;
-        }
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) override;
     HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
@@ -115,59 +90,23 @@ public:
         *pRetVal = sa;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override {
-        if (!pRetVal) return E_INVALIDARG;
-        if (!m_owner) return UIA_E_ELEMENTNOTAVAILABLE;
-        const RECT rc = m_owner->ItemScreenRect(m_index);
-        pRetVal->left   = static_cast<double>(rc.left);
-        pRetVal->top    = static_cast<double>(rc.top);
-        pRetVal->width  = static_cast<double>(rc.right - rc.left);
-        pRetVal->height = static_cast<double>(rc.bottom - rc.top);
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override;
     HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE SetFocus() override {
-        if (!m_owner) return UIA_E_ELEMENTNOTAVAILABLE;
-        m_owner->SelectAndNotify(m_index);
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override {
-        if (!pRetVal) return E_INVALIDARG;
-        *pRetVal = m_root;
-        if (m_root) m_root->AddRef();
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE SetFocus() override;
+    HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override;
 
-    HRESULT STDMETHODCALLTYPE Select() override {
-        if (!m_owner) return UIA_E_ELEMENTNOTAVAILABLE;
-        m_owner->SelectAndNotify(m_index);
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE Select() override;
     HRESULT STDMETHODCALLTYPE AddToSelection() override { return Select(); }
     HRESULT STDMETHODCALLTYPE RemoveFromSelection() override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL* pRetVal) override {
-        if (!pRetVal) return E_INVALIDARG;
-        if (!m_owner) return UIA_E_ELEMENTNOTAVAILABLE;
-        *pRetVal = (m_owner->Selected() == m_index) ? TRUE : FALSE;
-        return S_OK;
-    }
-    HRESULT STDMETHODCALLTYPE get_SelectionContainer(IRawElementProviderSimple** pRetVal) override {
-        if (!pRetVal) return E_INVALIDARG;
-        if (!m_root) {
-            *pRetVal = nullptr;
-            return S_OK;
-        }
-        return m_root->QueryInterface(__uuidof(IRawElementProviderSimple),
-                                      reinterpret_cast<void**>(pRetVal));
-    }
+    HRESULT STDMETHODCALLTYPE get_IsSelected(BOOL* pRetVal) override;
+    HRESULT STDMETHODCALLTYPE get_SelectionContainer(IRawElementProviderSimple** pRetVal) override;
 
 private:
-    Sidebar* m_owner = nullptr;
-    IRawElementProviderFragmentRoot* m_root = nullptr;
+    SidebarUiaProvider* m_root = nullptr;
     int m_index = 0;
     std::atomic<ULONG> m_refCount{1};
 };
@@ -182,7 +121,8 @@ public:
     SidebarUiaProvider(const SidebarUiaProvider&) = delete;
     SidebarUiaProvider& operator=(const SidebarUiaProvider&) = delete;
 
-    void Disconnect() { m_owner = nullptr; }
+    void Disconnect() { m_owner.store(nullptr, std::memory_order_release); }
+    Sidebar* Owner() const { return m_owner.load(std::memory_order_acquire); }
 
     ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refCount; }
     ULONG STDMETHODCALLTYPE Release() override {
@@ -219,7 +159,7 @@ public:
     HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         VariantInit(pRetVal);
-        if (!m_owner) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!Owner()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (propertyId == UIA_ControlTypePropertyId) {
             pRetVal->vt   = VT_I4;
             pRetVal->lVal = UIA_ListControlTypeId;
@@ -231,23 +171,25 @@ public:
     }
     HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
-        if (!m_owner || !m_owner->Handle()) {
+        Sidebar* owner = Owner();
+        if (!owner || !owner->Handle()) {
             *pRetVal = nullptr;
             return S_OK;
         }
-        return UiaHostProviderFromHwnd(m_owner->Handle(), pRetVal);
+        return UiaHostProviderFromHwnd(owner->Handle(), pRetVal);
     }
 
     HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
-        if (!m_owner) return UIA_E_ELEMENTNOTAVAILABLE;
-        const int n = m_owner->ItemCount();
+        Sidebar* owner = Owner();
+        if (!owner) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int n = owner->ItemCount();
         if (n <= 0) return S_OK;
         if (direction == NavigateDirection_FirstChild) {
-            *pRetVal = new SidebarItemUiaProvider(m_owner, this, 0);
+            *pRetVal = new SidebarItemUiaProvider(this, 0);
         } else if (direction == NavigateDirection_LastChild) {
-            *pRetVal = new SidebarItemUiaProvider(m_owner, this, n - 1);
+            *pRetVal = new SidebarItemUiaProvider(this, n - 1);
         }
         return S_OK;
     }
@@ -258,9 +200,10 @@ public:
     }
     HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
-        if (!m_owner || !m_owner->Handle()) return UIA_E_ELEMENTNOTAVAILABLE;
+        Sidebar* owner = Owner();
+        if (!owner || !owner->Handle()) return UIA_E_ELEMENTNOTAVAILABLE;
         RECT rc{};
-        GetWindowRect(m_owner->Handle(), &rc);
+        GetWindowRect(owner->Handle(), &rc);
         pRetVal->left   = static_cast<double>(rc.left);
         pRetVal->top    = static_cast<double>(rc.top);
         pRetVal->width  = static_cast<double>(rc.right - rc.left);
@@ -280,34 +223,118 @@ public:
         return S_OK;
     }
 
-    HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double /*x*/, double /*y*/,
+    HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double x, double y,
                                                        IRawElementProviderFragment** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
+        Sidebar* owner = Owner();
+        if (!owner || !owner->Handle()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int n = owner->ItemCount();
+        for (int i = 0; i < n; ++i) {
+            const RECT rc = owner->ItemScreenRect(i);
+            if (x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom) {
+                *pRetVal = new SidebarItemUiaProvider(this, i);
+                return S_OK;
+            }
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
-        if (!m_owner) return UIA_E_ELEMENTNOTAVAILABLE;
-        const int idx = m_owner->Selected();
-        if (idx >= 0 && idx < m_owner->ItemCount()) {
-            *pRetVal = new SidebarItemUiaProvider(m_owner, this, idx);
+        Sidebar* owner = Owner();
+        if (!owner) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int idx = owner->Selected();
+        if (idx >= 0 && idx < owner->ItemCount()) {
+            *pRetVal = new SidebarItemUiaProvider(this, idx);
         }
         return S_OK;
     }
 
 private:
-    Sidebar* m_owner = nullptr;
+    std::atomic<Sidebar*> m_owner{nullptr};
     std::atomic<ULONG> m_refCount{1};
 };
 
 namespace {
+SidebarItemUiaProvider::SidebarItemUiaProvider(SidebarUiaProvider* root, int index)
+    : m_root(root), m_index(index) {
+    if (m_root) m_root->AddRef();
+}
+SidebarItemUiaProvider::~SidebarItemUiaProvider() {
+    if (m_root) m_root->Release();
+}
+HRESULT STDMETHODCALLTYPE SidebarItemUiaProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) {
+    if (!pRetVal) return E_INVALIDARG;
+    VariantInit(pRetVal);
+    Sidebar* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner || m_index < 0 || m_index >= owner->ItemCount()) {
+        return UIA_E_ELEMENTNOTAVAILABLE;
+    }
+    if (propertyId == UIA_ControlTypePropertyId) {
+        pRetVal->vt   = VT_I4;
+        pRetVal->lVal = UIA_ListItemControlTypeId;
+    } else if (propertyId == UIA_NamePropertyId) {
+        const std::wstring lbl = owner->ItemLabel(m_index);
+        pRetVal->vt      = VT_BSTR;
+        pRetVal->bstrVal = SysAllocString(lbl.c_str());
+    } else if (propertyId == UIA_IsEnabledPropertyId) {
+        pRetVal->vt      = VT_BOOL;
+        pRetVal->boolVal = VARIANT_TRUE;
+    }
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE SidebarItemUiaProvider::get_BoundingRectangle(UiaRect* pRetVal) {
+    if (!pRetVal) return E_INVALIDARG;
+    Sidebar* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner || m_index < 0 || m_index >= owner->ItemCount()) return UIA_E_ELEMENTNOTAVAILABLE;
+    const RECT rc = owner->ItemScreenRect(m_index);
+    pRetVal->left   = static_cast<double>(rc.left);
+    pRetVal->top    = static_cast<double>(rc.top);
+    pRetVal->width  = static_cast<double>(rc.right - rc.left);
+    pRetVal->height = static_cast<double>(rc.bottom - rc.top);
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE SidebarItemUiaProvider::SetFocus() {
+    Sidebar* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner || m_index < 0 || m_index >= owner->ItemCount()) return UIA_E_ELEMENTNOTAVAILABLE;
+    owner->SelectAndNotify(m_index);
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE SidebarItemUiaProvider::get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) {
+    if (!pRetVal) return E_INVALIDARG;
+    *pRetVal = m_root;
+    if (m_root) m_root->AddRef();
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE SidebarItemUiaProvider::Select() {
+    Sidebar* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner || m_index < 0 || m_index >= owner->ItemCount()) return UIA_E_ELEMENTNOTAVAILABLE;
+    owner->SelectAndNotify(m_index);
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE SidebarItemUiaProvider::get_IsSelected(BOOL* pRetVal) {
+    if (!pRetVal) return E_INVALIDARG;
+    Sidebar* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner || m_index < 0 || m_index >= owner->ItemCount()) return UIA_E_ELEMENTNOTAVAILABLE;
+    *pRetVal = (owner->Selected() == m_index) ? TRUE : FALSE;
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE SidebarItemUiaProvider::get_SelectionContainer(IRawElementProviderSimple** pRetVal) {
+    if (!pRetVal) return E_INVALIDARG;
+    if (!m_root) {
+        *pRetVal = nullptr;
+        return S_OK;
+    }
+    return m_root->QueryInterface(__uuidof(IRawElementProviderSimple),
+                                  reinterpret_cast<void**>(pRetVal));
+}
 HRESULT STDMETHODCALLTYPE SidebarItemUiaProvider::Navigate(NavigateDirection direction,
                                                            IRawElementProviderFragment** pRetVal) {
     if (!pRetVal) return E_INVALIDARG;
     *pRetVal = nullptr;
-    if (!m_owner) return UIA_E_ELEMENTNOTAVAILABLE;
+    Sidebar* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner) return UIA_E_ELEMENTNOTAVAILABLE;
     if (direction == NavigateDirection_Parent) {
         if (m_root) {
             return m_root->QueryInterface(__uuidof(IRawElementProviderFragment),
@@ -315,10 +342,10 @@ HRESULT STDMETHODCALLTYPE SidebarItemUiaProvider::Navigate(NavigateDirection dir
         }
         return S_OK;
     }
-    if (direction == NavigateDirection_NextSibling && m_index + 1 < m_owner->ItemCount()) {
-        *pRetVal = new SidebarItemUiaProvider(m_owner, m_root, m_index + 1);
+    if (direction == NavigateDirection_NextSibling && m_index + 1 < owner->ItemCount()) {
+        *pRetVal = new SidebarItemUiaProvider(m_root, m_index + 1);
     } else if (direction == NavigateDirection_PreviousSibling && m_index > 0) {
-        *pRetVal = new SidebarItemUiaProvider(m_owner, m_root, m_index - 1);
+        *pRetVal = new SidebarItemUiaProvider(m_root, m_index - 1);
     }
     return S_OK;
 }

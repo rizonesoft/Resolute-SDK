@@ -331,6 +331,12 @@ TEST_CASE("ToolWindow header actions place primary last, respond to Tab/Return, 
     SendMessageW(tw.Handle(), WM_CAPTURECHANGED, 0, 0);
     SendMessageW(tw.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(btnX, btnY));
     REQUIRE(refreshCount == 1);
+    // Press on button then WM_CANCELMODE must clear armed state and release capture without invoking.
+    SendMessageW(tw.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(btnX, btnY));
+    SendMessageW(tw.Handle(), WM_CANCELMODE, 0, 0);
+    REQUIRE(GetCapture() != tw.Handle());
+    SendMessageW(tw.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(btnX, btnY));
+    REQUIRE(refreshCount == 1);
     // Press AND release on the same enabled button invokes cleanly.
     SendMessageW(tw.Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(btnX, btnY));
     SendMessageW(tw.Handle(), WM_LBUTTONUP, 0, MAKELPARAM(btnX, btnY));
@@ -433,6 +439,27 @@ TEST_CASE("ToolWindow header actions place primary last, respond to Tab/Return, 
         }
         REQUIRE(invokedTrim);
         REQUIRE(uiaInvoked == 1);
+
+        // Stale UIA header button fragment from section 0 must NOT invoke section 1's action!
+        ComPtr<IUIAutomationElement> staleTrim;
+        for (int i = 0; i < btnCount; ++i) {
+            ComPtr<IUIAutomationElement> el;
+            if (SUCCEEDED(btnArr->GetElement(i, &el)) && el) {
+                BSTR nm = nullptr;
+                if (SUCCEEDED(el->get_CurrentName(&nm)) && nm) {
+                    const std::wstring name(nm);
+                    SysFreeString(nm);
+                    if (name == L"Trim Now") staleTrim = el;
+                }
+            }
+        }
+        REQUIRE(staleTrim != nullptr);
+        REQUIRE(tw.SelectSection(1));
+        ComPtr<IUIAutomationInvokePattern> staleInv;
+        if (SUCCEEDED(staleTrim->GetCurrentPatternAs(UIA_InvokePatternId, IID_PPV_ARGS(&staleInv))) && staleInv) {
+            REQUIRE(FAILED(staleInv->Invoke()));
+        }
+        REQUIRE(uiaInvoked == 1);
     }
 }
 
@@ -510,11 +537,26 @@ TEST_CASE("ToolWindow built-in Activity, Settings persistence, and About pages w
                      reinterpret_cast<LPARAM>(densityCombo));
         REQUIRE(tw.Density() == rui::ToolDensity::Compact);
 
+        // Long (>300 UTF-16 code units) tool option value must persist in full without 255-char truncation.
+        const std::wstring longVal(320, L'x');
+        SetWindowTextW(optEdit, longVal.c_str());
+        SendMessageW(settingsPanel, WM_COMMAND,
+                     MAKEWPARAM(GetDlgCtrlID(optEdit), EN_CHANGE),
+                     reinterpret_cast<LPARAM>(optEdit));
+        REQUIRE(tw.ToolOptionValue(L"interval") == longVal);
+
+        // Restore short value for reopen check, then verify long value too.
         SetWindowTextW(optEdit, L"250 ms");
         SendMessageW(settingsPanel, WM_COMMAND,
                      MAKEWPARAM(GetDlgCtrlID(optEdit), EN_CHANGE),
                      reinterpret_cast<LPARAM>(optEdit));
         REQUIRE(tw.ToolOptionValue(L"interval") == L"250 ms");
+
+        // Short Settings panel scrolls via WM_VSCROLL when rows exceed client height.
+        tw.Resize(0, 0, 860, 200);
+        SendMessageW(settingsPanel, WM_VSCROLL, MAKEWPARAM(SB_LINEDOWN, 0), 0);
+        REQUIRE(tw.SettingsScrollY() > 0);
+        tw.Resize(0, 0, 860, 540);
 
         // About: read-only selectable EDIT control holds build info.
         REQUIRE(tw.SelectSectionById(L"about"));

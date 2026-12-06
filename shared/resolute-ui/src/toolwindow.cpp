@@ -67,18 +67,46 @@ bool PointInRectF(float x, float y, const D2D1_RECT_F& r) {
     return x >= r.left && x <= r.right && y >= r.top && y <= r.bottom;
 }
 
+std::wstring ReadWindowTextFull(HWND hwnd) {
+    if (!hwnd) return {};
+    const int len = GetWindowTextLengthW(hwnd);
+    if (len <= 0) return {};
+    std::wstring buf(static_cast<size_t>(len) + 1u, L'\0');
+    const int copied = GetWindowTextW(hwnd, buf.data(), len + 1);
+    buf.resize(copied > 0 ? static_cast<size_t>(copied) : 0u);
+    return buf;
+}
+
+struct SettingsLayoutMetrics {
+    int pad    = 16;
+    int labelW = 160;
+    int ctrlX  = 188;
+    int ctrlW  = 200;
+    int rowH   = 36;
+    int ctrlH  = 28;
+    int dropH  = 140;
+};
+
+SettingsLayoutMetrics ComputeSettingsMetrics(const RECT& rc, int dpi) {
+    SettingsLayoutMetrics m;
+    m.pad    = Dpi::Scale(16, dpi);
+    m.labelW = Dpi::Scale(160, dpi);
+    m.ctrlX  = m.pad + m.labelW + Dpi::Scale(12, dpi);
+    m.ctrlW  = (std::max)(Dpi::Scale(140, dpi),
+                          (std::min)(Dpi::Scale(240, dpi), static_cast<int>(rc.right - m.ctrlX - m.pad)));
+    m.rowH   = Dpi::Scale(36, dpi);
+    m.ctrlH  = Dpi::Scale(28, dpi);
+    m.dropH  = Dpi::Scale(140, dpi);
+    return m;
+}
+
 class ToolWindowHeaderButtonUiaProvider final
     : public IRawElementProviderSimple
     , public IRawElementProviderFragment
     , public IInvokeProvider {
 public:
-    ToolWindowHeaderButtonUiaProvider(ToolWindow* owner, IRawElementProviderFragmentRoot* root, int index)
-        : m_owner(owner), m_root(root), m_index(index) {
-        if (m_root) m_root->AddRef();
-    }
-    ~ToolWindowHeaderButtonUiaProvider() {
-        if (m_root) m_root->Release();
-    }
+    ToolWindowHeaderButtonUiaProvider(ToolWindowUiaProvider* root, int sectionIndex, int actionId, bool isOverflow);
+    ~ToolWindowHeaderButtonUiaProvider();
     ToolWindowHeaderButtonUiaProvider(const ToolWindowHeaderButtonUiaProvider&) = delete;
     ToolWindowHeaderButtonUiaProvider& operator=(const ToolWindowHeaderButtonUiaProvider&) = delete;
 
@@ -118,58 +146,17 @@ public:
         }
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) override {
-        if (!pRetVal) return E_INVALIDARG;
-        VariantInit(pRetVal);
-        if (!m_owner || !m_owner->IsAlive() || m_index < 0 || m_index >= m_owner->HeaderButtonCount()) {
-            return UIA_E_ELEMENTNOTAVAILABLE;
-        }
-        if (propertyId == UIA_ControlTypePropertyId) {
-            pRetVal->vt   = VT_I4;
-            pRetVal->lVal = UIA_ButtonControlTypeId;
-        } else if (propertyId == UIA_NamePropertyId) {
-            const std::wstring n = m_owner->HeaderButtonAccessibleName(m_index);
-            pRetVal->vt      = VT_BSTR;
-            pRetVal->bstrVal = SysAllocString(n.c_str());
-        } else if (propertyId == UIA_HelpTextPropertyId) {
-            const std::wstring h = m_owner->HeaderButtonHelpText(m_index);
-            if (!h.empty()) {
-                pRetVal->vt      = VT_BSTR;
-                pRetVal->bstrVal = SysAllocString(h.c_str());
-            }
-        } else if (propertyId == UIA_IsEnabledPropertyId) {
-            pRetVal->vt      = VT_BOOL;
-            pRetVal->boolVal = m_owner->HeaderButtonIsEnabled(m_index) ? VARIANT_TRUE : VARIANT_FALSE;
-        }
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) override;
     HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
         return S_OK;
     }
 
-    HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** pRetVal) override {
-        if (!pRetVal) return E_INVALIDARG;
-        *pRetVal = nullptr;
-        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (direction == NavigateDirection_Parent) {
-            if (m_root) {
-                return m_root->QueryInterface(__uuidof(IRawElementProviderFragment),
-                                              reinterpret_cast<void**>(pRetVal));
-            }
-            return S_OK;
-        }
-        if (direction == NavigateDirection_NextSibling && m_index + 1 < m_owner->HeaderButtonCount()) {
-            *pRetVal = new ToolWindowHeaderButtonUiaProvider(m_owner, m_root, m_index + 1);
-        } else if (direction == NavigateDirection_PreviousSibling && m_index > 0) {
-            *pRetVal = new ToolWindowHeaderButtonUiaProvider(m_owner, m_root, m_index - 1);
-        }
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** pRetVal) override;
     HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
-        const int id[] = {UiaAppendRuntimeId, 3000 + m_index};
+        const int id[] = {UiaAppendRuntimeId, 3000 + m_sectionIndex * 100 + (m_isOverflow ? 99 : m_actionId)};
         SAFEARRAY* sa = SafeArrayCreateVector(VT_I4, 0, 2);
         if (!sa) return E_OUTOFMEMORY;
         for (LONG i = 0; i < 2; ++i) {
@@ -179,41 +166,22 @@ public:
         *pRetVal = sa;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override {
-        if (!pRetVal) return E_INVALIDARG;
-        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
-        const RECT rc = m_owner->HeaderButtonScreenRect(m_index);
-        pRetVal->left   = static_cast<double>(rc.left);
-        pRetVal->top    = static_cast<double>(rc.top);
-        pRetVal->width  = static_cast<double>(rc.right - rc.left);
-        pRetVal->height = static_cast<double>(rc.bottom - rc.top);
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override;
     HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE SetFocus() override { return S_OK; }
-    HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override {
-        if (!pRetVal) return E_INVALIDARG;
-        *pRetVal = m_root;
-        if (m_root) m_root->AddRef();
-        return S_OK;
-    }
-
-    HRESULT STDMETHODCALLTYPE Invoke() override {
-        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
-        if (!m_owner->HeaderButtonIsEnabled(m_index)) return UIA_E_ELEMENTNOTENABLED;
-        m_owner->InvokeHeaderButton(m_index);
-        return S_OK;
-    }
+    HRESULT STDMETHODCALLTYPE SetFocus() override;
+    HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override;
+    HRESULT STDMETHODCALLTYPE Invoke() override;
 
 private:
-    ToolWindow* m_owner = nullptr;
-    IRawElementProviderFragmentRoot* m_root = nullptr;
-    int m_index = 0;
+    ToolWindowUiaProvider* m_root = nullptr;
+    int  m_sectionIndex = -1;
+    int  m_actionId     = 0;
     std::atomic<ULONG> m_refCount{1};
+    bool m_isOverflow   = false;
 };
 
 } // namespace
@@ -227,7 +195,8 @@ class ToolWindowUiaProvider final
     , public IValueProvider {
 public:
     explicit ToolWindowUiaProvider(ToolWindow* owner) : m_owner(owner) {}
-    void Disconnect() { m_owner = nullptr; }
+    void Disconnect() { m_owner.store(nullptr, std::memory_order_release); }
+    ToolWindow* Owner() const { return m_owner.load(std::memory_order_acquire); }
 
     ULONG STDMETHODCALLTYPE AddRef() override { return ++m_refCount; }
     ULONG STDMETHODCALLTYPE Release() override {
@@ -270,12 +239,13 @@ public:
     HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         VariantInit(pRetVal);
-        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+        ToolWindow* owner = Owner();
+        if (!owner || !owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
         if (propertyId == UIA_ControlTypePropertyId) {
             pRetVal->vt   = VT_I4;
             pRetVal->lVal = UIA_WindowControlTypeId;
         } else if (propertyId == UIA_NamePropertyId) {
-            const std::wstring n = m_owner->UiaName();
+            const std::wstring n = owner->UiaName();
             pRetVal->vt      = VT_BSTR;
             pRetVal->bstrVal = SysAllocString(n.c_str());
         } else if (propertyId == UIA_IsKeyboardFocusablePropertyId) {
@@ -286,23 +256,28 @@ public:
     }
     HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
-        if (!m_owner || !m_owner->Handle()) {
+        ToolWindow* owner = Owner();
+        if (!owner || !owner->Handle()) {
             *pRetVal = nullptr;
             return S_OK;
         }
-        return UiaHostProviderFromHwnd(m_owner->Handle(), pRetVal);
+        return UiaHostProviderFromHwnd(owner->Handle(), pRetVal);
     }
 
     HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
-        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
-        const int n = m_owner->HeaderButtonCount();
+        ToolWindow* owner = Owner();
+        if (!owner || !owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int n = owner->HeaderButtonCount();
         if (n <= 0) return S_OK;
+        const int sec = owner->ActiveSectionIndex();
         if (direction == NavigateDirection_FirstChild) {
-            *pRetVal = new ToolWindowHeaderButtonUiaProvider(m_owner, this, 0);
+            *pRetVal = new ToolWindowHeaderButtonUiaProvider(
+                this, sec, owner->HeaderButtonActionId(0), owner->HeaderButtonIsOverflow(0));
         } else if (direction == NavigateDirection_LastChild) {
-            *pRetVal = new ToolWindowHeaderButtonUiaProvider(m_owner, this, n - 1);
+            *pRetVal = new ToolWindowHeaderButtonUiaProvider(
+                this, sec, owner->HeaderButtonActionId(n - 1), owner->HeaderButtonIsOverflow(n - 1));
         }
         return S_OK;
     }
@@ -313,9 +288,10 @@ public:
     }
     HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect* pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
-        if (!m_owner || !m_owner->Handle()) return UIA_E_ELEMENTNOTAVAILABLE;
+        ToolWindow* owner = Owner();
+        if (!owner || !owner->Handle()) return UIA_E_ELEMENTNOTAVAILABLE;
         RECT rc{};
-        GetWindowRect(m_owner->Handle(), &rc);
+        GetWindowRect(owner->Handle(), &rc);
         pRetVal->left   = static_cast<double>(rc.left);
         pRetVal->top    = static_cast<double>(rc.top);
         pRetVal->width  = static_cast<double>(rc.right - rc.left);
@@ -335,20 +311,35 @@ public:
         return S_OK;
     }
 
-    HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double /*x*/, double /*y*/,
+    HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double x, double y,
                                                        IRawElementProviderFragment** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
+        ToolWindow* owner = Owner();
+        if (!owner || !owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int n = owner->HeaderButtonCount();
+        const int sec = owner->ActiveSectionIndex();
+        for (int i = 0; i < n; ++i) {
+            const RECT rc = owner->HeaderButtonScreenRect(i);
+            if (x >= rc.left && x < rc.right && y >= rc.top && y < rc.bottom) {
+                *pRetVal = new ToolWindowHeaderButtonUiaProvider(
+                    this, sec, owner->HeaderButtonActionId(i), owner->HeaderButtonIsOverflow(i));
+                return S_OK;
+            }
+        }
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
-        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
-        const int n = m_owner->HeaderButtonCount();
-        if (m_owner->HasHeaderKeyboardFocus() && m_owner->FocusedHeaderButtonIndex() >= 0 &&
-            m_owner->FocusedHeaderButtonIndex() < n) {
-            *pRetVal = new ToolWindowHeaderButtonUiaProvider(m_owner, this, m_owner->FocusedHeaderButtonIndex());
+        ToolWindow* owner = Owner();
+        if (!owner || !owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int n = owner->HeaderButtonCount();
+        const int idx = owner->FocusedHeaderButtonIndex();
+        if (owner->HasHeaderKeyboardFocus() && idx >= 0 && idx < n) {
+            *pRetVal = new ToolWindowHeaderButtonUiaProvider(
+                this, owner->ActiveSectionIndex(),
+                owner->HeaderButtonActionId(idx), owner->HeaderButtonIsOverflow(idx));
         }
         return S_OK;
     }
@@ -357,8 +348,9 @@ public:
     HRESULT STDMETHODCALLTYPE get_Value(BSTR* pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
         *pRetVal = nullptr;
-        if (!m_owner || !m_owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
-        const std::wstring v = m_owner->UiaValue();
+        ToolWindow* owner = Owner();
+        if (!owner || !owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+        const std::wstring v = owner->UiaValue();
         *pRetVal = SysAllocString(v.c_str());
         return *pRetVal ? S_OK : E_OUTOFMEMORY;
     }
@@ -369,9 +361,108 @@ public:
     }
 
 private:
-    std::atomic<ULONG> m_refCount{1};
-    ToolWindow*        m_owner = nullptr;
+    std::atomic<ToolWindow*> m_owner{nullptr};
+    std::atomic<ULONG>       m_refCount{1};
 };
+
+namespace {
+ToolWindowHeaderButtonUiaProvider::ToolWindowHeaderButtonUiaProvider(
+    ToolWindowUiaProvider* root, int sectionIndex, int actionId, bool isOverflow)
+    : m_root(root), m_sectionIndex(sectionIndex), m_actionId(actionId), m_isOverflow(isOverflow) {
+    if (m_root) m_root->AddRef();
+}
+ToolWindowHeaderButtonUiaProvider::~ToolWindowHeaderButtonUiaProvider() {
+    if (m_root) m_root->Release();
+}
+HRESULT STDMETHODCALLTYPE ToolWindowHeaderButtonUiaProvider::GetPropertyValue(PROPERTYID propertyId, VARIANT* pRetVal) {
+    if (!pRetVal) return E_INVALIDARG;
+    VariantInit(pRetVal);
+    ToolWindow* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner || !owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    const int idx = owner->FindHeaderButtonIndex(m_sectionIndex, m_actionId, m_isOverflow);
+    if (idx < 0) return UIA_E_ELEMENTNOTAVAILABLE;
+    if (propertyId == UIA_ControlTypePropertyId) {
+        pRetVal->vt   = VT_I4;
+        pRetVal->lVal = UIA_ButtonControlTypeId;
+    } else if (propertyId == UIA_NamePropertyId) {
+        const std::wstring n = owner->HeaderButtonAccessibleName(idx);
+        pRetVal->vt      = VT_BSTR;
+        pRetVal->bstrVal = SysAllocString(n.c_str());
+    } else if (propertyId == UIA_HelpTextPropertyId) {
+        const std::wstring h = owner->HeaderButtonHelpText(idx);
+        if (!h.empty()) {
+            pRetVal->vt      = VT_BSTR;
+            pRetVal->bstrVal = SysAllocString(h.c_str());
+        }
+    } else if (propertyId == UIA_IsEnabledPropertyId) {
+        pRetVal->vt      = VT_BOOL;
+        pRetVal->boolVal = owner->HeaderButtonIsEnabled(idx) ? VARIANT_TRUE : VARIANT_FALSE;
+    }
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE ToolWindowHeaderButtonUiaProvider::Navigate(
+    NavigateDirection direction, IRawElementProviderFragment** pRetVal) {
+    if (!pRetVal) return E_INVALIDARG;
+    *pRetVal = nullptr;
+    ToolWindow* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner || !owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    const int idx = owner->FindHeaderButtonIndex(m_sectionIndex, m_actionId, m_isOverflow);
+    if (idx < 0) return UIA_E_ELEMENTNOTAVAILABLE;
+    if (direction == NavigateDirection_Parent) {
+        if (m_root) {
+            return m_root->QueryInterface(__uuidof(IRawElementProviderFragment),
+                                          reinterpret_cast<void**>(pRetVal));
+        }
+        return S_OK;
+    }
+    if (direction == NavigateDirection_NextSibling && idx + 1 < owner->HeaderButtonCount()) {
+        *pRetVal = new ToolWindowHeaderButtonUiaProvider(
+            m_root, m_sectionIndex,
+            owner->HeaderButtonActionId(idx + 1), owner->HeaderButtonIsOverflow(idx + 1));
+    } else if (direction == NavigateDirection_PreviousSibling && idx > 0) {
+        *pRetVal = new ToolWindowHeaderButtonUiaProvider(
+            m_root, m_sectionIndex,
+            owner->HeaderButtonActionId(idx - 1), owner->HeaderButtonIsOverflow(idx - 1));
+    }
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE ToolWindowHeaderButtonUiaProvider::get_BoundingRectangle(UiaRect* pRetVal) {
+    if (!pRetVal) return E_INVALIDARG;
+    ToolWindow* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner || !owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    const int idx = owner->FindHeaderButtonIndex(m_sectionIndex, m_actionId, m_isOverflow);
+    if (idx < 0) return UIA_E_ELEMENTNOTAVAILABLE;
+    const RECT rc = owner->HeaderButtonScreenRect(idx);
+    pRetVal->left   = static_cast<double>(rc.left);
+    pRetVal->top    = static_cast<double>(rc.top);
+    pRetVal->width  = static_cast<double>(rc.right - rc.left);
+    pRetVal->height = static_cast<double>(rc.bottom - rc.top);
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE ToolWindowHeaderButtonUiaProvider::SetFocus() {
+    ToolWindow* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner || !owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    const int idx = owner->FindHeaderButtonIndex(m_sectionIndex, m_actionId, m_isOverflow);
+    if (idx < 0) return UIA_E_ELEMENTNOTAVAILABLE;
+    return owner->FocusHeaderButton(idx) ? S_OK : UIA_E_ELEMENTNOTAVAILABLE;
+}
+HRESULT STDMETHODCALLTYPE ToolWindowHeaderButtonUiaProvider::get_FragmentRoot(
+    IRawElementProviderFragmentRoot** pRetVal) {
+    if (!pRetVal) return E_INVALIDARG;
+    *pRetVal = m_root;
+    if (m_root) m_root->AddRef();
+    return S_OK;
+}
+HRESULT STDMETHODCALLTYPE ToolWindowHeaderButtonUiaProvider::Invoke() {
+    ToolWindow* owner = m_root ? m_root->Owner() : nullptr;
+    if (!owner || !owner->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
+    const int idx = owner->FindHeaderButtonIndex(m_sectionIndex, m_actionId, m_isOverflow);
+    if (idx < 0) return UIA_E_ELEMENTNOTAVAILABLE;
+    if (!owner->HeaderButtonIsEnabled(idx)) return UIA_E_ELEMENTNOTENABLED;
+    owner->InvokeHeaderButton(idx);
+    return S_OK;
+}
+} // namespace
 
 // ── Lifecycle ───────────────────────────────────────────────────
 
@@ -659,7 +750,7 @@ void ToolWindow::BuildBuiltInPages() {
     if (settingsClassOk) {
         m_settingsPanel = CreateWindowExW(
             0, L"ResoluteToolSettingsPanel", L"Settings",
-            WS_CHILD | WS_CLIPCHILDREN,
+            WS_CHILD | WS_CLIPCHILDREN | WS_VSCROLL,
             0, 0, 200, 200, m_hwnd, nullptr, m_hInst, this);
         if (m_settingsPanel) {
             m_settingsThemeCombo = CreateWindowExW(
@@ -841,9 +932,7 @@ void ToolWindow::SyncSettingsControls() {
     for (size_t i = 0; i < m_settingsOptionEdits.size() && i < m_config.toolOptions.size(); ++i) {
         HWND edit = m_settingsOptionEdits[i];
         if (!edit) continue;
-        wchar_t buf[256]{};
-        GetWindowTextW(edit, buf, 256);
-        if (m_config.toolOptions[i].value != buf) {
+        if (m_config.toolOptions[i].value != ReadWindowTextFull(edit)) {
             SetWindowTextW(edit, m_config.toolOptions[i].value.c_str());
         }
     }
@@ -854,29 +943,44 @@ void ToolWindow::LayoutSettingsControls() {
     if (!m_settingsPanel) return;
     RECT rc{};
     GetClientRect(m_settingsPanel, &rc);
-    const int pad    = Dpi::Scale(16, m_dpi);
-    const int labelW = Dpi::Scale(160, m_dpi);
-    const int ctrlX  = pad + labelW + Dpi::Scale(12, m_dpi);
-    const int ctrlW  = (std::max)(Dpi::Scale(140, m_dpi),
-                                  (std::min)(Dpi::Scale(240, m_dpi), static_cast<int>(rc.right - ctrlX - pad)));
-    const int rowH   = Dpi::Scale(36, m_dpi);
-    const int ctrlH  = Dpi::Scale(28, m_dpi);
-    const int dropH  = Dpi::Scale(140, m_dpi);
-    int y = pad;
+    const SettingsLayoutMetrics m = ComputeSettingsMetrics(rc, m_dpi);
+    const int rowCount = 2 + static_cast<int>(m_settingsOptionEdits.size());
+    const int contentH = m.pad * 2 + rowCount * m.rowH;
+    const int pageH    = (std::max)(1, static_cast<int>(rc.bottom - rc.top));
+    const int maxScroll = (std::max)(0, contentH - pageH);
+    m_settingsScrollY = (std::clamp)(m_settingsScrollY, 0, maxScroll);
 
+    SCROLLINFO si{};
+    si.cbSize = sizeof(si);
+    si.fMask  = SIF_RANGE | SIF_PAGE | SIF_POS;
+    si.nMin   = 0;
+    si.nMax   = (std::max)(0, contentH - 1);
+    si.nPage  = static_cast<UINT>(pageH);
+    si.nPos   = m_settingsScrollY;
+    SetScrollInfo(m_settingsPanel, SB_VERT, &si, TRUE);
+
+    int y = m.pad - m_settingsScrollY;
     if (m_settingsThemeCombo) {
-        MoveWindow(m_settingsThemeCombo, ctrlX, y, ctrlW, dropH, TRUE);
+        MoveWindow(m_settingsThemeCombo, m.ctrlX, y, m.ctrlW, m.dropH, TRUE);
     }
-    y += rowH;
+    y += m.rowH;
     if (m_settingsDensityCombo) {
-        MoveWindow(m_settingsDensityCombo, ctrlX, y, ctrlW, dropH, TRUE);
+        MoveWindow(m_settingsDensityCombo, m.ctrlX, y, m.ctrlW, m.dropH, TRUE);
     }
-    y += rowH;
-    for (size_t i = 0; i < m_settingsOptionEdits.size(); ++i) {
-        if (m_settingsOptionEdits[i]) {
-            MoveWindow(m_settingsOptionEdits[i], ctrlX, y, ctrlW, ctrlH, TRUE);
+    y += m.rowH;
+    for (HWND edit : m_settingsOptionEdits) {
+        if (edit) {
+            MoveWindow(edit, m.ctrlX, y, m.ctrlW, m.ctrlH, TRUE);
         }
-        y += rowH;
+        y += m.rowH;
+    }
+}
+
+void ToolWindow::ScrollSettingsTo(int scrollY) {
+    m_settingsScrollY = scrollY;
+    LayoutSettingsControls();
+    if (m_settingsPanel) {
+        InvalidateRect(m_settingsPanel, nullptr, FALSE);
     }
 }
 
@@ -1171,6 +1275,39 @@ std::wstring ToolWindow::UiaValue() const {
     return ActiveSectionName() + L": " + m_statusText;
 }
 
+const std::wstring& ToolWindow::DisabledReasonForAction(int actionId) const {
+    static const std::wstring kEmpty;
+    if (m_activeSection < 0 || m_activeSection >= static_cast<int>(m_sections.size())) {
+        return kEmpty;
+    }
+    const auto& acts = m_sections[static_cast<size_t>(m_activeSection)].spec.actions;
+    for (const auto& a : acts) {
+        if (a.id == actionId) return a.disabledReason;
+    }
+    return kEmpty;
+}
+
+int ToolWindow::FindHeaderButtonIndex(int sectionIndex, int actionId, bool isOverflow) const {
+    if (sectionIndex != m_activeSection) return -1;
+    for (int i = 0; i < static_cast<int>(m_headerButtons.size()); ++i) {
+        const auto& b = m_headerButtons[static_cast<size_t>(i)];
+        if (b.isOverflow == isOverflow && (isOverflow || b.actionId == actionId)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+int ToolWindow::HeaderButtonActionId(int index) const {
+    if (index < 0 || index >= static_cast<int>(m_headerButtons.size())) return 0;
+    return m_headerButtons[static_cast<size_t>(index)].actionId;
+}
+
+bool ToolWindow::HeaderButtonIsOverflow(int index) const {
+    if (index < 0 || index >= static_cast<int>(m_headerButtons.size())) return false;
+    return m_headerButtons[static_cast<size_t>(index)].isOverflow;
+}
+
 RECT ToolWindow::HeaderButtonScreenRect(int index) const {
     RECT out{};
     if (!m_hwnd || index < 0 || index >= static_cast<int>(m_headerButtons.size())) return out;
@@ -1196,11 +1333,7 @@ std::wstring ToolWindow::HeaderButtonHelpText(int index) const {
     if (index < 0 || index >= static_cast<int>(m_headerButtons.size())) return {};
     const auto& b = m_headerButtons[static_cast<size_t>(index)];
     if (b.isOverflow || b.enabled) return {};
-    const auto cmds = ActiveCommands();
-    for (const auto& a : cmds) {
-        if (a.id == b.actionId) return a.disabledReason;
-    }
-    return {};
+    return DisabledReasonForAction(b.actionId);
 }
 
 bool ToolWindow::HeaderButtonIsEnabled(int index) const {
@@ -1216,6 +1349,17 @@ bool ToolWindow::InvokeHeaderButton(int index) {
         return true;
     }
     return InvokeAction(b.actionId);
+}
+
+bool ToolWindow::FocusHeaderButton(int index) {
+    if (index < 0 || index >= static_cast<int>(m_headerButtons.size())) return false;
+    m_headerKbFocus    = true;
+    m_focusedHeaderBtn = index;
+    if (m_hwnd && IsWindowVisible(m_hwnd) && IsWindowEnabled(m_hwnd)) {
+        ::SetFocus(m_hwnd);
+    }
+    Repaint();
+    return true;
 }
 
 // ── Layout ──────────────────────────────────────────────────────
@@ -1479,6 +1623,10 @@ void ToolWindow::CycleFocus(bool reverse) {
         m_focusedHeaderBtn = -1;
         Repaint();
         HWND content = ActiveContentHandle();
+        if (content == m_settingsPanel && m_settingsThemeCombo &&
+            IsWindowVisible(m_settingsThemeCombo) && IsWindowEnabled(m_settingsThemeCombo)) {
+            content = m_settingsThemeCombo;
+        }
         if (content && IsWindowVisible(content) && IsWindowEnabled(content) && canFocusHost) {
             ::SetFocus(content);
         }
@@ -2016,12 +2164,9 @@ LRESULT CALLBACK ToolWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
                 newBtn = i;
                 const auto& b = self->m_headerButtons[static_cast<size_t>(i)];
                 if (!b.enabled) {
-                    const auto cmds = self->ActiveCommands();
-                    for (const auto& a : cmds) {
-                        if (a.id == b.actionId && !a.disabledReason.empty()) {
-                            newTip = a.disabledReason;
-                            break;
-                        }
+                    const std::wstring& reason = self->DisabledReasonForAction(b.actionId);
+                    if (!reason.empty()) {
+                        newTip = reason;
                     }
                 } else if (b.truncated) {
                     newTip = b.label;
@@ -2116,11 +2261,18 @@ LRESULT CALLBACK ToolWindow::WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         return 0;
     }
     case WM_CAPTURECHANGED:
-    case WM_CANCELMODE:
         self->m_pressedCaptionBtn = -1;
         self->m_pressedHeaderBtn  = -1;
         self->Repaint();
         return 0;
+    case WM_CANCELMODE:
+        self->m_pressedCaptionBtn = -1;
+        self->m_pressedHeaderBtn  = -1;
+        if (GetCapture() == hwnd) {
+            ReleaseCapture();
+        }
+        self->Repaint();
+        return DefWindowProcW(hwnd, msg, wp, lp);
     case WM_PAINT: {
         PAINTSTRUCT ps{};
         BeginPaint(hwnd, &ps);
@@ -2181,15 +2333,47 @@ LRESULT CALLBACK ToolWindow::SettingsPanelProc(HWND hwnd, UINT msg, WPARAM wp, L
             if (idx < self->m_config.toolOptions.size() && idx < self->m_settingsOptionEdits.size()) {
                 HWND edit = self->m_settingsOptionEdits[idx];
                 if (edit) {
-                    wchar_t buf[256]{};
-                    GetWindowTextW(edit, buf, 256);
+                    const std::wstring full = ReadWindowTextFull(edit);
                     self->m_syncingSettingsUi = true;
-                    self->SetToolOptionValue(self->m_config.toolOptions[idx].key, buf);
+                    self->SetToolOptionValue(self->m_config.toolOptions[idx].key, full);
                     self->m_syncingSettingsUi = false;
                 }
             }
             return 0;
         }
+    }
+    if (msg == WM_SETFOCUS && self) {
+        if (self->m_settingsThemeCombo && IsWindowVisible(self->m_settingsThemeCombo) &&
+            IsWindowEnabled(self->m_settingsThemeCombo)) {
+            ::SetFocus(self->m_settingsThemeCombo);
+        }
+        return 0;
+    }
+    if (msg == WM_VSCROLL && self) {
+        SCROLLINFO si{};
+        si.cbSize = sizeof(si);
+        si.fMask  = SIF_ALL;
+        GetScrollInfo(hwnd, SB_VERT, &si);
+        int pos = si.nPos;
+        const int lineStep = Dpi::Scale(36, self->m_dpi);
+        switch (LOWORD(wp)) {
+        case SB_LINEUP:      pos -= lineStep; break;
+        case SB_LINEDOWN:    pos += lineStep; break;
+        case SB_PAGEUP:      pos -= static_cast<int>(si.nPage); break;
+        case SB_PAGEDOWN:    pos += static_cast<int>(si.nPage); break;
+        case SB_THUMBTRACK:  pos  = si.nTrackPos; break;
+        case SB_TOP:         pos  = si.nMin; break;
+        case SB_BOTTOM:      pos  = si.nMax; break;
+        default: break;
+        }
+        self->ScrollSettingsTo(pos);
+        return 0;
+    }
+    if (msg == WM_MOUSEWHEEL && self) {
+        const int delta = GET_WHEEL_DELTA_WPARAM(wp);
+        const int step  = Dpi::Scale(36, self->m_dpi);
+        self->ScrollSettingsTo(self->m_settingsScrollY - (delta / WHEEL_DELTA) * step);
+        return 0;
     }
     if (msg == WM_SIZE && self) {
         self->LayoutSettingsControls();
@@ -2208,16 +2392,13 @@ LRESULT CALLBACK ToolWindow::SettingsPanelProc(HWND hwnd, UINT msg, WPARAM wp, L
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, c.text);
             HGDIOBJ oldFont = self->m_uiFont ? SelectObject(hdc, self->m_uiFont) : nullptr;
-            const int pad    = Dpi::Scale(16, self->m_dpi);
-            const int labelW = Dpi::Scale(160, self->m_dpi);
-            const int rowH   = Dpi::Scale(36, self->m_dpi);
-            const int ctrlH  = Dpi::Scale(28, self->m_dpi);
-            int y = pad;
+            const SettingsLayoutMetrics m = ComputeSettingsMetrics(rc, self->m_dpi);
+            int y = m.pad - self->m_settingsScrollY;
             auto drawLabel = [&](const std::wstring& lbl) {
-                RECT tr{pad, y, pad + labelW, y + ctrlH};
+                RECT tr{m.pad, y, m.pad + m.labelW, y + m.ctrlH};
                 DrawTextW(hdc, lbl.c_str(), static_cast<int>(lbl.size()), &tr,
                           DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
-                y += rowH;
+                y += m.rowH;
             };
             drawLabel(L"Theme");
             drawLabel(L"Density");

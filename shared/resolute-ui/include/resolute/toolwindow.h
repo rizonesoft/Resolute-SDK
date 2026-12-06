@@ -209,11 +209,16 @@ public:
     std::wstring UiaValue() const;
     int          HeaderButtonCount() const { return static_cast<int>(m_headerButtons.size()); }
     bool         HasHeaderKeyboardFocus() const { return m_headerKbFocus; }
+    int          FindHeaderButtonIndex(int sectionIndex, int actionId, bool isOverflow) const;
+    int          HeaderButtonActionId(int index) const;
+    bool         HeaderButtonIsOverflow(int index) const;
     RECT         HeaderButtonScreenRect(int index) const;
     std::wstring HeaderButtonAccessibleName(int index) const;
     std::wstring HeaderButtonHelpText(int index) const;
     bool         HeaderButtonIsEnabled(int index) const;
     bool         InvokeHeaderButton(int index);
+    bool         FocusHeaderButton(int index);
+    int          SettingsScrollY() const { return m_settingsScrollY; }
 
 private:
     struct HostedSection {
@@ -278,6 +283,7 @@ private:
     int         m_focusedHeaderBtn = -1;
     int         m_hoveredCaptionBtn = -1;
     int         m_pressedCaptionBtn = -1;
+    int         m_settingsScrollY   = 0;
     int         m_activityIndex     = -1;
     int         m_settingsIndex    = -1;
     int         m_aboutIndex       = -1;
@@ -293,7 +299,9 @@ private:
     void BuildBuiltInPages();
     void LayoutChildren(int clientW, int clientH);
     void LayoutSettingsControls();
+    void ScrollSettingsTo(int scrollY);
     void SyncSettingsControls();
+    const std::wstring& DisabledReasonForAction(int actionId) const;
     void RecreateGdiFonts();
     void ComputeHeaderButtons();
     void ActivateSectionInternal(int index, bool syncSidebar);
