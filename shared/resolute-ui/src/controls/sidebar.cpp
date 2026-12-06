@@ -430,18 +430,15 @@ void Sidebar::OnPaint() {
                 hoverBorderBrush.Get(), 1.0f);
         }
 
-        // Selected item background + contrast border
+        // Selected item background + accent-tinted border
         if (isSelected) {
-            D2D1_COLOR_F selColor = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.2f * alpha);
+            D2D1_COLOR_F selColor = ToD2DColor(c.accentSubtle, alpha);
             ComPtr<ID2D1SolidColorBrush> selBgBrush;
             m_rt->CreateSolidColorBrush(selColor, &selBgBrush);
             m_rt->FillRoundedRectangle(
                 D2D1::RoundedRect(itemRc, 4.0f, 4.0f), selBgBrush.Get());
 
-            // Contrast border (dark in light mode, light in dark mode)
-            D2D1_COLOR_F selBorderColor = Theme::IsDark()
-                ? D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.2f * alpha)
-                : D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.2f * alpha);
+            D2D1_COLOR_F selBorderColor = ToD2DColor(c.accent, 0.45f * alpha);
             ComPtr<ID2D1SolidColorBrush> selBorderBrush;
             m_rt->CreateSolidColorBrush(selBorderColor, &selBorderBrush);
             m_rt->DrawRoundedRectangle(
@@ -470,10 +467,7 @@ void Sidebar::OnPaint() {
         }
         float iconY = (top + bot - fIconSz) * 0.5f;
 
-        // Use selected icon color (white in dark, dark in light) or normal theme icon color
-        uint32_t iconColor = isSelected
-            ? (Theme::IsDark() ? 0xFFFFFF : 0x191919)
-            : Theme::IconColor();
+        uint32_t iconColor = Theme::IconColor();
 
         // m_iconScale repurposed as brightness (1.0 = normal, >1 = bright)
         float brightness = m_iconScale[i];
@@ -498,16 +492,7 @@ void Sidebar::OnPaint() {
         if (m_widthFactor > 0.6f) {
             float labelAlpha = alpha * ((m_widthFactor - 0.6f) / 0.4f);
 
-            D2D1_COLOR_F textColor;
-            if (isSelected) {
-                // Pure white text in dark mode, dark text in light mode
-                textColor = Theme::IsDark()
-                    ? D2D1::ColorF(1.0f, 1.0f, 1.0f, labelAlpha)
-                    : D2D1::ColorF(0.1f, 0.1f, 0.1f, labelAlpha);
-            } else {
-                textColor = ToD2DColor(c.text);
-                textColor.a = labelAlpha;
-            }
+            D2D1_COLOR_F textColor = ToD2DColor(c.text, labelAlpha);
 
             ComPtr<ID2D1SolidColorBrush> animTextBrush;
             m_rt->CreateSolidColorBrush(textColor, &animTextBrush);
@@ -552,8 +537,9 @@ void Sidebar::OnPaint() {
                 m_rt->FillRoundedRectangle(
                     D2D1::RoundedRect(pillRc, pillR, pillR), pillBgBrush.Get());
 
-                // Text: accent color
-                auto pillTextColor = ToD2DColor(c.accent);
+                // Text: contrast-safe accent color (>= 4.5:1 on tinted pill ground)
+                COLORREF pillGround = Theme::BlendOver(c.accent, c.surface, 0.15f);
+                auto pillTextColor = ToD2DColor(Theme::EnsureContrast(c.accent, pillGround, 4.5f));
                 pillTextColor.a = labelAlpha;
                 ComPtr<ID2D1SolidColorBrush> pillTextBrush;
                 m_rt->CreateSolidColorBrush(pillTextColor, &pillTextBrush);
@@ -581,8 +567,9 @@ void Sidebar::OnPaint() {
             contentLeft - focusOffset, focusTop + inflate - focusOffset,
             size.width - margin - 2 + focusOffset, focusBotF - inflate + focusOffset);
 
-        auto focusColor = ToD2DColor(c.accent);
-        focusColor.a = 0.8f;
+        // Contrast-safe accent ring (>= 3:1 against sidebar surface)
+        auto focusColor = ToD2DColor(Theme::EnsureContrast(c.accent, c.surface, 3.0f));
+        focusColor.a = 1.0f;
         ComPtr<ID2D1SolidColorBrush> focusBrush;
         m_rt->CreateSolidColorBrush(focusColor, &focusBrush);
         float focusStroke = Dpi::ScaleF(2.0f, m_dpi);
@@ -1004,8 +991,9 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                     MAKELPARAM(screenPt.x + 4, screenPt.y - 10));
 
                 // Set theme colors
-                COLORREF tipBg   = Theme::IsDark() ? RGB(50, 50, 55)   : RGB(255, 255, 255);
-                COLORREF tipText = Theme::IsDark() ? RGB(230, 230, 230) : RGB(30, 30, 30);
+                const auto& c    = Theme::Colors();
+                COLORREF tipBg   = c.surfaceHigh;
+                COLORREF tipText = c.text;
                 SendMessageW(self->m_tooltip, TTM_SETTIPBKCOLOR, tipBg, 0);
                 SendMessageW(self->m_tooltip, TTM_SETTIPTEXTCOLOR, tipText, 0);
 

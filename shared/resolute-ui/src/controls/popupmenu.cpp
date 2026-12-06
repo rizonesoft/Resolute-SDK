@@ -258,7 +258,7 @@ WORD PopupMenu::Show(HWND parent, POINT screenPt,
         wc.lpfnWndProc   = PopupProc;
         wc.hInstance      = GetModuleHandleW(nullptr);
         wc.hCursor       = LoadCursorW(nullptr, IDC_ARROW);
-        wc.hbrBackground = CreateSolidBrush(RGB(30, 30, 30));
+        wc.hbrBackground = nullptr;
         wc.lpszClassName = L"ResolutePopupMenu";
         RegisterClassExW(&wc);
         s_classRegistered = true;

@@ -560,3 +560,204 @@ TEST_CASE("A golden of another size fails with a count and a diff", "[ui][render
     const Image torn{2, 2, std::vector<uint32_t>(3, 0xFFFFFFFFu)};
     CHECK(DiffCount(torn, a) == -1);
 }
+
+namespace {
+
+COLORREF SamplePixel(const Image& img, UINT x, UINT y) {
+    REQUIRE(x < img.w);
+    REQUIRE(y < img.h);
+    const uint32_t bgra = img.px[static_cast<size_t>(y) * img.w + x];
+    const BYTE b = static_cast<BYTE>(bgra & 0xFFu);
+    const BYTE g = static_cast<BYTE>((bgra >> 8) & 0xFFu);
+    const BYTE r = static_cast<BYTE>((bgra >> 16) & 0xFFu);
+    return RGB(r, g, b);
+}
+
+bool ColorWithin(COLORREF actual, COLORREF expected, int tol = 2) {
+    return std::abs(static_cast<int>(GetRValue(actual)) - static_cast<int>(GetRValue(expected))) <= tol &&
+           std::abs(static_cast<int>(GetGValue(actual)) - static_cast<int>(GetGValue(expected))) <= tol &&
+           std::abs(static_cast<int>(GetBValue(actual)) - static_cast<int>(GetBValue(expected))) <= tol;
+}
+
+void Blit(Image& dst, const Image& src, UINT dstX, UINT dstY) {
+    for (UINT y = 0; y < src.h && (dstY + y) < dst.h; ++y) {
+        for (UINT x = 0; x < src.w && (dstX + x) < dst.w; ++x) {
+            dst.px[static_cast<size_t>(dstY + y) * dst.w + (dstX + x)] =
+                src.px[static_cast<size_t>(y) * src.w + x];
+        }
+    }
+}
+
+WORD g_themeBtnLastCmd = 0;
+LRESULT CALLBACK ThemeBtnHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_COMMAND) {
+        g_themeBtnLastCmd = LOWORD(wp);
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+}  // namespace
+
+TEST_CASE("Toolbar theme button cycles Dark Light System and repaints controls", "[ui][theme][render]") {
+    const rui::Theme::Mode startMode = rui::Theme::GetMode();
+    const bool startDark = rui::Theme::IsDark();
+
+    uitest::HiddenHost host(L"ResoluteThemeBtnHost", ThemeBtnHostProc);
+    REQUIRE(host.ready);
+
+    rui::Toolbar tb;
+    tb.Create(host.hwnd, GetModuleHandleW(nullptr), 210);
+    REQUIRE(tb.Handle() != nullptr);
+    tb.UpdateDpi(96);
+    const int w = 520;
+    const int h = tb.ScaledHeight();
+    tb.Resize(0, 0, w, h);
+    Render(tb, w, h);
+
+    // Advance to System so the next three clicks exercise Dark -> Light -> System.
+    while (rui::Theme::GetMode() != rui::Theme::Mode::System) {
+        rui::Theme::Toggle();
+    }
+
+    // IDC_TB_THEME is the rightmost button (margin 8, pad 4, width 36 -> center at w - 30).
+    const int clickX = w - 30;
+    const int clickY = h / 2;
+
+    // Click 1: System -> Dark
+    g_themeBtnLastCmd = 0;
+    uitest::Click(tb.Handle(), clickX, clickY);
+    REQUIRE(g_themeBtnLastCmd == rui::IDC_TB_THEME);
+    CHECK(rui::Theme::GetMode() == rui::Theme::Mode::Dark);
+    CHECK(rui::Theme::IsDark());
+    {
+        const Image img = Render(tb, w, h);
+        CHECK(ColorWithin(SamplePixel(img, 260, static_cast<UINT>(h / 2)), rui::DarkPalette.toolbar));
+    }
+
+    // Click 2: Dark -> Light
+    g_themeBtnLastCmd = 0;
+    uitest::Click(tb.Handle(), clickX, clickY);
+    REQUIRE(g_themeBtnLastCmd == rui::IDC_TB_THEME);
+    CHECK(rui::Theme::GetMode() == rui::Theme::Mode::Light);
+    CHECK_FALSE(rui::Theme::IsDark());
+    {
+        const Image img = Render(tb, w, h);
+        CHECK(ColorWithin(SamplePixel(img, 260, static_cast<UINT>(h / 2)), rui::LightPalette.toolbar));
+    }
+
+    // Click 3: Light -> System (must match live OS preference Theme::IsDarkMode())
+    g_themeBtnLastCmd = 0;
+    uitest::Click(tb.Handle(), clickX, clickY);
+    REQUIRE(g_themeBtnLastCmd == rui::IDC_TB_THEME);
+    CHECK(rui::Theme::GetMode() == rui::Theme::Mode::System);
+    const bool osDark = rui::Theme::IsDarkMode();
+    CHECK(rui::Theme::IsDark() == osDark);
+    {
+        const Image img = Render(tb, w, h);
+        const COLORREF expectedBg = osDark ? rui::DarkPalette.toolbar : rui::LightPalette.toolbar;
+        CHECK(ColorWithin(SamplePixel(img, 260, static_cast<UINT>(h / 2)), expectedBg));
+    }
+
+    DestroyWindow(tb.Handle());
+    while (rui::Theme::GetMode() != startMode) {
+        rui::Theme::Toggle();
+    }
+    rui::Theme::SetDark(startDark);
+}
+
+TEST_CASE("Composite window renders warm ramp in both themes with pixel read-back", "[ui][theme][render]") {
+    const bool startDark = rui::Theme::IsDark();
+    Host host;
+
+    for (bool dark : {false, true}) {
+        rui::Theme::SetDark(dark);
+        const auto& pal = rui::Theme::Colors();
+
+        const int totalW = 640;
+        const int totalH = 420;
+
+        rui::Toolbar tb;
+        tb.Create(host.hwnd, GetModuleHandleW(nullptr), 211);
+        REQUIRE(tb.Handle() != nullptr);
+        tb.UpdateDpi(96);
+        const int tbH = tb.ScaledHeight();
+        tb.Resize(0, 0, totalW, tbH);
+
+        rui::StatusBar sb;
+        sb.Create(host.hwnd, GetModuleHandleW(nullptr), 212);
+        REQUIRE(sb.Handle() != nullptr);
+        sb.UpdateDpi(96);
+        sb.SetLeftText(L"4 tools, all ready");
+        sb.SetCenterText(dark ? L"Dark theme" : L"Light theme");
+        sb.SetRightText(L"Ready");
+        const int sbH = S(rui::StatusBar::BASE_HEIGHT, 96);
+        sb.Resize(0, totalH - sbH, totalW, sbH);
+
+        const int midH = totalH - tbH - sbH;
+        rui::Sidebar side;
+        side.Create(host.hwnd, GetModuleHandleW(nullptr), 213);
+        REQUIRE(side.Handle() != nullptr);
+        side.UpdateDpi(96);
+        const int sideW = side.ScaledWidth();
+        side.Resize(0, tbH, sideW, midH);
+        side.SetBadge(0, 4);
+
+        rui::ListView lv;
+        lv.Create(host.hwnd, GetModuleHandleW(nullptr), 214);
+        REQUIRE(lv.Handle() != nullptr);
+        lv.UpdateDpi(96);
+        const int lvW = totalW - sideW;
+        lv.Resize(sideW, tbH, lvW, midH);
+        lv.AddColumn(L"Tool", 240.0f);
+        lv.AddColumn(L"State", static_cast<float>(lvW - 240));
+        std::vector<rui::ListItem> rows(4);
+        rows[0].cells = {L"System Repair", L"Ready"};
+        rows[1].cells = {L"Network Reset", L"Ready"};
+        rows[2].cells = {L"Disk Health", L"Ready"};
+        rows[3].cells = {L"Startup Guard", L"Ready"};
+        lv.SetItemCount(static_cast<int>(rows.size()));
+        lv.SetItemProvider([&rows](int idx) -> const rui::ListItem& { return rows[static_cast<size_t>(idx)]; });
+        lv.Select(0);
+
+        const Image imgTb = Render(tb, totalW, tbH);
+        const Image imgSide = Render(side, sideW, midH);
+        const Image imgLv = Render(lv, lvW, midH);
+        const Image imgSb = Render(sb, totalW, sbH);
+
+        // Pixel read-back against DESIGN.md section 3 tokens.
+        CHECK(ColorWithin(SamplePixel(imgTb, 260, static_cast<UINT>(tbH / 2)), pal.toolbar));
+        CHECK(ColorWithin(SamplePixel(imgSide, 12, static_cast<UINT>(midH - 12)), pal.surface));
+        CHECK(ColorWithin(SamplePixel(imgLv, static_cast<UINT>(lvW - 12), static_cast<UINT>(midH - 12)),
+                          pal.background));
+        CHECK(ColorWithin(SamplePixel(imgSb, 200, static_cast<UINT>(sbH / 2)),
+                          pal.statusBar));
+
+        Image composite{static_cast<UINT>(totalW), static_cast<UINT>(totalH),
+                        std::vector<uint32_t>(static_cast<size_t>(totalW) * totalH, 0xFF000000u)};
+        Blit(composite, imgTb, 0, 0);
+        Blit(composite, imgSide, 0, static_cast<UINT>(tbH));
+        Blit(composite, imgLv, static_cast<UINT>(sideW), static_cast<UINT>(tbH));
+        Blit(composite, imgSb, 0, static_cast<UINT>(totalH - sbH));
+
+        const std::filesystem::path capturePath =
+            std::filesystem::path(RESOLUTE_SOURCE_ROOT) / "docs" / "captures" /
+            (dark ? "theme-palette-dark.png" : "theme-palette-light.png");
+        if (Updating()) {
+            REQUIRE(SavePng(capturePath, composite));
+        } else {
+            Image committed;
+            INFO("capture missing: " << capturePath.string());
+            REQUIRE(LoadPng(capturePath, committed));
+            CHECK(committed.w == composite.w);
+            CHECK(committed.h == composite.h);
+            CHECK(DiffCount(composite, committed) == 0);
+        }
+
+        DestroyWindow(lv.Handle());
+        DestroyWindow(side.Handle());
+        DestroyWindow(sb.Handle());
+        DestroyWindow(tb.Handle());
+    }
+
+    rui::Theme::SetDark(startDark);
+}

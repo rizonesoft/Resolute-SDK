@@ -4,6 +4,7 @@
 #include <windows.h>
 #include <dwmapi.h>
 #include <cstdint>
+#include <optional>
 #include "export.h"
 
 namespace rui {
@@ -69,6 +70,18 @@ public:
 
     /// Read system accent color from DWM registry and derive variants.
     static void ReadSystemAccent();
+
+    /// Apply a DWM system accent color, or Amber fallback when nullopt.
+    static void ApplySystemAccent(std::optional<COLORREF> systemAccent);
+
+    /// Alpha-composite fg over bg (alpha in [0, 1]).
+    static COLORREF BlendOver(COLORREF fg, COLORREF bg, float alpha);
+
+    /// WCAG 2.1 contrast ratio between two opaque RGB colors (1.0 to 21.0).
+    static float ContrastRatio(COLORREF fg, COLORREF bg);
+
+    /// Adjust fg lightness (preserving hue) until ContrastRatio(result, bg) >= minRatio.
+    static COLORREF EnsureContrast(COLORREF fg, COLORREF bg, float minRatio);
 
     /// Check if Windows High Contrast mode is active.
     static bool IsHighContrast();

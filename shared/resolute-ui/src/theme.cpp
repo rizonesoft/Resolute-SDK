@@ -63,66 +63,70 @@ static COLORREF BlendColor(COLORREF fg, COLORREF bg, float alpha) {
 }
 
 // ── Default Palettes ────────────────────────────────────────
+// Warm neutral ramp and Amber fallback per DESIGN.md section 3.
 ColorPalette DarkPalette {
-    RGB(30,  30,  30),   // background
-    RGB(40,  40,  40),   // surface
-    RGB(55,  55,  55),   // surfaceHover
-    RGB(0,   120, 212),  // surfaceActive
-    RGB(45,  45,  45),   // toolbar
-    RGB(230, 230, 230),  // text
-    RGB(160, 160, 160),  // textSecondary
-    RGB(118, 118, 118),  // border (lightened 2026-11-09: at 60 the pair measured under the DESIGN.md 3:1 border floor on the D00 T02 section 12 captures)
-    RGB(0,   120, 212),  // accent
-    RGB(35,  35,  35),   // statusBar
-    RGB(160, 160, 160),  // statusBarText
+    RGB(23,  25,  30),   // background    (#17191E)
+    RGB(31,  34,  40),   // surface       (#1F2228)
+    RGB(42,  46,  54),   // surfaceHover  (#2A2E36)
+    RGB(255, 176, 32),   // surfaceActive (#FFB020)
+    RGB(35,  38,  45),   // toolbar       (#23262D)
+    RGB(236, 234, 229),  // text          (#ECEAE5)
+    RGB(176, 179, 186),  // textSecondary (#B0B3BA)
+    RGB(128, 133, 143),  // border        (#80858F)
+    RGB(255, 176, 32),   // accent        (#FFB020 fallback)
+    RGB(27,  29,  34),   // statusBar     (#1B1D22)
+    RGB(176, 179, 186),  // statusBarText (#B0B3BA)
 
-    RGB(30,  140, 230),  // accentHover
-    RGB(0,   90,  170),  // accentPressed
-    RGB(0,   120, 212),  // accentSubtle
+    RGB(255, 194, 83),   // accentHover   (#FFC253)
+    RGB(225, 145, 0),    // accentPressed (#E19100)
+    RGB(58,  48,  24),   // accentSubtle  (#3A3018 fallback)
 
     RGB(76,  175, 80),   // success
     RGB(255, 183, 77),   // warning
     RGB(239, 83,  80),   // error
     RGB(66,  165, 245),  // info
 
-    RGB(20,  20,  20),   // surfaceBase
-    RGB(28,  28,  28),   // surfaceLow
-    RGB(36,  36,  36),   // surfaceMid
-    RGB(48,  48,  48),   // surfaceHigh
+    RGB(18,  20,  24),   // surfaceBase   (#121418)
+    RGB(23,  25,  30),   // surfaceLow    (#17191E)
+    RGB(31,  34,  40),   // surfaceMid    (#1F2228)
+    RGB(42,  46,  54),   // surfaceHigh   (#2A2E36)
 
     RGB(0,   0,   0),    // scrim
 };
 
 ColorPalette LightPalette {
-    RGB(243, 243, 243),  // background
-    RGB(235, 235, 235),  // surface
-    RGB(220, 220, 220),  // surfaceHover
-    RGB(0,   120, 212),  // surfaceActive
-    RGB(249, 249, 249),  // toolbar
-    RGB(25,  25,  25),   // text
-    RGB(100, 100, 100),  // textSecondary
-    RGB(128, 128, 128),  // border (darkened 2026-11-09: at 210 the pair measured under the DESIGN.md 3:1 border floor on the D00 T02 section 12 captures)
-    RGB(0,   120, 212),  // accent
-    RGB(230, 230, 230),  // statusBar
-    RGB(90,  90,  90),   // statusBarText (darkened 2026-11-09: at 100 the pair measured 4.47:1 against the DESIGN.md 4.5:1 text floor on the D00 T02 section 12 captures)
+    RGB(246, 245, 242),  // background    (#F6F5F2)
+    RGB(236, 234, 229),  // surface       (#ECEAE5)
+    RGB(226, 223, 216),  // surfaceHover  (#E2DFD8)
+    RGB(138, 90,  0),    // surfaceActive (#8A5A00)
+    RGB(252, 251, 249),  // toolbar       (#FCFBF9)
+    RGB(23,  25,  30),   // text          (#17191E)
+    RGB(86,  82,  74),   // textSecondary (#56524A)
+    RGB(130, 126, 118),  // border        (#827E76)
+    RGB(138, 90,  0),    // accent        (#8A5A00 fallback)
+    RGB(232, 230, 224),  // statusBar     (#E8E6E0)
+    RGB(86,  82,  74),   // statusBarText (#56524A)
 
-    RGB(30,  140, 230),  // accentHover
-    RGB(0,   90,  170),  // accentPressed
-    RGB(0,   120, 212),  // accentSubtle
+    RGB(189, 123, 0),    // accentHover   (#BD7B00)
+    RGB(76,  50,  0),    // accentPressed (#4C3200)
+    RGB(246, 231, 198),  // accentSubtle  (#F6E7C6 fallback)
 
     RGB(56,  142, 60),   // success
     RGB(245, 124, 0),    // warning
     RGB(211, 47,  47),   // error
     RGB(25,  118, 210),  // info
 
-    RGB(255, 255, 255),  // surfaceBase
-    RGB(249, 249, 249),  // surfaceLow
-    RGB(243, 243, 243),  // surfaceMid
-    RGB(235, 235, 235),  // surfaceHigh
+    RGB(252, 251, 249),  // surfaceBase   (#FCFBF9)
+    RGB(246, 245, 242),  // surfaceLow    (#F6F5F2)
+    RGB(236, 234, 229),  // surfaceMid    (#ECEAE5)
+    RGB(226, 223, 216),  // surfaceHigh   (#E2DFD8)
 
     RGB(0,   0,   0),    // scrim
 };
 
+// Immutable snapshots of the compiled default palettes for fallback restore.
+static const ColorPalette kDefaultDarkPalette  = DarkPalette;
+static const ColorPalette kDefaultLightPalette = LightPalette;
 // ── Static State ────────────────────────────────────────────
 bool Theme::s_dark = true;
 Theme::Mode Theme::s_mode = Theme::Mode::System;
@@ -226,7 +230,114 @@ uint32_t Theme::AccentIconColor() {
     return (GetRValue(c.accent) << 16) | (GetGValue(c.accent) << 8) | GetBValue(c.accent);
 }
 
+// ── Contrast Helpers ────────────────────────────────────────
+static float SrgbChannelToLinear(BYTE channel) {
+    float c = static_cast<float>(channel) / 255.0f;
+    return c <= 0.03928f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static float RelativeLuminance(COLORREF c) {
+    return 0.2126f * SrgbChannelToLinear(GetRValue(c)) +
+           0.7152f * SrgbChannelToLinear(GetGValue(c)) +
+           0.0722f * SrgbChannelToLinear(GetBValue(c));
+}
+
+COLORREF Theme::BlendOver(COLORREF fg, COLORREF bg, float alpha) {
+    float clamped = (std::max)(0.0f, (std::min)(1.0f, alpha));
+    return BlendColor(fg, bg, clamped);
+}
+
+float Theme::ContrastRatio(COLORREF fg, COLORREF bg) {
+    float l1 = RelativeLuminance(fg);
+    float l2 = RelativeLuminance(bg);
+    if (l1 < l2) std::swap(l1, l2);
+    return (l1 + 0.05f) / (l2 + 0.05f);
+}
+
+COLORREF Theme::EnsureContrast(COLORREF fg, COLORREF bg, float minRatio) {
+    if (ContrastRatio(fg, bg) >= minRatio) {
+        return fg;
+    }
+
+    auto searchDirection = [&](bool lighten) -> std::optional<COLORREF> {
+        HSL base = RGBtoHSL(fg);
+        HSL extreme = base;
+        extreme.l = lighten ? 1.0f : 0.0f;
+        COLORREF extremeRgb = HSLtoRGB(extreme);
+        if (ContrastRatio(extremeRgb, bg) < minRatio) {
+            return std::nullopt;
+        }
+        float lo = lighten ? base.l : 0.0f;
+        float hi = lighten ? 1.0f : base.l;
+        COLORREF best = extremeRgb;
+        for (int i = 0; i < 16; ++i) {
+            float mid = (lo + hi) * 0.5f;
+            HSL cand = base;
+            cand.l = mid;
+            COLORREF rgb = HSLtoRGB(cand);
+            if (ContrastRatio(rgb, bg) >= minRatio) {
+                best = rgb;
+                if (lighten) {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            } else {
+                if (lighten) {
+                    lo = mid;
+                } else {
+                    hi = mid;
+                }
+            }
+        }
+        return best;
+    };
+
+    bool preferLighten = RelativeLuminance(bg) < 0.5f;
+    if (auto found = searchDirection(preferLighten)) {
+        return *found;
+    }
+    if (auto found = searchDirection(!preferLighten)) {
+        return *found;
+    }
+    COLORREF white = RGB(255, 255, 255);
+    COLORREF black = RGB(0, 0, 0);
+    return ContrastRatio(white, bg) >= ContrastRatio(black, bg) ? white : black;
+}
+
 // ── System Accent ───────────────────────────────────────────
+void Theme::ApplySystemAccent(std::optional<COLORREF> systemAccent) {
+    if (systemAccent.has_value()) {
+        COLORREF accent        = *systemAccent;
+        COLORREF accentHover   = AdjustLightness(accent, 0.10f);
+        COLORREF accentPressed = AdjustLightness(accent, -0.12f);
+
+        DarkPalette.accent        = accent;
+        DarkPalette.surfaceActive = accent;
+        DarkPalette.accentHover   = accentHover;
+        DarkPalette.accentPressed = accentPressed;
+        DarkPalette.accentSubtle  = BlendColor(accent, DarkPalette.background, 0.12f);
+
+        LightPalette.accent        = accent;
+        LightPalette.surfaceActive = accent;
+        LightPalette.accentHover   = accentHover;
+        LightPalette.accentPressed = accentPressed;
+        LightPalette.accentSubtle  = BlendColor(accent, LightPalette.background, 0.10f);
+    } else {
+        DarkPalette.accent        = kDefaultDarkPalette.accent;
+        DarkPalette.surfaceActive = kDefaultDarkPalette.surfaceActive;
+        DarkPalette.accentHover   = AdjustLightness(kDefaultDarkPalette.accent, 0.10f);
+        DarkPalette.accentPressed = AdjustLightness(kDefaultDarkPalette.accent, -0.12f);
+        DarkPalette.accentSubtle  = kDefaultDarkPalette.accentSubtle;
+
+        LightPalette.accent        = kDefaultLightPalette.accent;
+        LightPalette.surfaceActive = kDefaultLightPalette.surfaceActive;
+        LightPalette.accentHover   = AdjustLightness(kDefaultLightPalette.accent, 0.10f);
+        LightPalette.accentPressed = AdjustLightness(kDefaultLightPalette.accent, -0.12f);
+        LightPalette.accentSubtle  = kDefaultLightPalette.accentSubtle;
+    }
+}
+
 void Theme::ReadSystemAccent() {
     DWORD abgr = 0;
     DWORD size = sizeof(abgr);
@@ -237,27 +348,11 @@ void Theme::ReadSystemAccent() {
         RRF_RT_DWORD, nullptr, &abgr, &size
     );
 
-    COLORREF accent;
     if (status == ERROR_SUCCESS) {
-        accent = abgr & 0x00FFFFFF;
+        ApplySystemAccent(static_cast<COLORREF>(abgr & 0x00FFFFFF));
     } else {
-        accent = RGB(0, 120, 212);
+        ApplySystemAccent(std::nullopt);
     }
-
-    COLORREF accentHover   = AdjustLightness(accent, 0.10f);
-    COLORREF accentPressed = AdjustLightness(accent, -0.12f);
-
-    DarkPalette.accent        = accent;
-    DarkPalette.surfaceActive = accent;
-    DarkPalette.accentHover   = accentHover;
-    DarkPalette.accentPressed = accentPressed;
-    DarkPalette.accentSubtle  = BlendColor(accent, RGB(30, 30, 30), 0.12f);
-
-    LightPalette.accent        = accent;
-    LightPalette.surfaceActive = accent;
-    LightPalette.accentHover   = accentHover;
-    LightPalette.accentPressed = accentPressed;
-    LightPalette.accentSubtle  = BlendColor(accent, RGB(243, 243, 243), 0.10f);
 }
 
 // ── High Contrast ───────────────────────────────────────────

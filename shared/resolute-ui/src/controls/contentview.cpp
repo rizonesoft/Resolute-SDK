@@ -236,7 +236,7 @@ void ContentView::OnPaint() {
             cx - iconSz * 0.5f, startY,
             cx + iconSz * 0.5f, startY + iconSz);
 
-        uint32_t iconColor = Theme::IsDark() ? 0x666666 : 0x999999;
+        uint32_t iconColor = Theme::SecondaryIconColor();
         RenderContext::DrawSvgIcon(m_rt.Get(), m_emptyIcon.c_str(),
                                     iconRc, iconColor, m_emptyAlpha * 0.6f);
 
@@ -329,7 +329,8 @@ void ContentView::OnPaint() {
             textFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         }
 
-        D2D1_COLOR_F textColor = D2D1::ColorF(0.827f, 0.184f, 0.184f,
+        COLORREF errGround = Theme::BlendOver(c.error, c.background, 0.15f);
+        D2D1_COLOR_F textColor = ToD2DColor(Theme::EnsureContrast(c.error, errGround, 4.5f),
             m_errorAlpha);
         ComPtr<ID2D1SolidColorBrush> textBrush;
         m_rt->CreateSolidColorBrush(textColor, &textBrush);
@@ -389,7 +390,8 @@ void ContentView::OnPaint() {
             textFmt->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         }
 
-        D2D1_COLOR_F textColor = D2D1::ColorF(0.22f, 0.557f, 0.235f,
+        COLORREF okGround = Theme::BlendOver(c.success, c.background, 0.15f);
+        D2D1_COLOR_F textColor = ToD2DColor(Theme::EnsureContrast(c.success, okGround, 4.5f),
             m_successAlpha);
         ComPtr<ID2D1SolidColorBrush> textBrush;
         m_rt->CreateSolidColorBrush(textColor, &textBrush);

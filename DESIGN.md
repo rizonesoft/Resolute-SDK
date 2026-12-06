@@ -73,7 +73,7 @@ Colour is never a literal. It is a token resolved from the active theme.
 
 ### Palette values
 
-Decided 2026-11-15 with the SDK's identity (section 15). The neutral ramp is warm, and Amber is the accent a surface shows when Windows reports no accent colour. `shared/resolute-ui/src/theme.cpp` still carries the earlier cool-grey values: bringing it to this table, with the goldens re-captured, is planned work in `todo/`, and until it lands the code is the gap, not this table.
+Decided 2026-11-15 with the SDK's identity (section 15). The neutral ramp is warm, and Amber is the accent a surface shows when Windows reports no accent colour. `shared/resolute-ui/src/theme.cpp` implements this table and its derived warm-ramp tokens below.
 
 | Token | Light | Dark |
 | --- | --- | --- |
@@ -86,6 +86,20 @@ Decided 2026-11-15 with the SDK's identity (section 15). The neutral ramp is war
 | `statusBar` | `#E8E6E0` | `#1B1D22` |
 | `accent` (fallback) | `#8A5A00` | `#FFB020` |
 | `accentSubtle` (fallback) | `#F6E7C6` | `#3A3018` |
+
+Derived warm-ramp and fallback-accent tokens in `shared/resolute-ui/src/theme.cpp`:
+
+| Token | Light | Dark |
+| --- | --- | --- |
+| `surfaceHover` | `#E2DFD8` | `#2A2E36` |
+| `surfaceActive` (fallback) | `#8A5A00` | `#FFB020` |
+| `statusBarText` | `#56524A` | `#B0B3BA` |
+| `accentHover` (fallback) | `#BD7B00` | `#FFC253` |
+| `accentPressed` (fallback) | `#4C3200` | `#E19100` |
+| `surfaceBase` | `#FCFBF9` | `#121418` |
+| `surfaceLow` | `#F6F5F2` | `#17191E` |
+| `surfaceMid` | `#ECEAE5` | `#1F2228` |
+| `surfaceHigh` | `#E2DFD8` | `#2A2E36` |
 
 The layout, the controls, the type ramp, the spacing grid and the motion rules are unchanged by this: the identity changed what the suite is coloured with, not how it is built.
 ### Contrast floor

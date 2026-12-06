@@ -60,12 +60,55 @@ TEST_CASE("Theme toggle cycles Dark Light System", "[ui][theme]") {
 TEST_CASE("Theme colors follow the dark flag", "[ui][theme]") {
     Theme::SetDark(true);
     CHECK_FALSE(Theme::IsTransitioning());
-    CHECK(Theme::Colors().background == RGB(30, 30, 30));
-    CHECK(Theme::Colors().text == RGB(230, 230, 230));
+    CHECK(Theme::Colors().background == RGB(23, 25, 30));
+    CHECK(Theme::Colors().text == RGB(236, 234, 229));
     Theme::SetDark(false);
-    CHECK(Theme::Colors().background == RGB(243, 243, 243));
-    CHECK(Theme::Colors().text == RGB(25, 25, 25));
+    CHECK(Theme::Colors().background == RGB(246, 245, 242));
+    CHECK(Theme::Colors().text == RGB(23, 25, 30));
     Theme::SetDark(true);
+}
+
+TEST_CASE("All 18 listed and derived warm-ramp palette tokens match DESIGN.md section 3", "[ui][theme]") {
+    // 9 listed tokens per theme (18 total) plus derived warm-ramp tokens.
+    CHECK(rui::DarkPalette.background == RGB(23, 25, 30));       // #17191E
+    CHECK(rui::DarkPalette.surface == RGB(31, 34, 40));          // #1F2228
+    CHECK(rui::DarkPalette.toolbar == RGB(35, 38, 45));          // #23262D
+    CHECK(rui::DarkPalette.border == RGB(128, 133, 143));        // #80858F
+    CHECK(rui::DarkPalette.text == RGB(236, 234, 229));          // #ECEAE5
+    CHECK(rui::DarkPalette.textSecondary == RGB(176, 179, 186)); // #B0B3BA
+    CHECK(rui::DarkPalette.statusBar == RGB(27, 29, 34));        // #1B1D22
+    CHECK(rui::DarkPalette.accent == RGB(255, 176, 32));         // #FFB020
+    CHECK(rui::DarkPalette.accentSubtle == RGB(58, 48, 24));     // #3A3018
+
+    CHECK(rui::DarkPalette.surfaceHover == RGB(42, 46, 54));     // #2A2E36
+    CHECK(rui::DarkPalette.surfaceActive == RGB(255, 176, 32));  // #FFB020
+    CHECK(rui::DarkPalette.statusBarText == RGB(176, 179, 186)); // #B0B3BA
+    CHECK(rui::DarkPalette.accentHover == RGB(255, 194, 83));    // #FFC253
+    CHECK(rui::DarkPalette.accentPressed == RGB(225, 145, 0));   // #E19100
+    CHECK(rui::DarkPalette.surfaceBase == RGB(18, 20, 24));      // #121418
+    CHECK(rui::DarkPalette.surfaceLow == RGB(23, 25, 30));       // #17191E
+    CHECK(rui::DarkPalette.surfaceMid == RGB(31, 34, 40));       // #1F2228
+    CHECK(rui::DarkPalette.surfaceHigh == RGB(42, 46, 54));      // #2A2E36
+
+    CHECK(rui::LightPalette.background == RGB(246, 245, 242));    // #F6F5F2
+    CHECK(rui::LightPalette.surface == RGB(236, 234, 229));       // #ECEAE5
+    CHECK(rui::LightPalette.toolbar == RGB(252, 251, 249));       // #FCFBF9
+    CHECK(rui::LightPalette.border == RGB(130, 126, 118));        // #827E76
+    CHECK(rui::LightPalette.text == RGB(23, 25, 30));             // #17191E
+    CHECK(rui::LightPalette.textSecondary == RGB(86, 82, 74));    // #56524A
+    CHECK(rui::LightPalette.statusBar == RGB(232, 230, 224));     // #E8E6E0
+    CHECK(rui::LightPalette.accent == RGB(138, 90, 0));           // #8A5A00
+    CHECK(rui::LightPalette.accentSubtle == RGB(246, 231, 198));  // #F6E7C6
+
+    CHECK(rui::LightPalette.surfaceHover == RGB(226, 223, 216));  // #E2DFD8
+    CHECK(rui::LightPalette.surfaceActive == RGB(138, 90, 0));    // #8A5A00
+    CHECK(rui::LightPalette.statusBarText == RGB(86, 82, 74));    // #56524A
+    CHECK(rui::LightPalette.accentHover == RGB(189, 123, 0));     // #BD7B00
+    CHECK(rui::LightPalette.accentPressed == RGB(76, 50, 0));     // #4C3200
+    CHECK(rui::LightPalette.surfaceBase == RGB(252, 251, 249));   // #FCFBF9
+    CHECK(rui::LightPalette.surfaceLow == RGB(246, 245, 242));    // #F6F5F2
+    CHECK(rui::LightPalette.surfaceMid == RGB(236, 234, 229));    // #ECEAE5
+    CHECK(rui::LightPalette.surfaceHigh == RGB(226, 223, 216));   // #E2DFD8
 }
 
 TEST_CASE("Scrim opacity differs by mode", "[ui][theme]") {
@@ -81,9 +124,9 @@ TEST_CASE("Scrim opacity differs by mode", "[ui][theme]") {
 // palettes it rewrites, so the compiled default stands here under any order.
 TEST_CASE("Icon colors pack the text tokens", "[ui][theme]") {
     Theme::SetDark(true);
-    CHECK(Theme::IconColor() == 0xE6E6E6u);
-    CHECK(Theme::SecondaryIconColor() == 0xA0A0A0u);
-    CHECK(Theme::AccentIconColor() == 0x0078D4u);
+    CHECK(Theme::IconColor() == 0xECEAE5u);
+    CHECK(Theme::SecondaryIconColor() == 0xB0B3BAu);
+    CHECK(Theme::AccentIconColor() == 0xFFB020u);
 }
 
 // The palette field count strides the bulk crossfade: every COLORREF in the
@@ -109,9 +152,9 @@ struct RestorePalettes {
 
 TEST_CASE("System accent derivation wires the registry value", "[ui][theme]") {
     // The assertion pins the wiring (registry value lands on both palettes'
-    // accent, or the compiled default when the key is absent); the lightness
-    // math inside stays interior. The guard restores the compiled defaults on
-    // unwind, and the trailing checks prove the restore ran.
+    // accent family, or the per-theme Amber fallback when the key is absent).
+    // The guard restores the compiled defaults on unwind, and the trailing
+    // checks prove the restore ran.
     rui::ColorPalette darkBefore = rui::DarkPalette;
     rui::ColorPalette lightBefore = rui::LightPalette;
     {
@@ -120,14 +163,86 @@ TEST_CASE("System accent derivation wires the registry value", "[ui][theme]") {
         DWORD size = sizeof(abgr);
         LSTATUS status = RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\DWM",
                                       L"AccentColor", RRF_RT_DWORD, nullptr, &abgr, &size);
-        COLORREF expected = (status == ERROR_SUCCESS) ? (abgr & 0x00FFFFFFu) : RGB(0, 120, 212);
         Theme::ReadSystemAccent();
-        CHECK(rui::DarkPalette.accent == expected);
-        CHECK(rui::LightPalette.accent == expected);
-        CHECK(rui::DarkPalette.surfaceActive == expected);
+        if (status == ERROR_SUCCESS) {
+            COLORREF expected = static_cast<COLORREF>(abgr & 0x00FFFFFFu);
+            CHECK(rui::DarkPalette.accent == expected);
+            CHECK(rui::DarkPalette.surfaceActive == expected);
+            CHECK(rui::DarkPalette.accentSubtle == Theme::BlendOver(expected, rui::DarkPalette.background, 0.12f));
+            CHECK(rui::LightPalette.accent == expected);
+            CHECK(rui::LightPalette.surfaceActive == expected);
+            CHECK(rui::LightPalette.accentSubtle == Theme::BlendOver(expected, rui::LightPalette.background, 0.10f));
+        } else {
+            CHECK(rui::DarkPalette.accent == RGB(255, 176, 32));
+            CHECK(rui::DarkPalette.surfaceActive == RGB(255, 176, 32));
+            CHECK(rui::DarkPalette.accentHover == RGB(255, 194, 83));
+            CHECK(rui::DarkPalette.accentPressed == RGB(225, 145, 0));
+            CHECK(rui::DarkPalette.accentSubtle == RGB(58, 48, 24));
+            CHECK(rui::LightPalette.accent == RGB(138, 90, 0));
+            CHECK(rui::LightPalette.surfaceActive == RGB(138, 90, 0));
+            CHECK(rui::LightPalette.accentHover == RGB(189, 123, 0));
+            CHECK(rui::LightPalette.accentPressed == RGB(76, 50, 0));
+            CHECK(rui::LightPalette.accentSubtle == RGB(246, 231, 198));
+        }
     }
     CHECK(rui::DarkPalette.accent == darkBefore.accent);
     CHECK(rui::LightPalette.accent == lightBefore.accent);
+}
+
+TEST_CASE("ApplySystemAccent round-trips system colour and Amber fallback across all 10 fields", "[ui][theme]") {
+    RestorePalettes saved;
+    const COLORREF sysAccent = RGB(32, 160, 120);
+
+    Theme::ApplySystemAccent(sysAccent);
+    CHECK(rui::DarkPalette.accent == sysAccent);
+    CHECK(rui::DarkPalette.surfaceActive == sysAccent);
+    CHECK(rui::DarkPalette.accentHover != sysAccent);
+    CHECK(rui::DarkPalette.accentPressed != sysAccent);
+    CHECK(rui::DarkPalette.accentHover != rui::DarkPalette.accentPressed);
+    CHECK(rui::DarkPalette.accentSubtle == Theme::BlendOver(sysAccent, rui::DarkPalette.background, 0.12f));
+    CHECK(rui::DarkPalette.accentSubtle != Theme::BlendOver(sysAccent, RGB(30, 30, 30), 0.12f));
+
+    CHECK(rui::LightPalette.accent == sysAccent);
+    CHECK(rui::LightPalette.surfaceActive == sysAccent);
+    CHECK(rui::LightPalette.accentHover == rui::DarkPalette.accentHover);
+    CHECK(rui::LightPalette.accentPressed == rui::DarkPalette.accentPressed);
+    CHECK(rui::LightPalette.accentSubtle == Theme::BlendOver(sysAccent, rui::LightPalette.background, 0.10f));
+    CHECK(rui::LightPalette.accentSubtle != Theme::BlendOver(sysAccent, RGB(243, 243, 243), 0.10f));
+
+    Theme::ApplySystemAccent(std::nullopt);
+    CHECK(rui::DarkPalette.accent == RGB(255, 176, 32));
+    CHECK(rui::DarkPalette.surfaceActive == RGB(255, 176, 32));
+    CHECK(rui::DarkPalette.accentHover == RGB(255, 194, 83));
+    CHECK(rui::DarkPalette.accentPressed == RGB(225, 145, 0));
+    CHECK(rui::DarkPalette.accentSubtle == RGB(58, 48, 24));
+
+    CHECK(rui::LightPalette.accent == RGB(138, 90, 0));
+    CHECK(rui::LightPalette.surfaceActive == RGB(138, 90, 0));
+    CHECK(rui::LightPalette.accentHover == RGB(189, 123, 0));
+    CHECK(rui::LightPalette.accentPressed == RGB(76, 50, 0));
+    CHECK(rui::LightPalette.accentSubtle == RGB(246, 231, 198));
+}
+
+TEST_CASE("EnsureContrast enforces text and interactive floors for near-background system accents", "[ui][theme]") {
+    // Dark theme: near-surface system accent (#1B1E24 on #1F2228).
+    const COLORREF darkNear = RGB(27, 30, 36);
+    const COLORREF darkPillBg = Theme::BlendOver(darkNear, rui::DarkPalette.surface, 0.15f);
+    const COLORREF darkBadgeText = Theme::EnsureContrast(darkNear, darkPillBg, 4.5f);
+    const COLORREF darkFocusRing = Theme::EnsureContrast(darkNear, rui::DarkPalette.surface, 3.0f);
+    CHECK(Theme::ContrastRatio(darkBadgeText, darkPillBg) >= 4.5f);
+    CHECK(Theme::ContrastRatio(darkFocusRing, rui::DarkPalette.surface) >= 3.0f);
+
+    // Light theme: near-surface system accent (#EAE7E1 on #ECEAE5).
+    const COLORREF lightNear = RGB(234, 231, 225);
+    const COLORREF lightPillBg = Theme::BlendOver(lightNear, rui::LightPalette.surface, 0.15f);
+    const COLORREF lightBadgeText = Theme::EnsureContrast(lightNear, lightPillBg, 4.5f);
+    const COLORREF lightFocusRing = Theme::EnsureContrast(lightNear, rui::LightPalette.surface, 3.0f);
+    CHECK(Theme::ContrastRatio(lightBadgeText, lightPillBg) >= 4.5f);
+    CHECK(Theme::ContrastRatio(lightFocusRing, rui::LightPalette.surface) >= 3.0f);
+
+    // Default Amber accents already meet the 3:1 interactive floor unchanged.
+    CHECK(Theme::EnsureContrast(rui::DarkPalette.accent, rui::DarkPalette.surface, 3.0f) == rui::DarkPalette.accent);
+    CHECK(Theme::EnsureContrast(rui::LightPalette.accent, rui::LightPalette.surface, 3.0f) == rui::LightPalette.accent);
 }
 
 TEST_CASE("IsHighContrast agrees with the system call", "[ui][theme]") {
