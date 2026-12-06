@@ -328,7 +328,8 @@ class WrapperTests(Fixture):
         def fake_monotonic():
             return clock[0]
 
-        def fake_sleep(_dt):
+        def fake_sleep(dt):
+            self.assertEqual(dt, 0.05)
             clock[0] += 0.0625
 
         def flaky_open(path, flags, *args, **kwargs):
