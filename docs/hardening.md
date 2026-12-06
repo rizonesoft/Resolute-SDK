@@ -26,12 +26,21 @@ Measured on Windows x86_64 with the pinned toolchain (`reskit/llvm-mingw` clang 
 
 ## Limits
 
-This policy covers bounds checks (in checked libc++ operations), stack-smashing protection, uninitialized automatic variables, and control-flow integrity only. Lifetime errors (use-after-free, dangling pointers or references) are out of its reach and will be caught in tests by the AddressSanitizer preset planned in `D00 T01 §11` (not yet present in `CMakePresets.json`), never in a shipped binary. Because a hardening trap ends the process immediately, user-facing crash reporting belongs to the framework crash handler (`D02 T01 §1`).
+This policy covers bounds checks (in checked libc++ operations), stack-smashing protection, uninitialized automatic variables, and control-flow integrity only. Lifetime errors (use-after-free, dangling pointers or references) are out of its reach in shipped binaries and are caught in tests by the AddressSanitizer preset (`cmake --preset asan`, `cmake --build --preset asan`, `ctest --preset asan`, added in `D00 T01 §11`). Because a hardening trap ends the process immediately, user-facing crash reporting belongs to the framework crash handler (`D02 T01 §1`).
+
+## AddressSanitizer test preset (`RESOLUTE_SANITIZE=address`)
+
+`cmake/ResoluteHardening.cmake` accepts `-DRESOLUTE_SANITIZE=address` (empty by default; any other value fails configure with `FATAL_ERROR`). It adds `-fsanitize=address -fno-omit-frame-pointer` (language-scoped to C/C++, never `.rc`) and links the dynamic ASan runtime (`libclang_rt.asan_dynamic-x86_64.dll`). Because that runtime is a DLL, ASan builds are test-only and must never ship.
+
+- Static-policy linkage measurement (2026-12-06, pinned `reskit/llvm-mingw` clang 23.1.1): linking `uaf.cpp` with `-O1 -g -fsanitize=address -fno-omit-frame-pointer -static -static-libgcc -static-libstdc++` (and also with `-fstack-protector-strong -ftrivial-auto-var-init=zero -mguard=cf -Wl,-Xlink=-cetcompat`) exited `0` with zero linker errors or warnings; `llvm-readobj --coff-imports` showed `Name: libclang_rt.asan_dynamic-x86_64.dll`, and running with `reskit/llvm-mingw/x86_64-w64-mingw32/bin` on `PATH` reported `ERROR: AddressSanitizer: heap-use-after-free`. `cmake/ResoluteLinkPolicy.cmake` therefore stays unchanged and Release link lines are unaffected.
+- Commands: `reskit\cmake\bin\cmake.exe --preset asan`, `reskit\cmake\bin\cmake.exe --build --preset asan`, `reskit\cmake\bin\ctest.exe --preset asan --output-on-failure` (plus `--preset asan-headful-visible` for headful cases). Both build and test presets prepend `reskit/llvm-mingw/x86_64-w64-mingw32/bin` to `PATH` so Catch2 post-build discovery and test runs find `libclang_rt.asan_dynamic-x86_64.dll` from a clean shell.
+- Shipping guard: `python scripts/hardening-check.py <executable>` passes `--coff-imports` to `llvm-readobj` and exits `1` naming any `libclang_rt.asan` import, preventing an ASan build from passing conformance (`C34`) or shipping.
+- Gate: `scripts/check-all.ps1` runs `scripts/asan-gate.ps1` as the `asan` gate (wrapped through `bosun run --` when `bosun` is on `PATH`).
 
 ## Verification
 
 - `reskit\cmake\bin\ctest.exe --preset release -L hardening` runs `tests/hardening/oob_probe.cpp` and passes only on exit `0xC000001D`.
-- `python scripts/hardening-check.py <executable>` verifies `DYNAMIC_BASE`, `HIGH_ENTROPY_VA`, `NX_COMPAT`, `GUARD_CF`, `GuardCFFunctionCount > 0`, and `EX_CET_COMPAT` via `reskit/llvm-mingw/bin/llvm-readobj.exe`.
+- `python scripts/hardening-check.py <executable>` verifies `DYNAMIC_BASE`, `HIGH_ENTROPY_VA`, `NX_COMPAT`, `GUARD_CF`, `GuardCFFunctionCount > 0`, `EX_CET_COMPAT`, and absence of `libclang_rt.asan` imports via `reskit/llvm-mingw/bin/llvm-readobj.exe`.
 - Both checks run in the `hardening` gate of `scripts/check-all.ps1` (`scripts/hardening-gate.ps1`), and `docs/conformance-profile.md` clause `C34` enforces `hardening-check.py` on every consumer executable.
 
 ## Recorded verification (2026-12-06)

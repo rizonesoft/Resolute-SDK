@@ -338,6 +338,16 @@ $GateSpecs = @(
         Advisory           = $false
     },
     [ordered]@{
+        Name               = 'asan'
+        LogFile            = 'gate-asan.log'
+        Exe                = 'pwsh'
+        Args               = @('-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\asan-gate.ps1'), '-RepoRoot', $RepoRoot)
+        SkipOnSkipBuild    = $true
+        ClearUpdateGoldens = $true
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
         Name               = 'toolchain'
         LogFile            = 'gate-toolchain.log'
         Exe                = 'pwsh'

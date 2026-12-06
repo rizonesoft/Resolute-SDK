@@ -14,8 +14,12 @@ from pathlib import Path
 SDK_ROOT = Path(__file__).resolve().parents[2]
 HARDENING_CHECK = SDK_ROOT / "scripts" / "hardening-check.py"
 HARDENING_GATE = SDK_ROOT / "scripts" / "hardening-gate.ps1"
+ASAN_GATE = SDK_ROOT / "scripts" / "asan-gate.ps1"
 CONFORMANCE_SCRIPT = SDK_ROOT / "scripts" / "conformance-check.py"
+CMAKE_EXE = SDK_ROOT / "reskit" / "cmake" / "bin" / "cmake.exe"
+NINJA_EXE = SDK_ROOT / "reskit" / "ninja" / "ninja.exe"
 CLANGXX = SDK_ROOT / "reskit" / "llvm-mingw" / "bin" / "clang++.exe"
+LLVM_RUNTIME_BIN = SDK_ROOT / "reskit" / "llvm-mingw" / "x86_64-w64-mingw32" / "bin"
 READOBJ = SDK_ROOT / "reskit" / "llvm-mingw" / "bin" / "llvm-readobj.exe"
 
 CREATIONFLAGS = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
@@ -353,6 +357,178 @@ class HardeningCheckTests(unittest.TestCase):
         self.assertIn("status", data)
         self.assertIn("compile", data)
         self.assertIn("image", data)
+
+    def test_asan_import_refused_in_readobj_parser_and_linked_binary(self) -> None:
+        mod = _load_hardening_mod()
+        with_asan = (
+            SAMPLE_GOOD_READOBJ
+            + "\nImport {\n  Name: libclang_rt.asan_dynamic-x86_64.dll\n}\n"
+        )
+        missing = mod.check_readobj_output(with_asan)
+        self.assertTrue(
+            any("libclang_rt.asan_dynamic-x86_64.dll" in item for item in missing),
+            f"expected ASan import refusal in {missing!r}",
+        )
+
+        # Real linked ASan binary must be refused even when all 6 hardening flags are present.
+        src = self.tmp / "asan_stub.cpp"
+        src.write_text("int main() { return 0; }\n", encoding="utf-8")
+        asan_exe = self.tmp / "asan_stub.exe"
+        r_link = subprocess.run(
+            [
+                str(CLANGXX),
+                "-O1",
+                "-g",
+                "-fsanitize=address",
+                "-fno-omit-frame-pointer",
+                "-mguard=cf",
+                "-Wl,-Xlink=-cetcompat",
+                str(src),
+                "-o",
+                str(asan_exe),
+            ],
+            capture_output=True,
+            text=True,
+            creationflags=CREATIONFLAGS,
+            timeout=60,
+        )
+        self.assertEqual(r_link.returncode, 0, r_link.stdout + r_link.stderr)
+        r_chk = subprocess.run(
+            [sys.executable, str(HARDENING_CHECK), str(asan_exe)],
+            capture_output=True,
+            text=True,
+            creationflags=CREATIONFLAGS,
+            timeout=30,
+        )
+        self.assertEqual(r_chk.returncode, 1, r_chk.stdout + r_chk.stderr)
+        self.assertIn("libclang_rt.asan", r_chk.stdout + r_chk.stderr)
+
+    def test_resolute_sanitize_rejects_unsupported_value(self) -> None:
+        proj = self.tmp / "sanitize_bad"
+        proj.mkdir()
+        (proj / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.25)\n"
+            "project(SanitizeBad LANGUAGES CXX)\n"
+            f'include("{ (SDK_ROOT / "cmake" / "ResoluteHardening.cmake").as_posix() }")\n',
+            encoding="utf-8",
+        )
+        r_cfg = subprocess.run(
+            [
+                str(CMAKE_EXE),
+                "-S",
+                str(proj),
+                "-B",
+                str(proj / "build"),
+                "-G",
+                "Ninja",
+                f"-DCMAKE_MAKE_PROGRAM={NINJA_EXE.as_posix()}",
+                f"-DCMAKE_CXX_COMPILER={CLANGXX.as_posix()}",
+                "-DCMAKE_CXX_COMPILER_WORKS=1",
+                "-DRESOLUTE_SANITIZE=thread",
+            ],
+            capture_output=True,
+            text=True,
+            creationflags=CREATIONFLAGS,
+            timeout=60,
+        )
+        self.assertNotEqual(r_cfg.returncode, 0, r_cfg.stdout + r_cfg.stderr)
+        self.assertIn("thread", r_cfg.stdout + r_cfg.stderr)
+
+    def test_uaf_probe_positive_and_isolated_uninstrumented_negative_control(self) -> None:
+        import os
+
+        probe_src = SDK_ROOT / "tests" / "hardening" / "uaf_probe.cpp"
+        probe_runner = SDK_ROOT / "tests" / "hardening" / "run_uaf_probe.cmake"
+
+        # 1. Instrumented positive control: must exit nonzero with AddressSanitizer: heap-use-after-free.
+        asan_exe = self.tmp / "uaf_probe_asan.exe"
+        r_link_pos = subprocess.run(
+            [
+                str(CLANGXX),
+                "-O1",
+                "-g",
+                "-fsanitize=address",
+                "-fno-omit-frame-pointer",
+                str(probe_src),
+                "-o",
+                str(asan_exe),
+            ],
+            capture_output=True,
+            text=True,
+            creationflags=CREATIONFLAGS,
+            timeout=60,
+        )
+        self.assertEqual(r_link_pos.returncode, 0, r_link_pos.stdout + r_link_pos.stderr)
+        env = os.environ.copy()
+        env["PATH"] = f"{LLVM_RUNTIME_BIN};{env.get('PATH', '')}"
+        r_pos = subprocess.run(
+            [str(CMAKE_EXE), f"-DPROBE_EXE={asan_exe}", "-P", str(probe_runner)],
+            capture_output=True,
+            text=True,
+            env=env,
+            creationflags=CREATIONFLAGS,
+            timeout=30,
+        )
+        self.assertEqual(r_pos.returncode, 0, r_pos.stdout + r_pos.stderr)
+        self.assertIn("reported heap-use-after-free", r_pos.stdout + r_pos.stderr)
+
+        # 2. Isolated uninstrumented negative control: must execute and fail specifically for missing ASan diagnostic.
+        plain_exe = self.tmp / "uaf_probe_plain.exe"
+        r_link_neg = subprocess.run(
+            [str(CLANGXX), "-O1", "-g", str(probe_src), "-o", str(plain_exe)],
+            capture_output=True,
+            text=True,
+            creationflags=CREATIONFLAGS,
+            timeout=60,
+        )
+        self.assertEqual(r_link_neg.returncode, 0, r_link_neg.stdout + r_link_neg.stderr)
+        r_neg = subprocess.run(
+            [str(CMAKE_EXE), f"-DPROBE_EXE={plain_exe}", "-P", str(probe_runner)],
+            capture_output=True,
+            text=True,
+            creationflags=CREATIONFLAGS,
+            timeout=30,
+        )
+        self.assertNotEqual(r_neg.returncode, 0, r_neg.stdout + r_neg.stderr)
+        self.assertIn("did NOT fail with 'AddressSanitizer: heap-use-after-free'", r_neg.stdout + r_neg.stderr)
+
+    def test_asan_gate_fails_independently_on_build_and_ctest(self) -> None:
+        fail_cmake = self.tmp / "fail_cmake.cmd"
+        fail_cmake.write_text("@echo off\r\nexit /b 6\r\n", encoding="utf-8")
+        pass_cmd = self.tmp / "pass_cmd.cmd"
+        pass_cmd.write_text("@echo off\r\nexit /b 0\r\n", encoding="utf-8")
+        fail_ctest = self.tmp / "fail_ctest.cmd"
+        fail_ctest.write_text("@echo off\r\nexit /b 8\r\n", encoding="utf-8")
+
+        r_cfg_fail = subprocess.run(
+            [
+                "pwsh", "-NoProfile", "-File", str(ASAN_GATE),
+                "-RepoRoot", str(SDK_ROOT), "-NoBosun",
+                "-CmakeExe", str(fail_cmake), "-CtestExe", str(pass_cmd),
+            ],
+            capture_output=True, text=True, creationflags=CREATIONFLAGS, timeout=30,
+        )
+        self.assertEqual(r_cfg_fail.returncode, 6, r_cfg_fail.stdout + r_cfg_fail.stderr)
+
+        r_ctest_fail = subprocess.run(
+            [
+                "pwsh", "-NoProfile", "-File", str(ASAN_GATE),
+                "-RepoRoot", str(SDK_ROOT), "-NoBosun",
+                "-CmakeExe", str(pass_cmd), "-CtestExe", str(fail_ctest),
+            ],
+            capture_output=True, text=True, creationflags=CREATIONFLAGS, timeout=30,
+        )
+        self.assertEqual(r_ctest_fail.returncode, 8, r_ctest_fail.stdout + r_ctest_fail.stderr)
+
+        r_ok = subprocess.run(
+            [
+                "pwsh", "-NoProfile", "-File", str(ASAN_GATE),
+                "-RepoRoot", str(SDK_ROOT), "-NoBosun",
+                "-CmakeExe", str(pass_cmd), "-CtestExe", str(pass_cmd),
+            ],
+            capture_output=True, text=True, creationflags=CREATIONFLAGS, timeout=30,
+        )
+        self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
 
 
 if __name__ == "__main__":

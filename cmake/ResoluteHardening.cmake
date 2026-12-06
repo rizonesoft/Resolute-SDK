@@ -40,4 +40,20 @@ if(NOT MSVC)
     if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|x86_64|X86_64)$")
         add_link_options(-Wl,-Xlink=-cetcompat)
     endif()
+
+    # Optional test-only sanitizer mode (D00 T01 section 11).
+    # Only empty or 'address' is accepted; any other value fails configure by name.
+    set(RESOLUTE_SANITIZE "" CACHE STRING "Optional sanitizer mode: empty or 'address'")
+    if(NOT RESOLUTE_SANITIZE STREQUAL "" AND NOT RESOLUTE_SANITIZE STREQUAL "address")
+        message(FATAL_ERROR
+            "ResoluteHardening: unsupported RESOLUTE_SANITIZE='${RESOLUTE_SANITIZE}' "
+            "(expected empty or 'address').")
+    endif()
+    if(RESOLUTE_SANITIZE STREQUAL "address")
+        add_compile_options(
+            $<$<COMPILE_LANGUAGE:C,CXX>:-fsanitize=address>
+            $<$<COMPILE_LANGUAGE:C,CXX>:-fno-omit-frame-pointer>
+        )
+        add_link_options(-fsanitize=address -fno-omit-frame-pointer)
+    endif()
 endif()

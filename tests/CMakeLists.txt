@@ -93,3 +93,18 @@ add_test(
     COMMAND "${CMAKE_COMMAND}" "-DPROBE_EXE=$<TARGET_FILE:resolute_oob_probe>" -P "${CMAKE_CURRENT_SOURCE_DIR}/hardening/run_oob_probe.cmake"
 )
 set_tests_properties(hardening_oob_probe PROPERTIES LABELS "hardening")
+
+# AddressSanitizer heap-use-after-free probe (D00 T01 section 11): built and registered
+# only when RESOLUTE_SANITIZE=address is active.
+if(RESOLUTE_SANITIZE STREQUAL "address")
+    add_executable(resolute_uaf_probe hardening/uaf_probe.cpp)
+    resolute_set_warnings(resolute_uaf_probe)
+    set_target_properties(resolute_uaf_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
+    )
+    add_test(
+        NAME hardening_uaf_probe
+        COMMAND "${CMAKE_COMMAND}" "-DPROBE_EXE=$<TARGET_FILE:resolute_uaf_probe>" -P "${CMAKE_CURRENT_SOURCE_DIR}/hardening/run_uaf_probe.cmake"
+    )
+    set_tests_properties(hardening_uaf_probe PROPERTIES LABELS "hardening;asan")
+endif()

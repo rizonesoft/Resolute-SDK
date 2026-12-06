@@ -49,6 +49,30 @@
                 "CMAKE_RC_COMPILER": "${sourceDir}/reskit/llvm-mingw/bin/llvm-windres.exe",
                 "CMAKE_MAKE_PROGRAM": "${sourceDir}/reskit/ninja/ninja.exe"
             }
+        },
+        {
+            "name": "asan",
+            "displayName": "AddressSanitizer",
+            "generator": "Ninja",
+            "binaryDir": "${sourceDir}/build/asan",
+            "environment": {
+                "SCCACHE_DIR": "${sourceDir}/build/sccache",
+                "SCCACHE_CACHE_SIZE": "10G",
+                "PATH": "${sourceDir}/reskit/llvm-mingw/x86_64-w64-mingw32/bin;$penv{PATH}"
+            },
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+                "RESOLUTE_SANITIZE": "address",
+                "CMAKE_C_COMPILER": "${sourceDir}/reskit/llvm-mingw/bin/clang.exe",
+                "CMAKE_CXX_COMPILER": "${sourceDir}/reskit/llvm-mingw/bin/clang++.exe",
+                "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
+                "CMAKE_C_COMPILER_LAUNCHER": "${sourceDir}/reskit/sccache/sccache.exe",
+                "CMAKE_CXX_COMPILER_LAUNCHER": "${sourceDir}/reskit/sccache/sccache.exe",
+                "FETCHCONTENT_BASE_DIR": "${sourceDir}/build/deps/asan",
+                "FETCHCONTENT_UPDATES_DISCONNECTED": "ON",
+                "CMAKE_RC_COMPILER": "${sourceDir}/reskit/llvm-mingw/bin/llvm-windres.exe",
+                "CMAKE_MAKE_PROGRAM": "${sourceDir}/reskit/ninja/ninja.exe"
+            }
         }
     ],
     "buildPresets": [
@@ -59,6 +83,13 @@
         {
             "name": "release",
             "configurePreset": "release"
+        },
+        {
+            "name": "asan",
+            "configurePreset": "asan",
+            "environment": {
+                "PATH": "${sourceDir}/reskit/llvm-mingw/x86_64-w64-mingw32/bin;$penv{PATH}"
+            }
         }
     ],
     "testPresets": [
@@ -131,6 +162,47 @@
             },
             "environment": {
                 "RESOLUTE_HEADFUL": "visible"
+            }
+        },
+        {
+            "name": "asan",
+            "configurePreset": "asan",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "stopOnFailure": false,
+                "timeout": 180
+            },
+            "filter": {
+                "exclude": {
+                    "label": "headful"
+                }
+            },
+            "environment": {
+                "PATH": "${sourceDir}/reskit/llvm-mingw/x86_64-w64-mingw32/bin;$penv{PATH}"
+            }
+        },
+        {
+            "name": "asan-headful-visible",
+            "configurePreset": "asan",
+            "output": {
+                "outputOnFailure": true
+            },
+            "execution": {
+                "noTestsAction": "error",
+                "stopOnFailure": false,
+                "timeout": 180
+            },
+            "filter": {
+                "include": {
+                    "label": "headful"
+                }
+            },
+            "environment": {
+                "RESOLUTE_HEADFUL": "visible",
+                "PATH": "${sourceDir}/reskit/llvm-mingw/x86_64-w64-mingw32/bin;$penv{PATH}"
             }
         }
     ]

@@ -86,6 +86,7 @@ _EXT_DLL_CHAR_FLAGS = (
     ("EX_CET_COMPAT", "IMAGE_DLL_CHARACTERISTICS_EX_CET_COMPAT"),
 )
 _GUARD_CF_COUNT_RE = re.compile(r"^\s*GuardCFFunctionCount\s*:\s*(0x[0-9A-Fa-f]+|\d+)\b")
+_IMPORT_NAME_RE = re.compile(r"^\s*Name\s*:\s*(\S+)\s*$")
 
 
 def default_readobj():
@@ -104,6 +105,7 @@ def check_readobj_output(text):
     dll_chars = set()
     ext_dll_chars = set()
     guard_cf_count = None
+    asan_imports = []
 
     block_stack = []
     for raw_line in text.splitlines():
@@ -140,6 +142,12 @@ def check_readobj_output(text):
             if m:
                 val_str = m.group(1)
                 guard_cf_count = int(val_str, 16) if val_str.lower().startswith("0x") else int(val_str, 10)
+        elif cur_block in {"Import", "DelayImport"}:
+            m = _IMPORT_NAME_RE.match(raw_line)
+            if m:
+                imp_name = m.group(1)
+                if "libclang_rt.asan" in imp_name.lower() and imp_name not in asan_imports:
+                    asan_imports.append(imp_name)
 
     missing = []
     for short_name, full_token in _DLL_CHAR_FLAGS:
@@ -152,6 +160,8 @@ def check_readobj_output(text):
     for short_name, full_token in _EXT_DLL_CHAR_FLAGS:
         if full_token not in ext_dll_chars:
             missing.append(short_name)
+    for imp_name in asan_imports:
+        missing.append(f"forbidden sanitizer import {imp_name}")
     return missing
 
 
@@ -178,6 +188,7 @@ def check_executable(exe, readobj=None):
                 "--file-headers",
                 "--coff-load-config",
                 "--coff-debug-directory",
+                "--coff-imports",
                 str(exe_path),
             ],
             capture_output=True,
