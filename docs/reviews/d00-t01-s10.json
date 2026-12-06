@@ -1,0 +1,107 @@
+{
+  "ref": "D00 T01 \u00a710",
+  "title": "Memory-Safety Hardening Policy",
+  "implementation_sha": "635725d59154a44bfe2d0a455361707c453d638f",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/00-workspace/D00-T01-s10.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "reskit\\cmake\\bin\\ctest.exe --preset release -L hardening --output-on-failure -> 1/1 Test #114: hardening_oob_probe Passed (0xC000001D); failed with exit 8 when _LIBCPP_HARDENING_MODE removed and restored to pass",
+    "python scripts/hardening-check.py build/release/tests/resolute_tests.exe -> hardening-check: PASS (exit 0); Resolute.exe PASS (exit 0)",
+    "gates.yml: red at 635725d59154 (https://github.com/rizonesoft/Resolute-SDK/actions/runs/47589908942, 8 pre-existing Python tests for new hardening gate/C34); repaired and reviewed in cbae36f..7e67bb6 (docs/reviews/00-workspace/fix-cbae36f.md, HIGHEST: P3), green at 7e67bb6e22ab (https://github.com/rizonesoft/Resolute-SDK/actions/runs/47635842218)"
+  ],
+  "completion": {
+    "report": "docs/reviews/00-workspace/D00-T01-s10.md",
+    "verdict": "reconciled",
+    "candidate": "635725d59154a44bfe2d0a455361707c453d638f",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/00-workspace/D00-T01-s10.md",
+    "candidate": "1ade83edec5f6698f321647043e5c52626bd2ce5",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "1ade83edec5f6698f321647043e5c52626bd2ce5",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 4,
+  "pass_cap": 33
+}

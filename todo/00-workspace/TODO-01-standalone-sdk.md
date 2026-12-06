@@ -44,7 +44,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 | 7 | §7 | Brand asset check in the gates | §4 | [x] |
 | 8 | §8 | Changelog and breaking-change rule | -- | [x] |
 | 9 | §9 | Conformance and smoke checks for any tool | §4 | [x] |
-| 10 | §10 | Memory-safety hardening policy for every build | §8, §9 | [ ] |
+| 10 | §10 | Memory-safety hardening policy for every build | §8, §9 | [x] |
 | 11 | §11 | AddressSanitizer preset and instrumentation probe | §10 | [ ] |
 | 12 | §12 | Preserve caller ErrorActionPreference in README | §1 | [ ] |
 | 13 | §13 | Clarify exit 0 docstring in lsp-diagnostics.py | §5 | [ ] |
@@ -307,9 +307,12 @@ No policy file sets a memory-safety option today: `cmake/ResoluteSdk.cmake` appl
 - [x] Add the image flags to `docs/conformance-profile.md` as a clause and make `scripts/conformance-check.py` run `scripts/hardening-check.py` on the executable a consumer's `conformance.json` names, so the launcher and every tool are held to it with no line in their own plans. Done when: the conformance self-test's fixture tool passes the clause and fails it when the fixture is linked without `-mguard=cf`. Cheaper substitute: a hardening step written into each tool's plan, which is 79 copies that drift.
 - [x] Measure the Release test executable's size and the suite's wall time with and without `cmake/ResoluteHardening.cmake`, and write `docs/hardening.md`: each option, what it stops, the two measurements, and that lifetime errors are out of its reach. Done when: the document carries both pairs of numbers with their date.
 - [x] Add a `CHANGELOG.md` entry naming this commit: every build that takes it ends at once on an out-of-bounds standard-library access (exit `0xC000001D`), and a consumer that includes the policy files one by one must include `ResoluteHardening.cmake` or move to `ResoluteSdk.cmake`. Done when: the entry exists and names `docs/hardening.md`.
-- [ ] Commit: `build: one hardening policy every consumer inherits`
+- [x] Commit: `build: one hardening policy every consumer inherits`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset release -L hardening` passes and `python scripts/hardening-check.py` exits 0 on the Release test executable; the probe fails with the `_LIBCPP_HARDENING_MODE` line removed.
+
+> **Verified:** 2026-12-06 | §10 | 635725d59154a44bfe2d0a455361707c453d638f
+> **Review:** `docs/reviews/d00-t01-s10.json`
 
 ## 11. AddressSanitizer Preset and Probe
 
