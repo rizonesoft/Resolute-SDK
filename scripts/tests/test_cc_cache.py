@@ -317,6 +317,38 @@ class WrapperTests(Fixture):
         self.assertEqual(self.setup("cc")[0], 0)
         self.assertFalse(lock.exists())
 
+    @unittest.skipUnless(WINDOWS, "NTFS delete-pending PermissionError is a Windows lock race")
+    def test_windows_delete_pending_permission_error_retries_lock(self):
+        self.compiler("cc")
+        self.cache()
+        real_open = os.open
+        attempts = {"n": 0}
+
+        def flaky_open(path, flags, *args, **kwargs):
+            if str(path).endswith(".lock") and attempts["n"] < 2:
+                attempts["n"] += 1
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        with unittest.mock.patch.object(os, "open", side_effect=flaky_open):
+            code, _out, err = self.setup("cc")
+        self.assertEqual(code, 0, err)
+        self.assertEqual(attempts["n"], 2)
+
+        # A persistent PermissionError still fails after the lock wait deadline.
+        def always_denied(path, flags, *args, **kwargs):
+            if str(path).endswith(".lock"):
+                raise PermissionError(13, "Permission denied", str(path))
+            return real_open(path, flags, *args, **kwargs)
+
+        with (
+            unittest.mock.patch.object(cc_cache, "LOCK_WAIT", 0.15),
+            unittest.mock.patch.object(os, "open", side_effect=always_denied),
+        ):
+            code, _out, err = self.setup("cc")
+        self.assertEqual(code, 1)
+        self.assertIn("cannot be written (Permission denied)", err)
+
     def test_a_compiler_that_is_not_installed_gets_no_wrapper_and_the_others_get_theirs(self):
         self.compiler()
         self.cache()

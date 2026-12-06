@@ -196,6 +196,12 @@ class Locked:
             try:
                 os.close(os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
                 return self
+            except PermissionError:
+                # On Windows NTFS, opening a lock file that another setup just unlinked
+                # (delete-pending) raises PermissionError instead of FileExistsError.
+                if os.name != "nt" or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
             except FileExistsError:
                 try:
                     if time.time() - self.path.stat().st_mtime > LOCK_STALE:
