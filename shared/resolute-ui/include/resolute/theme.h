@@ -81,6 +81,8 @@ public:
     static float ContrastRatio(COLORREF fg, COLORREF bg);
 
     /// Adjust fg lightness (preserving hue) until ContrastRatio(result, bg) >= minRatio.
+    /// If minRatio is unreachable against bg (for example, 21:1 on mid-grey),
+    /// falls back to pure white or pure black, whichever achieves higher contrast.
     static COLORREF EnsureContrast(COLORREF fg, COLORREF bg, float minRatio);
 
     /// Check if Windows High Contrast mode is active.

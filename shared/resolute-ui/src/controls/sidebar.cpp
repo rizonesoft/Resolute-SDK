@@ -537,8 +537,18 @@ void Sidebar::OnPaint() {
                 m_rt->FillRoundedRectangle(
                     D2D1::RoundedRect(pillRc, pillR, pillR), pillBgBrush.Get());
 
-                // Text: contrast-safe accent color (>= 4.5:1 on tinted pill ground)
-                COLORREF pillGround = Theme::BlendOver(c.accent, c.surface, 0.15f);
+                // Text: contrast-safe accent color (>= 4.5:1 on actual row + tinted pill ground)
+                COLORREF rowBg = c.surface;
+                if (m_hoverAlpha[i] > 0.001f) {
+                    rowBg = Theme::BlendOver(c.surfaceHover, rowBg, m_hoverAlpha[i] * alpha);
+                }
+                if (isSelected) {
+                    rowBg = Theme::BlendOver(c.accentSubtle, rowBg, alpha);
+                }
+                if (isPressed) {
+                    rowBg = Theme::BlendOver(c.scrim, rowBg, 0.15f * alpha);
+                }
+                COLORREF pillGround = Theme::BlendOver(c.accent, rowBg, 0.15f * labelAlpha);
                 auto pillTextColor = ToD2DColor(Theme::EnsureContrast(c.accent, pillGround, 4.5f));
                 pillTextColor.a = labelAlpha;
                 ComPtr<ID2D1SolidColorBrush> pillTextBrush;
@@ -567,8 +577,12 @@ void Sidebar::OnPaint() {
             contentLeft - focusOffset, focusTop + inflate - focusOffset,
             size.width - margin - 2 + focusOffset, focusBotF - inflate + focusOffset);
 
-        // Contrast-safe accent ring (>= 3:1 against sidebar surface)
-        auto focusColor = ToD2DColor(Theme::EnsureContrast(c.accent, c.surface, 3.0f));
+        // Contrast-safe accent ring (>= 3:1 against sidebar surface/hover ground)
+        COLORREF focusBg = c.surface;
+        if (m_hoverAlpha[m_focused] > 0.001f) {
+            focusBg = Theme::BlendOver(c.surfaceHover, focusBg, m_hoverAlpha[m_focused]);
+        }
+        auto focusColor = ToD2DColor(Theme::EnsureContrast(c.accent, focusBg, 3.0f));
         focusColor.a = 1.0f;
         ComPtr<ID2D1SolidColorBrush> focusBrush;
         m_rt->CreateSolidColorBrush(focusColor, &focusBrush);

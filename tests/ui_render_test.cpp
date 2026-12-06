@@ -588,10 +588,30 @@ void Blit(Image& dst, const Image& src, UINT dstX, UINT dstY) {
     }
 }
 
-WORD g_themeBtnLastCmd = 0;
+struct ThemeBtnState {
+    WORD          lastCmd   = 0;
+    int           paintHits = 0;
+    rui::Toolbar* toolbar   = nullptr;
+    rui::Sidebar* sidebar   = nullptr;
+    int           tbW       = 0;
+    int           tbH       = 0;
+    int           sideW     = 0;
+    int           sideH     = 0;
+    COLORREF      sampledTb   = 0;
+    COLORREF      sampledSide = 0;
+};
+ThemeBtnState g_themeBtn;
+
 LRESULT CALLBACK ThemeBtnHostProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-    if (msg == WM_COMMAND) {
-        g_themeBtnLastCmd = LOWORD(wp);
+    if (msg == WM_COMMAND && LOWORD(wp) == rui::IDC_TB_THEME) {
+        g_themeBtn.lastCmd = LOWORD(wp);
+        if (g_themeBtn.toolbar && g_themeBtn.sidebar) {
+            const Image tbImg = Render(*g_themeBtn.toolbar, g_themeBtn.tbW, g_themeBtn.tbH);
+            const Image sideImg = Render(*g_themeBtn.sidebar, g_themeBtn.sideW, g_themeBtn.sideH);
+            g_themeBtn.sampledTb = SamplePixel(tbImg, 260, static_cast<UINT>(g_themeBtn.tbH / 2));
+            g_themeBtn.sampledSide = SamplePixel(sideImg, 12, static_cast<UINT>(g_themeBtn.sideH - 12));
+            ++g_themeBtn.paintHits;
+        }
     }
     return DefWindowProcW(hwnd, msg, wp, lp);
 }
@@ -614,54 +634,65 @@ TEST_CASE("Toolbar theme button cycles Dark Light System and repaints controls",
     tb.Resize(0, 0, w, h);
     Render(tb, w, h);
 
-    // Advance to System so the next three clicks exercise Dark -> Light -> System.
-    while (rui::Theme::GetMode() != rui::Theme::Mode::System) {
+    rui::Sidebar side;
+    side.Create(host.hwnd, GetModuleHandleW(nullptr), 216);
+    REQUIRE(side.Handle() != nullptr);
+    side.UpdateDpi(96);
+    const int sideW = side.ScaledWidth();
+    const int sideH = 240;
+    side.Resize(0, h, sideW, sideH);
+    Render(side, sideW, sideH);
+
+    g_themeBtn = {0, 0, &tb, &side, w, h, sideW, sideH, 0, 0};
+
+    // Advance to System (bounded to 3 steps so a stuck Toggle never hangs).
+    for (int step = 0; step < 3 && rui::Theme::GetMode() != rui::Theme::Mode::System; ++step) {
         rui::Theme::Toggle();
     }
+    REQUIRE(rui::Theme::GetMode() == rui::Theme::Mode::System);
 
     // IDC_TB_THEME is the rightmost button (margin 8, pad 4, width 36 -> center at w - 30).
     const int clickX = w - 30;
     const int clickY = h / 2;
 
-    // Click 1: System -> Dark
-    g_themeBtnLastCmd = 0;
+    // Click 1: System -> Dark (WM_COMMAND handler repaints both toolbar and sibling sidebar)
+    g_themeBtn.lastCmd = 0;
     uitest::Click(tb.Handle(), clickX, clickY);
-    REQUIRE(g_themeBtnLastCmd == rui::IDC_TB_THEME);
+    REQUIRE(g_themeBtn.lastCmd == rui::IDC_TB_THEME);
+    CHECK(g_themeBtn.paintHits == 1);
     CHECK(rui::Theme::GetMode() == rui::Theme::Mode::Dark);
     CHECK(rui::Theme::IsDark());
-    {
-        const Image img = Render(tb, w, h);
-        CHECK(ColorWithin(SamplePixel(img, 260, static_cast<UINT>(h / 2)), rui::DarkPalette.toolbar));
-    }
+    CHECK(ColorWithin(g_themeBtn.sampledTb, rui::DarkPalette.toolbar));
+    CHECK(ColorWithin(g_themeBtn.sampledSide, rui::DarkPalette.surface));
 
     // Click 2: Dark -> Light
-    g_themeBtnLastCmd = 0;
+    g_themeBtn.lastCmd = 0;
     uitest::Click(tb.Handle(), clickX, clickY);
-    REQUIRE(g_themeBtnLastCmd == rui::IDC_TB_THEME);
+    REQUIRE(g_themeBtn.lastCmd == rui::IDC_TB_THEME);
+    CHECK(g_themeBtn.paintHits == 2);
     CHECK(rui::Theme::GetMode() == rui::Theme::Mode::Light);
     CHECK_FALSE(rui::Theme::IsDark());
-    {
-        const Image img = Render(tb, w, h);
-        CHECK(ColorWithin(SamplePixel(img, 260, static_cast<UINT>(h / 2)), rui::LightPalette.toolbar));
-    }
+    CHECK(ColorWithin(g_themeBtn.sampledTb, rui::LightPalette.toolbar));
+    CHECK(ColorWithin(g_themeBtn.sampledSide, rui::LightPalette.surface));
 
     // Click 3: Light -> System (must match live OS preference Theme::IsDarkMode())
-    g_themeBtnLastCmd = 0;
+    g_themeBtn.lastCmd = 0;
     uitest::Click(tb.Handle(), clickX, clickY);
-    REQUIRE(g_themeBtnLastCmd == rui::IDC_TB_THEME);
+    REQUIRE(g_themeBtn.lastCmd == rui::IDC_TB_THEME);
+    CHECK(g_themeBtn.paintHits == 3);
     CHECK(rui::Theme::GetMode() == rui::Theme::Mode::System);
     const bool osDark = rui::Theme::IsDarkMode();
     CHECK(rui::Theme::IsDark() == osDark);
-    {
-        const Image img = Render(tb, w, h);
-        const COLORREF expectedBg = osDark ? rui::DarkPalette.toolbar : rui::LightPalette.toolbar;
-        CHECK(ColorWithin(SamplePixel(img, 260, static_cast<UINT>(h / 2)), expectedBg));
-    }
+    CHECK(ColorWithin(g_themeBtn.sampledTb, osDark ? rui::DarkPalette.toolbar : rui::LightPalette.toolbar));
+    CHECK(ColorWithin(g_themeBtn.sampledSide, osDark ? rui::DarkPalette.surface : rui::LightPalette.surface));
 
+    g_themeBtn = {};
+    DestroyWindow(side.Handle());
     DestroyWindow(tb.Handle());
-    while (rui::Theme::GetMode() != startMode) {
+    for (int step = 0; step < 3 && rui::Theme::GetMode() != startMode; ++step) {
         rui::Theme::Toggle();
     }
+    REQUIRE(rui::Theme::GetMode() == startMode);
     rui::Theme::SetDark(startDark);
 }
 
@@ -760,4 +791,78 @@ TEST_CASE("Composite window renders warm ramp in both themes with pixel read-bac
     }
 
     rui::Theme::SetDark(startDark);
+}
+
+TEST_CASE("Sidebar renders contrast-safe badge text and focus ring under near-background system accents",
+          "[ui][theme][render]") {
+    const rui::ColorPalette savedDark = rui::DarkPalette;
+    const rui::ColorPalette savedLight = rui::LightPalette;
+    const bool savedIsDark = rui::Theme::IsDark();
+
+    struct Case {
+        bool dark;
+        COLORREF nearAccent;
+        bool hoverRow1;
+    };
+    const Case cases[] = {
+        {true, RGB(27, 30, 36), false},
+        {true, RGB(32, 32, 32), true},
+        {false, RGB(234, 231, 225), false},
+    };
+
+    Host host;
+    for (const auto& tc : cases) {
+        rui::Theme::SetDark(tc.dark);
+        rui::Theme::ApplySystemAccent(tc.nearAccent);
+
+        rui::Sidebar side;
+        side.Create(host.hwnd, GetModuleHandleW(nullptr), 215);
+        REQUIRE(side.Handle() != nullptr);
+        side.UpdateDpi(96);
+        const int w = side.ScaledWidth();
+        const int h = 320;
+        side.Resize(0, 0, w, h);
+        side.SetBadge(1, 88);
+
+        // Give keyboard focus and move focus to row 1 (unselected, so focus ring draws).
+        SendMessageW(side.Handle(), WM_SETFOCUS, 0, 0);
+        SendMessageW(side.Handle(), WM_KEYDOWN, VK_DOWN, 0);
+
+        if (tc.hoverRow1) {
+            // Move mouse over row 1 (yStart = 44, BASE_ITEM_HEIGHT = 40 -> row 1 y in [84, 124]).
+            SendMessageW(side.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(w / 2, 104));
+        }
+
+        const Image img = Render(side, w, h);
+        const auto& pal = rui::Theme::Colors();
+        const COLORREF rowBg = tc.hoverRow1 ? pal.surfaceHover : pal.surface;
+        const COLORREF pillBg = rui::Theme::BlendOver(pal.accent, rowBg, 0.15f);
+
+        // Scan row 1 (y in [84, 124]) for highest-contrast badge text pixel on right half
+        // and highest-contrast focus-ring pixel along top stroke (y in [83, 88]).
+        float maxBadgeContrast = 0.0f;
+        for (UINT y = 88; y < 120 && y < img.h; ++y) {
+            for (UINT x = static_cast<UINT>(w - 50); x < static_cast<UINT>(w - 10) && x < img.w; ++x) {
+                float cr = rui::Theme::ContrastRatio(SamplePixel(img, x, y), pillBg);
+                if (cr > maxBadgeContrast) maxBadgeContrast = cr;
+            }
+        }
+        float maxFocusContrast = 0.0f;
+        for (UINT y = 83; y < 89 && y < img.h; ++y) {
+            for (UINT x = 20; x < static_cast<UINT>(w - 20) && x < img.w; ++x) {
+                float cr = rui::Theme::ContrastRatio(SamplePixel(img, x, y), rowBg);
+                if (cr > maxFocusContrast) maxFocusContrast = cr;
+            }
+        }
+
+        CAPTURE(tc.dark, tc.hoverRow1, maxBadgeContrast, maxFocusContrast);
+        CHECK(maxBadgeContrast >= 4.5f);
+        CHECK(maxFocusContrast >= 3.0f);
+
+        DestroyWindow(side.Handle());
+    }
+
+    rui::DarkPalette = savedDark;
+    rui::LightPalette = savedLight;
+    rui::Theme::SetDark(savedIsDark);
 }

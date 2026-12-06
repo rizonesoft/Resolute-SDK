@@ -733,8 +733,9 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
                         self->m_cachedIconSize = 0;  // force icon rebuild
                         RenderContext::ClearSvgCache();  // clear SVG cache for new colors
                         Theme::ApplyToWindow(self->m_parent);
-                        // Repaint everything
-                        InvalidateRect(self->m_parent, nullptr, TRUE);
+                        // Repaint parent and all sibling child controls (even under WS_CLIPCHILDREN)
+                        RedrawWindow(self->m_parent, nullptr, nullptr,
+                            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
                         SendMessageW(self->m_parent, WM_COMMAND,
                             MAKEWPARAM(item.id, 0), reinterpret_cast<LPARAM>(hwnd));
                     } else {

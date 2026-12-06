@@ -198,7 +198,11 @@ TEST_CASE("ApplySystemAccent round-trips system colour and Amber fallback across
     CHECK(rui::DarkPalette.surfaceActive == sysAccent);
     CHECK(rui::DarkPalette.accentHover != sysAccent);
     CHECK(rui::DarkPalette.accentPressed != sysAccent);
-    CHECK(rui::DarkPalette.accentHover != rui::DarkPalette.accentPressed);
+    // Hover must lighten (+0.10 L) and pressed must darken (-0.12 L); swapping fails.
+    CHECK(Theme::ContrastRatio(rui::DarkPalette.accentHover, RGB(0, 0, 0)) >
+          Theme::ContrastRatio(sysAccent, RGB(0, 0, 0)));
+    CHECK(Theme::ContrastRatio(rui::DarkPalette.accentPressed, RGB(0, 0, 0)) <
+          Theme::ContrastRatio(sysAccent, RGB(0, 0, 0)));
     CHECK(rui::DarkPalette.accentSubtle == Theme::BlendOver(sysAccent, rui::DarkPalette.background, 0.12f));
     CHECK(rui::DarkPalette.accentSubtle != Theme::BlendOver(sysAccent, RGB(30, 30, 30), 0.12f));
 
