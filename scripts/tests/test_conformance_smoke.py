@@ -113,27 +113,25 @@ def _hardened_pe_bytes() -> bytes:
     clang = Path(__file__).resolve().parents[2] / "reskit" / "llvm-mingw" / "bin" / "clang++.exe"
     if not clang.is_file():
         raise AssertionError(f"pinned compiler missing for hardened stub PE fixture: {clang}")
-    creationflags = subprocess.CREATE_NO_WINDOW if os.name == "nt" else 0
+    _run_bounded = _load_module(
+        "sdk_cmake_policies_for_tests", Path(__file__).resolve().with_name("test_cmake_policies.py")
+    )._run
+
     with tempfile.TemporaryDirectory(prefix="resolute-hardened-pe-") as td:
         tmp = Path(td)
         src = tmp / "stub.cpp"
         out = tmp / "stub.exe"
         src.write_text("int main() { return 0; }\n", encoding="utf-8")
-        proc = subprocess.Popen(
-            [str(clang), "-O2", "-mguard=cf", "-Wl,-Xlink=-cetcompat", str(src), "-o", str(out)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-            creationflags=creationflags,
-        )
         try:
-            stdout, stderr = proc.communicate(timeout=60)
-        except subprocess.TimeoutExpired:
-            _kill_tree(proc.pid)
-            proc.communicate()
-            raise AssertionError(f"timed out linking hardened stub PE with {clang}")
+            proc = _run_bounded(
+                [str(clang), "-O2", "-mguard=cf", "-Wl,-Xlink=-cetcompat", str(src), "-o", str(out)],
+                cwd=tmp,
+                timeout=60,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise AssertionError(f"timed out linking hardened stub PE with {clang}") from exc
         if proc.returncode != 0 or not out.is_file():
-            raise AssertionError(f"failed to link hardened stub PE:\n{stdout}\n{stderr}")
+            raise AssertionError(f"failed to link hardened stub PE:\n{proc.stdout}\n{proc.stderr}")
         _HARDENED_PE_CACHE = out.read_bytes()
     return _HARDENED_PE_CACHE
 
