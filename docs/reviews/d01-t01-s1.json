@@ -1,0 +1,107 @@
+{
+  "ref": "D01 T01 \u00a71",
+  "title": "Palette Values in the Theme",
+  "implementation_sha": "717a3e311063307e52c6619e54e5e4bf426df373",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/01-design/D01-T01-s1.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "design-lint.py exit 0; Debug+Release builds exit 0; Debug -L theme 15/15; Debug 116/116; Release 116/116; negative rebuild proof failed on mutated DarkPalette.background (exit 8) and passed after revert; Opus 5.5 design check applied; gates.yml green at 717a3e311063 https://github.com/rizonesoft/Resolute-SDK/actions/runs/47668487715"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s1.md",
+    "verdict": "filed",
+    "candidate": "717a3e311063307e52c6619e54e5e4bf426df373",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": [
+      "D01 T01 \u00a710"
+    ]
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s1.md",
+    "candidate": "3df8e7b7eb1f9e05c052206b55bb4a414377189a",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "3df8e7b7eb1f9e05c052206b55bb4a414377189a",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 6,
+  "pass_cap": 33
+}

@@ -32,7 +32,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 
 | Order | Section | Deliverable | Depends On | Status |
 | ----- | ------- | ----------- | ---------- | ------ |
-| 1 | §1 | Palette values in the theme | -- | [ ] |
+| 1 | §1 | Palette values in the theme | -- | [x] |
 | 2 | §2 | Contrast floor test for token pairs | §1 | [ ] |
 | 3 | §3 | Rendered goldens re-captured | §1, D00 T01 §3 | [ ] |
 | 4 | §4 | House-style contract moved from Resolute | D00 T01 §3 | [ ] |
@@ -41,6 +41,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [ ] |
 | 8 | §8 | Control interaction, a11y, and rendering fixes | §1, D00 T01 §3 | [ ] |
 | 9 | §9 | High contrast system-colour palette override | §1 | [ ] |
+| 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [ ] |
 
 ## 1. Palette Values in the Theme
 
@@ -67,9 +68,12 @@ The two palettes in `theme.cpp` take the values `DESIGN.md` section 3 states, an
 - [x] Change the no-accent fallback in `shared/resolute-ui/src/theme.cpp` (`Theme::ApplySystemAccent(std::optional<COLORREF>)` called by `Theme::ReadSystemAccent()`) from `RGB(0, 120, 212)` to Amber `#FFB020`/`#3A3018` in dark and `#8A5A00`/`#F6E7C6` in light, with `accentHover` and `accentPressed` derived via `AdjustLightness` and system-accent `accentSubtle` blended against `DarkPalette.background`/`LightPalette.background`, plus `Theme::EnsureContrast(COLORREF fg, COLORREF bg, float minRatio)` applied to `Sidebar` badge text (4.5:1) and keyboard focus ring (3:1). Done when: the registry test expects both Amber defaults, the deterministic test applies a known system colour then `std::nullopt` asserting all 10 fields (`accent`, `surfaceActive`, `accentHover`, `accentPressed`, `accentSubtle` in Dark and Light), and near-background system accent tests prove >= 4.5:1 badge text and >= 3:1 focus ring contrast in both themes. Cheaper substitute: copying a near-background system colour verbatim into badge text and focus ring without contrast enforcement.
 - [x] Keep `Theme::IsHighContrast()` untouched (full system-colour palette override is filed as `§9`). Done when: `IsHighContrast agrees with the system call` continues to pass unchanged.
 - [x] Drive `IDC_TB_THEME` on `Toolbar` through Dark -> Light -> System reading back repainted control colours (including System against `Theme::IsDarkMode()`), render a composite window of the shared controls (Toolbar, Sidebar, ListView, StatusBar) in both themes via offscreen Direct2D with pixel read-back against `DESIGN.md` section 3, capture `docs/captures/theme-palette-light.png` and `docs/captures/theme-palette-dark.png` with `docs/captures/theme-palette-README.md`, and re-capture `tests/golden/*.png` with `RESOLUTE_UPDATE_GOLDENS=1` scoped only to the capture run after rebuilding `debug` and `release`. Done when: the two captures and provenance are committed, pixel read-back and toolbar-cycle tests pass, `ctest --preset debug` and `ctest --preset release` pass with `RESOLUTE_UPDATE_GOLDENS` unset after rebuilding both presets, and `python scripts/design-lint.py` passes.
-- [ ] Commit: `theme: the warm ramp and the Amber fallback accent`
+- [x] Commit: `theme: the warm ramp and the Amber fallback accent`
 
 **Test checkpoint:** Rebuild `debug` and `release` (`cmake --build --preset debug` and `cmake --build --preset release`), run `reskit\cmake\bin\ctest.exe --preset debug -L theme` (covering all 18 listed tokens, derived warm-ramp tokens, 10-field system/fallback accent round-trip, near-background system accent contrast >= 4.5:1 text and >= 3:1 focus ring, `IDC_TB_THEME` cycle pixel read-back, and light/dark composite pixel read-back), run `reskit\cmake\bin\ctest.exe --preset debug` and `reskit\cmake\bin\ctest.exe --preset release` with `RESOLUTE_UPDATE_GOLDENS` unset, run `python scripts/design-lint.py`, and prove negative failure by mutating one token in `theme.cpp`, rebuilding `debug`, observing the named theme assertion fail, and reverting.
+
+> **Verified:** 2026-12-06 | §1 | 717a3e311063307e52c6619e54e5e4bf426df373
+> **Review:** `docs/reviews/d01-t01-s1.json`
 
 ## 2. Contrast Floor Test for Token Pairs
 
@@ -247,6 +251,23 @@ Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`d
 - [ ] Commit: `theme: high contrast mode resolves palette tokens from Windows system colours`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L theme` passes with high-contrast override unit tests and fails when `Theme::Colors()` ignores the high-contrast state.
+
+## 10. Adjacent-Pixel Inline-Edit Contrast Test
+
+Filed from `D01 T01 §1` Reconciliation 3 P3 finding (`docs/reviews/01-design/D01-T01-s1.md`): `ListView inline editor keeps >= 3:1 border and caret contrast when system accent matches background` samples a single cell-center interior pixel for all five contrast ratios instead of sampling the pixel directly adjacent to each border edge and the caret.
+
+**Phase:** 2
+**Needs:** windows-host
+**Surface:** no
+
+**Build order:**
+
+1. Update `tests/ui_render_test.cpp` so each of the four border edges and the caret compares against its immediately adjacent interior pixel (`editTop + 1`, `editBot - 1`, `editLeft + 1`, `editRight - 1`, `caretX + 2`). Done when: `ctest --preset debug -R "ListView inline editor"` passes in Debug and Release.
+
+- [ ] Update `ListView inline editor keeps >= 3:1 border and caret contrast when system accent matches background` in `tests/ui_render_test.cpp` to sample each border edge and the caret against its directly adjacent interior pixel rather than reusing the cell center. Done when: all five contrast checks pass against their adjacent interior pixels in both Light and Dark on unselected and F2-selected rows. Cheaper substitute: reusing a single center pixel across all five edges.
+- [ ] Commit: `tests: sample adjacent interior pixels for ListView inline-edit border and caret contrast`
+
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -R "ListView inline editor"` passes in Debug and Release.
 
 ## Verification
 
