@@ -256,7 +256,9 @@ Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`d
 
 ## 9. High Contrast System-Colour Palette Override
 
-`DESIGN.md` section 3 requires that when Windows high contrast is active, system colours win over the palette entirely. Today `Theme::IsHighContrast()` queries `SPI_GETHIGHCONTRAST` only, while `Theme::Colors()` still returns `DarkPalette` or `LightPalette`.
+> **Started:** 2026-12-06T18:35:00Z
+
+`DESIGN.md` section 3 requires that when Windows high contrast is active, system colours win over the palette entirely. Today `Theme::IsHighContrast()` queries `SPI_GETHIGHCONTRAST` only, while `Theme::Colors()` still returns `DarkPalette` or `LightPalette`. **Corrected 2026-12-06:** Put the new unit tests in `tests/high_contrast_test.cpp` tagged `[ui][theme][highcontrast]` (so `ctest -L theme` runs them in both Debug and Release without altering `tests/ui_test.cpp`'s `TEST_CASE` count), and include `COLOR_HOTLIGHT` alongside the seven listed `GetSysColor` roles in `HighContrastColors`.
 
 **Phase:** 2
 **Needs:** windows-host
