@@ -1,0 +1,112 @@
+{
+  "ref": "D01 T01 \u00a73",
+  "title": "Rendered Goldens Re-Captured",
+  "implementation_sha": "dc4e50bd1101a4473a4598a55b6d76739e3e10ba",
+  "date": "2026-12-06",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/01-design/D01-T01-s3.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "reskit\\cmake\\bin\\ctest.exe --preset debug -L render -> 17/17 passed (kChannelTolerance=8, 0 recaptures)",
+    "reskit\\cmake\\bin\\ctest.exe --preset release -L render -> 17/17 passed",
+    "python scripts/golden-geometry-check.py --baseline aae9e31549bc7132ea1bb176c1b05d324e0d3502 --expect-count 48 -> 48/48 goldens geometry-identical (0 shape/edge changes)",
+    "python -m unittest scripts/tests/test_golden_geometry_check.py -v -> 10/10 passed",
+    "isolated scratch negative check (sidebar-dark-96 pre-palette) -> FAILED exit 8 with 62168 differing pixels; restored -> 2/2 passed",
+    "gates.yml 47677535863 -> passed (all 20 gates)"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s3.md",
+    "verdict": "filed",
+    "candidate": "dc4e50bd1101a4473a4598a55b6d76739e3e10ba",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": [
+      "D01 T01 \u00a711"
+    ]
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s3.md",
+    "candidate": "b52614712e665802dfa430400cedd3cb740d2f25",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "b52614712e665802dfa430400cedd3cb740d2f25",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 3,
+  "pass_cap": 33
+}

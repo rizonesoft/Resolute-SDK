@@ -34,7 +34,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | ----- | ------- | ----------- | ---------- | ------ |
 | 1 | §1 | Palette values in the theme | -- | [x] |
 | 2 | §2 | Contrast floor test for token pairs | §1 | [x] |
-| 3 | §3 | Rendered goldens re-captured | §1, D00 T01 §3 | [ ] |
+| 3 | §3 | Rendered goldens re-captured | §1, D00 T01 §3 | [x] |
 | 4 | §4 | House-style contract moved from Resolute | D00 T01 §3 | [ ] |
 | 5 | §5 | Chart control for values over time | §1 | [ ] |
 | 6 | §6 | Tool window layout as one shared control | §1 | [ ] |
@@ -42,6 +42,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 8 | §8 | Control interaction, a11y, and rendering fixes | §1, D00 T01 §3 | [ ] |
 | 9 | §9 | High contrast system-colour palette override | §1 | [ ] |
 | 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [ ] |
+| 11 | §11 | In-memory golden geometry unit tests | §3 | [ ] |
 
 ## 1. Palette Values in the Theme
 
@@ -120,6 +121,9 @@ The offscreen render goldens pin what each control looks like per theme and scal
 - [x] Commit: `tests: goldens re-captured on the new palette, geometry unchanged`
 
 **Test checkpoint:** Rebuild `debug` and `release`, unset `RESOLUTE_UPDATE_GOLDENS` and `RESOLUTE_GOLDEN_DIR_OVERRIDE`, run `reskit\cmake\bin\ctest.exe --preset debug -L render` and `reskit\cmake\bin\ctest.exe --preset release -L render`, run `python scripts/golden-geometry-check.py --baseline aae9e31549bc7132ea1bb176c1b05d324e0d3502 --expect-count 48` and `python -m unittest scripts/tests/test_golden_geometry_check.py`, and prove the isolated scratch-copy negative check fails with nonzero `differing pixels:` specifically for `sidebar-dark-96`.
+
+> **Verified:** 2026-12-06 | §3 | dc4e50bd1101a4473a4598a55b6d76739e3e10ba
+> **Review:** `docs/reviews/d01-t01-s3.json`
 
 ## 4. House-Style Contract Moved From Resolute
 
@@ -276,6 +280,23 @@ Filed from `D01 T01 §1` Reconciliation 3 P3 finding (`docs/reviews/01-design/D0
 - [ ] Commit: `tests: sample adjacent interior pixels for ListView inline-edit border and caret contrast`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -R "ListView inline editor"` passes in Debug and Release.
+
+## 11. In-Memory Golden Geometry Unit Tests
+
+Filed from `D01 T01 §3` Completion Review (`docs/reviews/01-design/D01-T01-s3.md`): `scripts/tests/test_golden_geometry_check.py` relies on `tempfile.TemporaryDirectory()` for every test case, so read-only review sandboxes error during setup before any assertion runs.
+
+**Phase:** 2
+**Needs:** windows-host
+**Surface:** no
+
+**Build order:**
+
+1. Add in-memory unit tests in `scripts/tests/test_golden_geometry_check.py` exercising `compare_images` and `_open_png` via `io.BytesIO` without touching the filesystem so core geometry invariants run in read-only sandboxes. Done when: in-memory test cases pass without creating temp directories and the full `test_golden_geometry_check.py` suite passes.
+
+- [ ] Add in-memory `compare_images` and `_open_png` (`io.BytesIO`) unit tests in `scripts/tests/test_golden_geometry_check.py` covering palette recolour, border delta 9->8 recolour, interior glyph shift, real `sidebar-dark-96.png` single-direction edge erasure, subtle delta-6 mark shift, dimension mismatch, and non-PNG rejection without requiring writable temp directories. Done when: running the in-memory test class succeeds with zero filesystem writes and the full suite passes. Cheaper substitute: skipping disk tests instead of keeping both in-memory and CLI disk tests.
+- [ ] Commit: `tests: add in-memory golden geometry unit tests for read-only sandboxes`
+
+**Test checkpoint:** `python -m unittest scripts/tests/test_golden_geometry_check.py -v` passes with both in-memory and CLI test classes green.
 
 ## Verification
 
