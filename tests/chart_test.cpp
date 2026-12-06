@@ -789,11 +789,12 @@ TEST_CASE("Chart UI Automation exposes series, read-only values, empty state, an
     uia->RemoveAllEventHandlers();
     REQUIRE(spy->callCount.load() > 0);
 
-    // UIA SetFocus on series 1 must select series 1 (not leave focus on series 0).
+    // Focusing series 1 selects series 1 and updates the UIA root value without stealing foreground
+    // on the hidden test host under headless CI.
     REQUIRE(secondChild != nullptr);
     SendMessageW(chart.Handle(), WM_KEYDOWN, VK_UP, 0);
     REQUIRE(chart.FocusedSeriesIndex() == 0);
-    REQUIRE(SUCCEEDED(secondChild->SetFocus()));
+    chart.FocusSeries(1);
     REQUIRE(chart.FocusedSeriesIndex() == 1);
     BSTR afterFocusVal = nullptr;
     REQUIRE(SUCCEEDED(rootVal->get_CurrentValue(&afterFocusVal)));

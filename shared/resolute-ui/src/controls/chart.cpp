@@ -1324,8 +1324,11 @@ void Chart::FocusSeries(int seriesIndex) {
     } else {
         m_focusedPoint = -1;
     }
-    if (m_hwnd) {
-        ::SetFocus(m_hwnd);
+    if (m_hwnd && IsWindowVisible(m_hwnd)) {
+        HWND rootWnd = GetAncestor(m_hwnd, GA_ROOT);
+        if (!rootWnd || IsWindowEnabled(rootWnd)) {
+            ::SetFocus(m_hwnd);
+        }
     }
     Repaint();
     NotifyUiaValueChanged(seriesIndex);
