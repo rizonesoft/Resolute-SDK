@@ -38,7 +38,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 4 | §4 | House-style contract moved from Resolute | D00 T01 §3 | [x] |
 | 5 | §5 | Chart control for values over time | §1, §9 | [x] |
 | 6 | §6 | Tool window layout as one shared control | §1 | [x] |
-| 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [ ] |
+| 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [x] |
 | 8 | §8 | Control interaction, a11y, and rendering fixes | §1, D00 T01 §3 | [ ] |
 | 9 | §9 | High contrast system-colour palette override | §1 | [x] |
 | 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [ ] |
@@ -240,6 +240,9 @@ Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`d
 - [x] Commit: `fix(ui): harden control lifetime, re-entrancy, and animation safety`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L ui` and the sanitizer suite pass with regression tests covering audit findings #1, #2, #7, #10, #12, #13, #18, #20, #21, and #22.
+
+> **Verified:** 2026-12-07 | §7 | ea870f2cc21e0b13fe69ba6d11d49c25e624ff32
+> **Review:** `docs/reviews/d01-t01-s7.json`
 
 ## 8. Control Interaction, A11y, and Rendering Fixes
 

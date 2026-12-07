@@ -1,0 +1,111 @@
+{
+  "ref": "D01 T01 \u00a77",
+  "title": "Control Lifetime, Re-entrancy, and Safety Hardening",
+  "implementation_sha": "ea870f2cc21e0b13fe69ba6d11d49c25e624ff32",
+  "date": "2026-12-07",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/01-design/D01-T01-s7.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "ctest --preset debug -L safety --no-tests=error -> 14/14 passed",
+    "ctest --preset release -L safety --no-tests=error -> 14/14 passed",
+    "ctest --preset asan -L safety --no-tests=error -> 14/14 passed",
+    "ctest --preset debug -L ui --no-tests=error -> 107/107 passed",
+    "python scripts/design-lint.py -> exit 0",
+    "python scripts/tidy-ratchet.py -> 92/92 (ratcheted 93 -> 92)",
+    "python scripts/ci_status.py --commit ea870f2cc21e0b13fe69ba6d11d49c25e624ff32 -> gates.yml success (47718097644)"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s7.md",
+    "verdict": "reconciled",
+    "candidate": "ea870f2cc21e0b13fe69ba6d11d49c25e624ff32",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s7.md",
+    "candidate": "1433f0c1f49dd061f490d68956a238b255cc3da9",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "1433f0c1f49dd061f490d68956a238b255cc3da9",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 5,
+  "pass_cap": 33
+}
