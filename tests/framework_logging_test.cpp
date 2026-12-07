@@ -511,6 +511,44 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         REQUIRE(relaunchLines[3].starts_with("2026-12-07 09:15:04 : SESSION_START=\"sess-relaunch\" "));
         REQUIRE(relaunchLines[4] ==
                 "2026-12-07 09:15:04 : Success: ACTION=\"post-relaunch\" TARGET=\"Target\" SESSION=\"sess-relaunch\" LEVEL=\"Success\"");
+
+        // 2c. Failed size query during relaunch Open() or before Write() MUST fail closed without
+        // skipping tail verification or truncating the committed prefix to 0.
+        bool failSizeQuery = true;
+        rui::fw::LogIoHooks sizeFailHooks;
+        sizeFailHooks.nowLocalTime = []() { return FixedTime(5); };
+        sizeFailHooks.queryFileSize = [&](HANDLE h, uint64_t& outSize, DWORD& err) -> bool {
+            if (failSizeQuery) {
+                err = ERROR_IO_DEVICE;
+                return false;
+            }
+            LARGE_INTEGER sz{};
+            if (h != INVALID_HANDLE_VALUE && GetFileSizeEx(h, &sz) && sz.QuadPart >= 0) {
+                outSize = static_cast<uint64_t>(sz.QuadPart);
+                return true;
+            }
+            err = GetLastError();
+            return false;
+        };
+        const uint64_t sizeBeforeFault = fs::file_size(truncLogPath);
+        rui::fw::Logger sizeFailLogger(MakeTool(), truncRes, std::move(sizeFailHooks));
+        REQUIRE_FALSE(sizeFailLogger.Open());
+        REQUIRE(sizeFailLogger.LastWriteError() == ERROR_IO_DEVICE);
+        REQUIRE(fs::file_size(truncLogPath) == sizeBeforeFault);
+
+        // Open cleanly when size query succeeds, then fail size query right before Write().
+        failSizeQuery = false;
+        REQUIRE(sizeFailLogger.Open());
+        failSizeQuery = true;
+        REQUIRE_FALSE(sizeFailLogger.Write(rui::fw::LogLevel::Information, L"Must not truncate"));
+        REQUIRE(sizeFailLogger.IsWriteFailed());
+        REQUIRE(sizeFailLogger.LastWriteError() == ERROR_IO_DEVICE);
+        // Existing committed log bytes MUST remain completely untouched (never truncated to 0).
+        REQUIRE(fs::file_size(truncLogPath) == sizeBeforeFault);
+        failSizeQuery = false;
+        REQUIRE(sizeFailLogger.TryAgain());
+        REQUIRE(fs::file_size(truncLogPath) == sizeBeforeFault);
+        sizeFailLogger.Close();
     }
 
     // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.
