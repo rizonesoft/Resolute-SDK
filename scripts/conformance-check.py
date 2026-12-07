@@ -1556,11 +1556,37 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                                     j += 1
                                     break
                             j += 1
-                        # Now scan at top level (paren depth 0) for '{' before ';'.
+                        # Now scan at top level (paren depth 0) for '{' before ';',
+                        # skipping any C++20/23 requires-expression ('requires [(...)] {...}').
                         pdepth = 0
                         is_def = False
                         while j < len(tokens):
-                            tk = tokens[j][0]
+                            tk, tval = tokens[j][0], tokens[j][1]
+                            if pdepth == 0 and tk == "raw_identifier" and tval == "requires":
+                                j += 1
+                                if j < len(tokens) and tokens[j][0] == "l_paren":
+                                    rd = 0
+                                    while j < len(tokens):
+                                        if tokens[j][0] == "l_paren":
+                                            rd += 1
+                                        elif tokens[j][0] == "r_paren":
+                                            rd -= 1
+                                            if rd == 0:
+                                                j += 1
+                                                break
+                                        j += 1
+                                if j < len(tokens) and tokens[j][0] == "l_brace":
+                                    bd = 0
+                                    while j < len(tokens):
+                                        if tokens[j][0] == "l_brace":
+                                            bd += 1
+                                        elif tokens[j][0] == "r_brace":
+                                            bd -= 1
+                                            if bd == 0:
+                                                j += 1
+                                                break
+                                        j += 1
+                                continue
                             if tk == "l_paren":
                                 pdepth += 1
                             elif tk == "r_paren" and pdepth > 0:
@@ -2839,6 +2865,7 @@ def self_test() -> int:
             "auto n = 1'000 + 0xFF'FF; wchar_t w = L'A'; char q = '\\'';\n"
             "#define LOG_START WriteLog(1)\n"
             "extern void WriteLog(int level);\n"
+            "template<class T> void WriteLog(T value) requires requires { value.message(); };\n"
             "void Caller() { WriteLog(1); }\n",
             encoding="utf-8",
         )
