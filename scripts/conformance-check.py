@@ -1544,12 +1544,36 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path |
                 argv = shlex.split(entry["command"], posix=(sys.platform != "win32"))
             else:
                 continue
+            # Expand any @response-file arguments relative to entry_dir so preprocessor
+            # flags supplied via CMake/Ninja response files reach Clang.
+            expanded_argv: list[str] = []
+            seen_rsp: set[str] = set()
+            stack = list(reversed(argv))
+            while stack:
+                tok = stack.pop()
+                if tok.startswith("@") and len(tok) > 1:
+                    rp = Path(tok[1:])
+                    if not rp.is_absolute() and entry_dir is not None:
+                        rp = entry_dir / rp
+                    rp_key = _os.path.normcase(str(rp.resolve()))
+                    if rp.is_file() and rp_key not in seen_rsp:
+                        seen_rsp.add(rp_key)
+                        try:
+                            rsp_tokens = shlex.split(
+                                rp.read_text(encoding="utf-8", errors="replace"),
+                                posix=(sys.platform != "win32"),
+                            )
+                        except OSError:
+                            rsp_tokens = []
+                        stack.extend(reversed(rsp_tokens))
+                        continue
+                expanded_argv.append(tok)
             flags: list[str] = []
             i = 0
-            while i < len(argv):
-                a = argv[i]
-                if a in ("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros") and i + 1 < len(argv):
-                    flags.extend([a, argv[i + 1]])
+            while i < len(expanded_argv):
+                a = expanded_argv[i]
+                if a in ("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros") and i + 1 < len(expanded_argv):
+                    flags.extend([a, expanded_argv[i + 1]])
                     i += 2
                     continue
                 if a.startswith(("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros")):
@@ -1666,8 +1690,7 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
 
     root_res = root.resolve()
     scanned_files: list[Path] = []
-    ast_direct_files: set[Path] = set()
-    any_logger_ident = False
+    ast_header_candidates: set[Path] = set()
 
     for f in sorted(p for p in src.rglob("*") if p.is_file()):
         rel_parts = f.relative_to(root).parts
@@ -1692,29 +1715,27 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                     _add_hit(f"{call_label} at {rel_posix}:{lineno}")
                     continue
                 if text in _C01_FUNC_DEFINITIONS:
-                    ast_direct_files.add(f)
-                    any_logger_ident = True
+                    ast_header_candidates.add(f)
             if nxt_kind == "raw_identifier":
                 type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
                     _add_hit(f"{type_label} at {rel_posix}:{lineno}")
 
-    if any_logger_ident:
-        # Run AST on every translation unit (.c/.cc/.cpp/.cxx) plus any header directly naming a
-        # logger function so inline header definitions gated by a TU's compile_commands.json flags
-        # are caught under the TU's exact preprocessor configuration.
-        ast_targets = sorted(
-            ast_direct_files | {f for f in scanned_files if f.suffix.lower() in (".c", ".cc", ".cpp", ".cxx")}
-        )
-        for f in ast_targets:
-            for fn_name, fn_file, fn_line in _find_defined_functions_with_clang_ast(f, src, root, clang_exe):
-                def_label = _C01_FUNC_DEFINITIONS.get(fn_name)
-                if def_label is not None:
-                    try:
-                        def_rel = fn_file.relative_to(root_res).as_posix()
-                    except ValueError:
-                        def_rel = fn_file.name
-                    _add_hit(f"{def_label} at {def_rel}:{fn_line}")
+    # Run the Clang C++23 AST pass on every translation unit (.c/.cc/.cpp/.cxx) so definitions
+    # inside included headers or .inc fragments are evaluated under each TU's exact compile
+    # flags without falsely triggering `#ifndef` fallbacks on standalone headers. Only fall
+    # back to standalone headers when the tool has no translation units at all.
+    tu_files = [f for f in scanned_files if f.suffix.lower() in (".c", ".cc", ".cpp", ".cxx")]
+    ast_targets = tu_files if tu_files else sorted(ast_header_candidates)
+    for f in ast_targets:
+        for fn_name, fn_file, fn_line in _find_defined_functions_with_clang_ast(f, src, root, clang_exe):
+            def_label = _C01_FUNC_DEFINITIONS.get(fn_name)
+            if def_label is not None:
+                try:
+                    def_rel = fn_file.relative_to(root_res).as_posix()
+                except ValueError:
+                    def_rel = fn_file.name
+                _add_hit(f"{def_label} at {def_rel}:{fn_line}")
     if hits:
         return "FAIL", "; ".join(hits[:6])
     return "PASS", "no private framework-concern implementation found"
@@ -3007,11 +3028,12 @@ def self_test() -> int:
             p.unlink()
 
         # Header-supplied logger body macro AND inline header logger definition gated by
-        # compile_commands.json `-include` and relative `-I` resolved from build directory.
+        # compile_commands.json `@response-file`, `-include`, and relative `-I` resolved from build directory.
         bdir = tmp / "build" / "release"
         gen_inc = bdir / "gen_inc"
         gen_inc.mkdir(parents=True)
         (gen_inc / "force_cfg.h").write_text("#define CONSUMER_FEATURE_LOG 1\n", encoding="utf-8")
+        (bdir / "flags.rsp").write_text('-I gen_inc -include force_cfg.h -DUSE_SHARED_LOGGER=1\n', encoding="utf-8")
         (tool_src / "log_macros.h").write_text(
             "#ifdef CONSUMER_FEATURE_LOG\n#define LOG_BODY { int done = 1; }\n#endif\n",
             encoding="utf-8",
@@ -3021,7 +3043,7 @@ def self_test() -> int:
             json.dumps([{
                 "directory": str(bdir),
                 "file": str(hdr_cpp),
-                "arguments": ["clang++", "-I", "gen_inc", "-include", "force_cfg.h", "-c", str(hdr_cpp)],
+                "arguments": ["clang++", "@flags.rsp", "-c", str(hdr_cpp)],
             }]),
             encoding="utf-8",
         )
@@ -3038,7 +3060,7 @@ def self_test() -> int:
             )
             hdr_cpp.unlink()
 
-        # Inline header definition gated by TU compile_commands.json `-include` must report header file & line.
+        # Inline header definition gated by TU compile_commands.json `@flags.rsp` must report header file & line.
         (tool_src / "inline_log.h").write_text(
             "#ifdef CONSUMER_FEATURE_LOG\ninline void WriteLog(int x) { (void)x; }\n#endif\n",
             encoding="utf-8",
@@ -3048,6 +3070,30 @@ def self_test() -> int:
         assert v_inl == "FAIL" and "private logger definition" in d_inl and "inline_log.h:2" in d_inl, (v_inl, d_inl)
         hdr_cpp.unlink()
         (tool_src / "inline_log.h").unlink()
+
+        # Disabled `#ifndef USE_SHARED_LOGGER` fallback in a header included by a TU defining
+        # USE_SHARED_LOGGER must PASS (never scanned standalone without TU flags).
+        (tool_src / "fallback_log.h").write_text(
+            "#ifndef USE_SHARED_LOGGER\ninline void WriteLog(int x) { (void)x; }\n#endif\n",
+            encoding="utf-8",
+        )
+        hdr_cpp.write_text('#include "fallback_log.h"\nint ok() { return 0; }\n', encoding="utf-8")
+        v_fb, d_fb = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_fb == "PASS", (v_fb, d_fb)
+        hdr_cpp.unlink()
+        (tool_src / "fallback_log.h").unlink()
+
+        # Private logger definition inside a `.inc` fragment included by a `.cpp` with no logger name must FAIL.
+        (tool_src / "priv_frag.inc").write_text("inline void WriteLog(int x) { (void)x; }\n", encoding="utf-8")
+        hdr_cpp.write_text('#include "priv_frag.inc"\nint run_frag() { return 0; }\n', encoding="utf-8")
+        v_frag, d_frag = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_frag == "FAIL" and "private logger definition" in d_frag and "priv_frag.inc:1" in d_frag, (
+            v_frag,
+            d_frag,
+        )
+        hdr_cpp.unlink()
+        (tool_src / "priv_frag.inc").unlink()
+
         shutil.rmtree(tmp / "build")
         (tool_src / "log_macros.h").unlink()
 
