@@ -2913,6 +2913,8 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
             "PASS",
             "live C05 challenge session (user+auto actions ignoring prior session), forced-exit (42) durability, leading-space & Windows-space targets, and rotation-spanning 1:1 count verified",
         )
+    except OSError as exc:
+        return ("FAIL", f"C05 probe I/O error: {exc}")
     finally:
         shutil.rmtree(tmp_run, ignore_errors=True)
 
@@ -5046,6 +5048,23 @@ def self_test() -> int:
             tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, {}
         )
         assert v5_noexe == "FAIL" and "does not exist" in d5_noexe, (v5_noexe, d5_noexe)
+
+        # 4d. Setup I/O error (e.g. disk full writing initial target) -> clean FAIL + temp cleanup.
+        from unittest.mock import patch as _mock_patch
+        created_tmp_dirs: list[Path] = []
+        real_mkdtemp = tempfile.mkdtemp
+
+        def _track_mkdtemp(*a, **kw):
+            d = real_mkdtemp(*a, **kw)
+            created_tmp_dirs.append(Path(d))
+            return d
+
+        with _mock_patch.object(tempfile, "mkdtemp", side_effect=_track_mkdtemp), _mock_patch.object(
+            Path, "write_text", side_effect=OSError("No space left on device")
+        ):
+            v5_io, d5_io = eval_logging_action_count(tmp, "CustomTool", custom_spec, {})
+        assert v5_io == "FAIL" and "I/O error" in d5_io, (v5_io, d5_io)
+        assert created_tmp_dirs and not created_tmp_dirs[-1].exists(), created_tmp_dirs
 
         # 5. Direct reconciliation unit tests covering stale session replay, recovered logger,
         # spoofing, non-cancellation, leading-space exact identity, and rotation-spanning cases.
