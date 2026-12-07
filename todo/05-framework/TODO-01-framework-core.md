@@ -53,6 +53,8 @@ title: "TODO-01 -- Framework Core"
 
 ## 1. Application Shell, Lifecycle, and ToolDescriptor
 
+> **Started:** 2026-12-07T05:20:53Z
+
 Defines the `framework/` library layout (`ResoluteFramework_static`), `ToolDescriptor`, startup/shutdown lifecycle order, no-splash/no-Donate startup contract (`D01 T03 §7`), and the seam between framework ownership and tool ownership.
 
 **Phase:** 3
