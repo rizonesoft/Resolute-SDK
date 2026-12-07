@@ -43,7 +43,7 @@ title: "TODO-01 -- Framework Core"
 | 1 | §1 | Application shell, lifecycle, and ToolDescriptor | -- | [x] |
 | 2 | §2 | Settings: one writer, one path | §1 | [x] |
 | 3 | §3 | Logging and the log surface | §1, §2 | [x] |
-| 4 | §4 | Localization and the pack loader | §2 | [ ] |
+| 4 | §4 | Localization and the pack loader | §2 | [x] |
 | 5 | §5 | Update check and consolidation announcement | §2, §4, D05 T02 §4 | [ ] |
 | 6 | §6 | Elevation and its refusal path | §3, §4, D05 T02 §4 | [ ] |
 | 7 | §7 | Crash handling and single-instance guard | §1, §2, §3, D05 T02 §4 | [ ] |
@@ -155,6 +155,9 @@ Builds `rui::fw::Localization` (`framework/include/resolute/framework/localizati
 - [x] Commit: `framework: localization and language pack loader` (followed by `docs: record <hash> in CHANGELOG.md`)
 
 **Test checkpoint:** Debug and Release `ctest --preset debug -L framework --no-tests=error` and `--preset release -L framework --no-tests=error`, `python scripts/conformance-check.py --self-test`, `python scripts/profile-check.py`, and `python scripts/design-lint.py` all pass.
+
+> **Verified:** 2026-12-07 | §4 | 270d75e544d9811e37c8d44b21cb6f91164f5da2
+> **Review:** `docs/reviews/d05-t01-s4.json`
 
 ## 5. Update Check and Consolidation Announcement
 

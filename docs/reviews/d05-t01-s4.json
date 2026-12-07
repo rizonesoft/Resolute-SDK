@@ -1,0 +1,105 @@
+{
+  "ref": "D05 T01 \u00a74",
+  "title": "Localization and the Pack Loader",
+  "implementation_sha": "270d75e544d9811e37c8d44b21cb6f91164f5da2",
+  "date": "2026-12-07",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/05-framework/D05-T01-s4.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "Debug+Release builds PASS; Debug+Release ctest -L framework 31/31 PASS; conformance-check.py --self-test 31/31 PASS; profile-check.py 34/34 PASS; design-lint.py 0 findings"
+  ],
+  "completion": {
+    "report": "docs/reviews/05-framework/D05-T01-s4.md",
+    "verdict": "reconciled",
+    "candidate": "270d75e544d9811e37c8d44b21cb6f91164f5da2",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/05-framework/D05-T01-s4.md",
+    "candidate": "5eafed5d9d33bb34b91c5e032f829c457ca65a03",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "5eafed5d9d33bb34b91c5e032f829c457ca65a03",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 11,
+  "pass_cap": 33
+}

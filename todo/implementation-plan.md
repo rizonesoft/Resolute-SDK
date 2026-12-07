@@ -68,7 +68,7 @@ Sections: 26 | Checklist items: 107
 | [x]    | D05 T01 §1  | Application Shell, Lifecycle, and ToolDescriptor  | windows-host                  | 6     |
 | [x]    | D05 T01 §2  | Settings: One Writer, One Path                    | windows-host                  | 6     |
 | [x]    | D05 T01 §3  | Logging and the Log Surface                       | windows-host                  | 5     |
-| [ ]    | D05 T01 §4  | Localization and the Pack Loader                  | windows-host                  | 5     |
+| [x]    | D05 T01 §4  | Localization and the Pack Loader                  | windows-host                  | 5     |
 | [ ]    | D05 T01 §9  | Embedded Dataset Loader                           | windows-host                  | 3     |
 | [ ]    | D05 T03 §1  | Tokens Made Unbypassable                          | windows-host                  | 4     |
 | [ ]    | D05 T03 §2  | Spacing Grid, Density, and Responsive Layout      | windows-host, display-session | 3     |
@@ -158,6 +158,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 32/110 verified sections, 10 ready to run now.
+Progress: 33/110 verified sections, 9 ready to run now.
 
 Checklist: 167/560 items completed (includes Commit items).
