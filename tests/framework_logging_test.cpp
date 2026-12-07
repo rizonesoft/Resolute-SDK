@@ -613,6 +613,48 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         REQUIRE(concLines[1].starts_with("2026-12-07 09:15:03 : SESSION_START=\"sess-B\" "));
         REQUIRE(concLines[2] ==
                 "2026-12-07 09:15:03 : Success: ACTION=\"b-action\" TARGET=\"TargetB\" SESSION=\"sess-B\" LEVEL=\"Success\"");
+
+        // 2f. Complete CRLF write + flush failure + blocked rollback -> TryAgain() MUST remove the
+        // rejected CRLF line once writable and NEVER publish it as a committed entry.
+        ScopedTempDir crlfTmp;
+        rui::fw::SettingsResolution crlfRes;
+        crlfRes.ok = true;
+        crlfRes.mode = rui::fw::SettingsMode::Portable;
+        crlfRes.dataDir = crlfTmp.Path();
+        const auto crlfLogPath = crlfTmp.Path() / L"Logs" / L"SampleTool.log";
+        bool failFlushAndBlockRollback = false;
+        rui::fw::LogIoHooks crlfHooks;
+        crlfHooks.nowLocalTime = []() { return FixedTime(6); };
+        crlfHooks.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
+            if (failFlushAndBlockRollback) {
+                failFlushAndBlockRollback = false;
+                SetFileAttributesW(crlfLogPath.c_str(), FILE_ATTRIBUTE_READONLY);
+                err = ERROR_DISK_FULL;
+                return false;
+            }
+            if (!FlushFileBuffers(h)) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+        rui::fw::Logger crlfLogger(MakeTool(), crlfRes, std::move(crlfHooks));
+        REQUIRE(crlfLogger.Open());
+        REQUIRE(crlfLogger.Write(rui::fw::LogLevel::Information, L"Committed before flush fault"));
+        const uint64_t crlfCleanSize = fs::file_size(crlfLogPath);
+        failFlushAndBlockRollback = true;
+        REQUIRE_FALSE(crlfLogger.Write(rui::fw::LogLevel::Error, L"Rejected complete CRLF line"));
+        REQUIRE(crlfLogger.IsWriteFailed());
+        REQUIRE(fs::file_size(crlfLogPath) > crlfCleanSize);
+        REQUIRE_FALSE(crlfLogger.TryAgain());
+        REQUIRE(crlfLogger.Entries().size() == 1);
+
+        REQUIRE(SetFileAttributesW(crlfLogPath.c_str(), FILE_ATTRIBUTE_NORMAL));
+        REQUIRE(crlfLogger.TryAgain());
+        REQUIRE_FALSE(crlfLogger.IsWriteFailed());
+        REQUIRE(crlfLogger.Entries().size() == 1);
+        REQUIRE(fs::file_size(crlfLogPath) == crlfCleanSize);
+        crlfLogger.Close();
     }
 
     // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.
