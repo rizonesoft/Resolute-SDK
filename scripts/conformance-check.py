@@ -2331,6 +2331,13 @@ def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> t
             rec = rec[tool]
         if not isinstance(rec, dict):
             return ("FAIL", "missing typed settings_readback evidence in conformance result")
+        ini_path = rec.get("ini_path")
+        if not isinstance(ini_path, str) or not ini_path.strip():
+            return ("FAIL", "typed settings_readback.ini_path is missing")
+        if not ini_path.lower().endswith(".ini"):
+            return ("FAIL", f"typed settings_readback file {ini_path!r} is not an .ini file")
+        if rec.get("fresh_process") is not True:
+            return ("FAIL", "typed settings_readback was not verified in a fresh process after restart")
         if rec.get("passed") is not True:
             return ("FAIL", f"typed settings_readback reported passed={rec.get('passed')!r}")
         written = rec.get("written")
@@ -4011,6 +4018,8 @@ def self_test() -> int:
         typed_ok_res = {
             "settings_readback": {
                 "SampleTool": {
+                    "ini_path": "SampleTool.ini",
+                    "fresh_process": True,
                     "passed": True,
                     "written": {"ProcessPriority": 3, "ReduceMemory": True},
                     "read_back": {"ProcessPriority": 3, "ReduceMemory": True},
@@ -4019,6 +4028,25 @@ def self_test() -> int:
         }
         v_ok, d_ok = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, typed_ok_res)
         assert v_ok == "PASS" and "SampleTool.ini" in d_ok, (v_ok, d_ok)
+
+        # Contradictory typed evidence (fresh_process=False or non-.ini path) MUST FAIL even when live probe passes.
+        v_lng, d_lng = eval_settings_readback(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)},
+            {"settings_readback": {"SampleTool": {
+                "ini_path": "settings.lng", "fresh_process": True, "passed": True,
+                "written": {"ProcessPriority": 3}, "read_back": {"ProcessPriority": 3},
+            }}},
+        )
+        assert v_lng == "FAIL" and ".ini" in d_lng, (v_lng, d_lng)
+
+        v_mem, d_mem = eval_settings_readback(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)},
+            {"settings_readback": {"SampleTool": {
+                "ini_path": "SampleTool.ini", "fresh_process": False, "passed": True,
+                "written": {"ProcessPriority": 3}, "read_back": {"ProcessPriority": 3},
+            }}},
+        )
+        assert v_mem == "FAIL" and "fresh process" in d_mem, (v_mem, d_mem)
 
         # Missing typed settings_readback evidence MUST FAIL even when the live string nonce passes.
         v_notyped, d_notyped = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, {})
@@ -4155,6 +4183,8 @@ def self_test() -> int:
         typed_bad_res = {
             "settings_readback": {
                 "SampleTool": {
+                    "ini_path": "SampleTool.ini",
+                    "fresh_process": True,
                     "passed": True,
                     "written": {"ProcessPriority": 1},
                     "read_back": {"ProcessPriority": True},
