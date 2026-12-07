@@ -2105,109 +2105,152 @@ def _parse_ini_file_for_c03(ini_file: Path) -> dict[tuple[str, str], str]:
 
 
 def _run_c03_child(argv: list[str], cwd: Path, timeout_sec: float = 15.0) -> tuple[int, str]:
-    """Run a consumer executable for C03 with CREATE_NO_WINDOW, file-backed output (no
-    pipe-EOF hang from surviving descendants), and a Win32 Job Object killing the whole
-    process tree on timeout or teardown."""
-    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    out_file = cwd / f".c03_child_{_os.getpid()}.log"
-    job = None
-    k32 = None
-    if sys.platform == "win32":
-        import ctypes as _ct
+    """Run a consumer executable for C03 with CREATE_NO_WINDOW | CREATE_SUSPENDED,
+    checked Win32 Job Object assignment before resume (killing the entire process tree
+    on timeout or teardown), and no inherited output file/pipe (bounded O(1) memory/disk)."""
+    if sys.platform != "win32":
+        proc = subprocess.Popen(
+            argv,
+            cwd=str(cwd),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            return proc.wait(timeout=timeout_sec), ""
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait()
+            return -1, f"timed out after {timeout_sec}s"
 
-        k32 = _ct.windll.kernel32
-        k32.CreateJobObjectW.argtypes = [_ct.c_void_p, _ct.c_wchar_p]
-        k32.CreateJobObjectW.restype = _ct.c_void_p
-        k32.SetInformationJobObject.argtypes = [_ct.c_void_p, _ct.c_int, _ct.c_void_p, _ct.c_uint32]
-        k32.SetInformationJobObject.restype = _ct.c_int
-        k32.AssignProcessToJobObject.argtypes = [_ct.c_void_p, _ct.c_void_p]
-        k32.AssignProcessToJobObject.restype = _ct.c_int
-        k32.TerminateJobObject.argtypes = [_ct.c_void_p, _ct.c_uint32]
-        k32.TerminateJobObject.restype = _ct.c_int
-        k32.CloseHandle.argtypes = [_ct.c_void_p]
-        k32.CloseHandle.restype = _ct.c_int
+    import ctypes as _ct
+    from ctypes import wintypes as _wt
 
-        class _IO_COUNTERS(_ct.Structure):
-            _fields_ = [(f"f{i}", _ct.c_uint64) for i in range(6)]
+    k32 = _ct.windll.kernel32
+    k32.CreateJobObjectW.argtypes = [_ct.c_void_p, _ct.c_wchar_p]
+    k32.CreateJobObjectW.restype = _ct.c_void_p
+    k32.SetInformationJobObject.argtypes = [_ct.c_void_p, _ct.c_int, _ct.c_void_p, _ct.c_uint32]
+    k32.SetInformationJobObject.restype = _ct.c_int
+    k32.AssignProcessToJobObject.argtypes = [_ct.c_void_p, _ct.c_void_p]
+    k32.AssignProcessToJobObject.restype = _ct.c_int
+    k32.TerminateJobObject.argtypes = [_ct.c_void_p, _ct.c_uint32]
+    k32.TerminateJobObject.restype = _ct.c_int
+    k32.TerminateProcess.argtypes = [_ct.c_void_p, _ct.c_uint32]
+    k32.TerminateProcess.restype = _ct.c_int
+    k32.ResumeThread.argtypes = [_ct.c_void_p]
+    k32.ResumeThread.restype = _ct.c_uint32
+    k32.WaitForSingleObject.argtypes = [_ct.c_void_p, _ct.c_uint32]
+    k32.WaitForSingleObject.restype = _ct.c_uint32
+    k32.GetExitCodeProcess.argtypes = [_ct.c_void_p, _ct.POINTER(_ct.c_uint32)]
+    k32.GetExitCodeProcess.restype = _ct.c_int
+    k32.CloseHandle.argtypes = [_ct.c_void_p]
+    k32.CloseHandle.restype = _ct.c_int
 
-        class _BASIC_LIMIT(_ct.Structure):
-            _fields_ = [
-                ("PerProcessUserTimeLimit", _ct.c_int64),
-                ("PerJobUserTimeLimit", _ct.c_int64),
-                ("LimitFlags", _ct.c_uint32),
-                ("MinimumWorkingSetSize", _ct.c_size_t),
-                ("MaximumWorkingSetSize", _ct.c_size_t),
-                ("ActiveProcessLimit", _ct.c_uint32),
-                ("Affinity", _ct.c_size_t),
-                ("PriorityClass", _ct.c_uint32),
-                ("SchedulingClass", _ct.c_uint32),
-            ]
+    class _IO_COUNTERS(_ct.Structure):
+        _fields_ = [(f"f{i}", _ct.c_uint64) for i in range(6)]
 
-        class _EXT_LIMIT(_ct.Structure):
-            _fields_ = [
-                ("BasicLimitInformation", _BASIC_LIMIT),
-                ("IoInfo", _IO_COUNTERS),
-                ("ProcessMemoryLimit", _ct.c_size_t),
-                ("JobMemoryLimit", _ct.c_size_t),
-                ("PeakProcessMemoryUsed", _ct.c_size_t),
-                ("PeakJobMemoryUsed", _ct.c_size_t),
-            ]
+    class _BASIC_LIMIT(_ct.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", _ct.c_int64),
+            ("PerJobUserTimeLimit", _ct.c_int64),
+            ("LimitFlags", _ct.c_uint32),
+            ("MinimumWorkingSetSize", _ct.c_size_t),
+            ("MaximumWorkingSetSize", _ct.c_size_t),
+            ("ActiveProcessLimit", _ct.c_uint32),
+            ("Affinity", _ct.c_size_t),
+            ("PriorityClass", _ct.c_uint32),
+            ("SchedulingClass", _ct.c_uint32),
+        ]
 
-        job = k32.CreateJobObjectW(None, None)
-        if job:
-            ext = _EXT_LIMIT()
-            ext.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-            k32.SetInformationJobObject(job, 9, _ct.byref(ext), _ct.sizeof(ext))
+    class _EXT_LIMIT(_ct.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BASIC_LIMIT),
+            ("IoInfo", _IO_COUNTERS),
+            ("ProcessMemoryLimit", _ct.c_size_t),
+            ("JobMemoryLimit", _ct.c_size_t),
+            ("PeakProcessMemoryUsed", _ct.c_size_t),
+            ("PeakJobMemoryUsed", _ct.c_size_t),
+        ]
 
-    rc = -1
-    timed_out = False
+    class _STARTUPINFOW(_ct.Structure):
+        _fields_ = [
+            ("cb", _wt.DWORD),
+            ("lpReserved", _wt.LPWSTR),
+            ("lpDesktop", _wt.LPWSTR),
+            ("lpTitle", _wt.LPWSTR),
+            ("dwX", _wt.DWORD),
+            ("dwY", _wt.DWORD),
+            ("dwXSize", _wt.DWORD),
+            ("dwYSize", _wt.DWORD),
+            ("dwXCountChars", _wt.DWORD),
+            ("dwYCountChars", _wt.DWORD),
+            ("dwFillAttribute", _wt.DWORD),
+            ("dwFlags", _wt.DWORD),
+            ("wShowWindow", _wt.WORD),
+            ("cbReserved2", _wt.WORD),
+            ("lpReserved2", _ct.c_void_p),
+            ("hStdInput", _wt.HANDLE),
+            ("hStdOutput", _wt.HANDLE),
+            ("hStdError", _wt.HANDLE),
+        ]
+
+    class _PROCESS_INFORMATION(_ct.Structure):
+        _fields_ = [
+            ("hProcess", _wt.HANDLE),
+            ("hThread", _wt.HANDLE),
+            ("dwProcessId", _wt.DWORD),
+            ("dwThreadId", _wt.DWORD),
+        ]
+
+    k32.CreateProcessW.argtypes = [
+        _wt.LPCWSTR, _wt.LPWSTR, _ct.c_void_p, _ct.c_void_p,
+        _wt.BOOL, _wt.DWORD, _ct.c_void_p, _wt.LPCWSTR,
+        _ct.POINTER(_STARTUPINFOW), _ct.POINTER(_PROCESS_INFORMATION),
+    ]
+    k32.CreateProcessW.restype = _wt.BOOL
+
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        raise Refusal("C03 failed to create Win32 Job Object for child process isolation")
+    ext = _EXT_LIMIT()
+    ext.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not k32.SetInformationJobObject(job, 9, _ct.byref(ext), _ct.sizeof(ext)):
+        k32.CloseHandle(job)
+        raise Refusal("C03 failed to configure Win32 Job Object kill-on-close limit")
+
+    cmd_str = subprocess.list2cmdline(argv)
+    cmd_buf = _ct.create_unicode_buffer(cmd_str)
+    si = _STARTUPINFOW()
+    si.cb = _ct.sizeof(_STARTUPINFOW)
+    pi = _PROCESS_INFORMATION()
+    create_flags = subprocess.CREATE_NO_WINDOW | 0x00000004  # CREATE_SUSPENDED
+    if not k32.CreateProcessW(
+        argv[0], cmd_buf, None, None, False, create_flags, None, str(cwd), _ct.byref(si), _ct.byref(pi)
+    ):
+        k32.CloseHandle(job)
+        return -1, f"CreateProcessW failed for {argv[0]}"
+
     try:
-        with out_file.open("wb") as logf:
-            proc = subprocess.Popen(
-                argv,
-                cwd=str(cwd),
-                stdout=logf,
-                stderr=subprocess.STDOUT,
-                creationflags=creationflags,
-            )
-            if job and k32:
-                k32.AssignProcessToJobObject(job, int(proc._handle))
-            try:
-                rc = proc.wait(timeout=timeout_sec)
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                if job and k32:
-                    k32.TerminateJobObject(job, 1)
-                if sys.platform == "win32":
-                    subprocess.run(
-                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                        capture_output=True,
-                        timeout=5,
-                        creationflags=creationflags,
-                    )
-                else:
-                    proc.kill()
-                try:
-                    proc.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    pass
-                rc = -1
-    finally:
-        if job and k32:
+        if not k32.AssignProcessToJobObject(job, pi.hProcess):
+            k32.TerminateProcess(pi.hProcess, 1)
+            k32.WaitForSingleObject(pi.hProcess, 5000)
+            raise Refusal("C03 failed to assign suspended child process to Win32 Job Object")
+        if k32.ResumeThread(pi.hThread) == 0xFFFFFFFF:
             k32.TerminateJobObject(job, 1)
-            k32.CloseHandle(job)
-    text = ""
-    try:
-        text = out_file.read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        pass
-    try:
-        out_file.unlink(missing_ok=True)
-    except OSError:
-        pass
-    if timed_out:
-        return -1, f"timed out after {timeout_sec}s: {text}"
-    return rc, text
+            k32.WaitForSingleObject(pi.hProcess, 5000)
+            return -1, "ResumeThread failed"
+        wait_rc = k32.WaitForSingleObject(pi.hProcess, int(timeout_sec * 1000))
+        if wait_rc != 0:  # WAIT_OBJECT_0 == 0
+            k32.TerminateJobObject(job, 1)
+            k32.WaitForSingleObject(pi.hProcess, 5000)
+            return -1, f"timed out after {timeout_sec}s"
+        exit_code = _ct.c_uint32(0)
+        k32.GetExitCodeProcess(pi.hProcess, _ct.byref(exit_code))
+        return int(exit_code.value), ""
+    finally:
+        k32.TerminateJobObject(job, 1)
+        k32.CloseHandle(pi.hThread)
+        k32.CloseHandle(pi.hProcess)
+        k32.CloseHandle(job)
 
 
 def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
