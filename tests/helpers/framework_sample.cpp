@@ -126,11 +126,6 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     }
     if (mode == L"--run-actions" && !keyArg.empty()) {
         hooks.logIoHooks.sessionIdOverride = keyArg;
-        hooks.memoryTrimHooks.queryMemoryLoad = [](uint32_t& out) {
-            out = 95;
-            return true;
-        };
-        hooks.memoryTrimHooks.trimWorkingSet = []() { return true; };
     }
     hooks.constructMainWindow = [&](const rui::fw::ToolDescriptor& d, const rui::fw::AppPaths&) -> HWND {
         if (mode == L"--write-setting" && appPtr && appPtr->AppSettings()) {
@@ -160,10 +155,10 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     if (mode == L"--run-actions") {
         hooks.runMessageLoop = [&](HWND w) -> int {
             if (appPtr && w) {
-                // Drive the real user-initiated operation through WM_COMMAND and the automatic
-                // memory-trim operation through WM_TIMER on the application's WndProc.
+                // Drive the real user-initiated operation through WM_COMMAND and the real Win32
+                // GlobalMemoryStatusEx + EmptyWorkingSet automatic memory trim through WM_TIMER.
                 SendMessageW(w, WM_COMMAND, MAKEWPARAM(kCmdRunUserRepair, 0), 0);
-                appPtr->ApplyMemoryTrimConfig(rui::fw::MemoryTrimConfig{true, 300, 80});
+                appPtr->ApplyMemoryTrimConfig(rui::fw::MemoryTrimConfig{true, 300, 1});
                 SendMessageW(w, WM_TIMER, rui::fw::Application::kMemoryTrimTimerId, 0);
                 if (!winState.ok) {
                     verifiedOk = false;
