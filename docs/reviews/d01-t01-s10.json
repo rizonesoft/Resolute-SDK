@@ -1,0 +1,107 @@
+{
+  "ref": "D01 T01 \u00a710",
+  "title": "Adjacent-Pixel Inline-Edit Contrast Test",
+  "implementation_sha": "6d52e1a93bacc8775c1b9c900185f52e10897cb8",
+  "date": "2026-12-07",
+  "reviews": [
+    {
+      "round": 4,
+      "report": "docs/reviews/01-design/D01-T01-s10.md",
+      "verdict": "clean"
+    }
+  ],
+  "checks": [
+    "ctest --preset debug -R 'ListView inline editor' --no-tests=error -> 1/1 passed",
+    "ctest --preset release -R 'ListView inline editor' --no-tests=error -> 1/1 passed",
+    "python scripts/ci_status.py --commit 6d52e1a93bacc8775c1b9c900185f52e10897cb8 -> gates.yml success (47721323785)"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s10.md",
+    "verdict": "complete",
+    "candidate": "6d52e1a93bacc8775c1b9c900185f52e10897cb8",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 4,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s10.md",
+    "candidate": "96e250aca4ef80d0e8b81b97812a10089350cb92",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "96e250aca4ef80d0e8b81b97812a10089350cb92",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 3,
+  "pass_cap": 33
+}

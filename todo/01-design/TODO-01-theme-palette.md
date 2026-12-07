@@ -41,7 +41,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [x] |
 | 8 | §8 | Control interaction, a11y, and rendering fixes | §1, D00 T01 §3 | [ ] |
 | 9 | §9 | High contrast system-colour palette override | §1 | [x] |
-| 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [ ] |
+| 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [x] |
 | 11 | §11 | In-memory golden geometry unit tests | §3 | [ ] |
 | 12 | §12 | Chart headful UIA SetFocus and review-record check | §5 | [ ] |
 | 13 | §13 | Verify ToolWindow capture provenance note | §6 | [ ] |
@@ -312,6 +312,9 @@ Filed from `D01 T01 §1` Reconciliation 3 P3 finding (`docs/reviews/01-design/D0
 - [x] Commit: `tests: sample adjacent interior pixels for ListView inline-edit border and caret contrast`
 
 **Test checkpoint:** After rebuilding Debug and Release `resolute_tests`, both `reskit\cmake\bin\ctest.exe --preset debug -R "ListView inline editor" --no-tests=error` and `reskit\cmake\bin\ctest.exe --preset release -R "ListView inline editor" --no-tests=error` pass.
+
+> **Verified:** 2026-12-07 | §10 | 6d52e1a93bacc8775c1b9c900185f52e10897cb8
+> **Review:** `docs/reviews/d01-t01-s10.json`
 
 ## 11. In-Memory Golden Geometry Unit Tests
 

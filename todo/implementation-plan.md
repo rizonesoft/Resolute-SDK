@@ -49,7 +49,7 @@ Sections: 13 | Checklist items: 55
 | [ ]    | D01 T01 §8  | Control Interaction, A11y, and Rendering Fixes      | windows-host, display-session | 5     |
 | [x]    | D01 T01 §9  | High Contrast System-Colour Palette Override        | windows-host                  | 4     |
 | [x]    | D01 T01 §5  | Chart Control for Values Over Time                  | windows-host, display-session | 8     |
-| [ ]    | D01 T01 §10 | Adjacent-Pixel Inline-Edit Contrast Test            | windows-host                  | 2     |
+| [x]    | D01 T01 §10 | Adjacent-Pixel Inline-Edit Contrast Test            | windows-host                  | 2     |
 | [ ]    | D01 T01 §11 | In-Memory Golden Geometry Unit Tests                | windows-host                  | 2     |
 | [ ]    | D01 T01 §12 | Chart Headful UIA SetFocus and Review-Record Check  | windows-host, display-session | 2     |
 | [ ]    | D01 T01 §13 | Verify ToolWindow Capture Provenance Note           | windows-host                  | 2     |
@@ -133,6 +133,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 20/85 verified sections, 12 ready to run now.
+Progress: 21/85 verified sections, 11 ready to run now.
 
 Checklist: 114/465 items completed (includes Commit items).
