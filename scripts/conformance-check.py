@@ -2723,6 +2723,10 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
             while pos < n:
                 ch = template[pos]
                 if ch == "{":
+                    if pos + 1 < n and template[pos + 1] == "{":
+                        out.append("{")
+                        pos += 2
+                        continue
                     end = template.find("}", pos + 1)
                     if end == -1:
                         return (None, f"invalid template in spec.c05_probe.{field}: unclosed '{{'")
@@ -2732,6 +2736,10 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
                     out.append(subs[key])
                     pos = end + 1
                 elif ch == "}":
+                    if pos + 1 < n and template[pos + 1] == "}":
+                        out.append("}")
+                        pos += 2
+                        continue
                     return (None, f"invalid template in spec.c05_probe.{field}: unmatched '}}'")
                 else:
                     out.append(ch)
@@ -4895,7 +4903,7 @@ def self_test() -> int:
             '    if (argc >= 5 && std::string(argv[1]) == "--custom-scan") {\n'
             '        std::string dir = argv[2], sess = argv[3], tgt = argv[4];\n'
             '        std::ofstream tf(tgt, std::ios::binary | std::ios::trunc);\n'
-            '        tf << "scanned:" << sess << "\\n";\n'
+            '        if (argc >= 6) { tf << argv[5]; } else { tf << "scanned:" << sess << "\\n"; }\n'
             '        std::filesystem::create_directories(std::filesystem::path(dir) / "Logs");\n'
             '        std::ofstream lf(std::filesystem::path(dir) / "Logs" / "CustomTool.log", std::ios::binary | std::ios::app);\n'
             '        std::string esc;\n'
@@ -5002,7 +5010,20 @@ def self_test() -> int:
         v5_verr, d5_verr = eval_logging_action_count(tmp, "CustomTool", vcmd_err_spec, {})
         assert v5_verr == "FAIL" and "expected exit 1" in d5_verr, (v5_verr, d5_verr)
 
-        # 4b2. Malformed c05_probe placeholders (unknown key, attribute access, indexing, unclosed brace) -> clean FAIL.
+        # 4b2. Escaped literal braces {{ and }} work in both args and target_expected;
+        # malformed placeholders (unknown key, attribute access, indexing, unclosed brace) -> clean FAIL.
+        json_brace_spec = {
+            "source_dir": "extensions/SampleTool",
+            "exe": str(custom_exe),
+            "c05_probe": {
+                "args": ["--custom-scan", "{dir}", "{session}", "{target}", '{{"session":"{session}"}}'],
+                "target_expected": '{{"session":"{session}"}}',
+                "expected_actions": [{"action": "custom-scan", "target": "{target}"}],
+            },
+        }
+        v5_brace, d5_brace = eval_logging_action_count(tmp, "CustomTool", json_brace_spec, {})
+        assert v5_brace == "PASS", (v5_brace, d5_brace)
+
         for bad_arg in ("{sesion}", "{target.name}", "{target[0]}", "{dir", "dir}"):
             bad_tmpl_spec = {
                 "source_dir": "extensions/SampleTool",
