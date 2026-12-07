@@ -2980,8 +2980,8 @@ _C06_PACK_OPEN_IDENTIFIERS = {
 }
 
 _C06_PRIVATE_LOADER_RE = re.compile(
-    r"^(?:Load|Parse|Read)(?:Language|Lang|Lng|Locale)(?:Pack|File|Strings)?$"
-    r"|^(?:Language|Localization|Lng)Pack(?:Loader|Parser|Reader)$",
+    r"^(?:Load|Parse|Read)(?:Language|Lang|Lng|Locale|Translation|Translations)(?:Pack|File|Strings)?$"
+    r"|^(?:Language|Localization|Lng|Translation)Pack?(?:Loader|Parser|Reader)$",
     re.IGNORECASE,
 )
 
@@ -3055,8 +3055,9 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
         def _is_lng_literal(tk: str, tx: str) -> bool:
             if not tk.endswith("string_literal"):
                 return False
-            low = tx.lower()
-            return ".lng" in low and "*.lng" not in low
+            return ".lng" in tx.lower()
+
+        file_references_lng = any(_is_lng_literal(tk, tx) for tk, tx, _ in tokens)
 
         lng_vars: set[str] = set()
         for idx, (kind, text, _) in enumerate(tokens):
@@ -3066,7 +3067,8 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
             if nxt_k == "equal":
                 j = idx + 2
                 while j < len(tokens) and tokens[j][0] != "semi":
-                    if _is_lng_literal(tokens[j][0], tokens[j][1]):
+                    tk, tx, _ = tokens[j]
+                    if _is_lng_literal(tk, tx) or (tk == "raw_identifier" and tx in lng_vars):
                         lng_vars.add(text)
                         break
                     j += 1
@@ -3081,7 +3083,7 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                         depth -= 1
                         if depth == 0:
                             break
-                    elif depth >= 1 and _is_lng_literal(tk, tx):
+                    elif depth >= 1 and (_is_lng_literal(tk, tx) or (tk == "raw_identifier" and tx in lng_vars)):
                         lng_vars.add(text)
                         break
 
@@ -3125,7 +3127,10 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                         close_k2 = "r_paren" if k2 == "l_paren" else "r_brace"
                         for a in _split_top_level_args(tokens, idx + 2, k2, close_k2):
                             arg_toks.extend(a)
-                if any(_is_lng_literal(ak, ax) or (ak == "raw_identifier" and ax in lng_vars) for ak, ax, _ in arg_toks):
+                if arg_toks and (
+                    file_references_lng
+                    or any(_is_lng_literal(ak, ax) or (ak == "raw_identifier" and ax in lng_vars) for ak, ax, _ in arg_toks)
+                ):
                     findings.append(f"{rel_posix}:{lineno} opens .lng pack directly via {text}")
 
     if not scanned:
@@ -3191,51 +3196,122 @@ def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
                     return (ax, aln)
             return None
 
-        # Collect variables initialized or assigned from raw user-visible string literals.
-        raw_text_vars: dict[str, str] = {}
-        for idx, (kind, text, _) in enumerate(tokens):
-            if kind != "raw_identifier" or text in _l10n_lookup_names or text in _C07_SURFACE_TEXT_SINKS:
+        # Track variables carrying raw user-visible text in lexical brace scopes with transitive propagation.
+        scopes: list[dict[str, str]] = [{}]
+
+        def _lookup_taint(name: str) -> str | None:
+            for sc in reversed(scopes):
+                if name in sc:
+                    return sc[name] or None
+            return None
+
+        def _find_tainted_var(expr_tokens: list[tuple[str, str, int]]) -> tuple[str, str, int] | None:
+            skip_depths: list[int] = []
+            depth = 0
+            for j, (ak, ax, aln) in enumerate(expr_tokens):
+                if ak == "l_paren":
+                    depth += 1
+                    prev_k = expr_tokens[j - 1][0] if j > 0 else ""
+                    prev_x = expr_tokens[j - 1][1] if j > 0 else ""
+                    if prev_k == "raw_identifier" and prev_x in _l10n_lookup_names:
+                        skip_depths.append(depth)
+                elif ak == "r_paren":
+                    if skip_depths and skip_depths[-1] == depth:
+                        skip_depths.pop()
+                    depth = max(0, depth - 1)
+                elif not skip_depths and ak == "raw_identifier":
+                    prev_k = expr_tokens[j - 1][0] if j > 0 else ""
+                    if prev_k in ("period", "arrow", "coloncolon"):
+                        continue
+                    taint = _lookup_taint(ax)
+                    if taint is not None:
+                        return (ax, taint, aln)
+            return None
+
+        def _collect_rhs(start_idx: int) -> list[tuple[str, str, int]]:
+            rhs: list[tuple[str, str, int]] = []
+            p_depth = 0
+            b_depth = 0
+            j = start_idx
+            while j < len(tokens):
+                tk, tx, ln = tokens[j]
+                if tk == "l_paren":
+                    p_depth += 1
+                elif tk == "r_paren":
+                    if p_depth == 0:
+                        break
+                    p_depth -= 1
+                elif tk == "l_brace":
+                    b_depth += 1
+                elif tk == "r_brace":
+                    if b_depth == 0:
+                        break
+                    b_depth -= 1
+                elif p_depth == 0 and b_depth == 0 and tk in ("semi", "comma"):
+                    break
+                rhs.append((tk, tx, ln))
+                j += 1
+            return rhs
+
+        for idx, (kind, text, lineno) in enumerate(tokens):
+            if kind == "l_brace":
+                scopes.append({})
+                continue
+            if kind == "r_brace":
+                if len(scopes) > 1:
+                    scopes.pop()
+                continue
+            if kind != "raw_identifier":
+                continue
+
+            nxt_k = tokens[idx + 1][0] if idx + 1 < len(tokens) else ""
+            if text in _C07_SURFACE_TEXT_SINKS and nxt_k == "l_paren":
+                args = _split_top_level_call_args(tokens, idx + 1)
+                for arg in args:
+                    hit = _find_unlocalized_literal(arg)
+                    if hit is not None:
+                        findings.append(f"{rel_posix}:{hit[1]} passes raw literal {hit[0]} to {text}()")
+                        break
+                    thit = _find_tainted_var(arg)
+                    if thit is not None:
+                        findings.append(
+                            f"{rel_posix}:{thit[2]} passes raw-literal variable '{thit[0]}' ({thit[1]}) to {text}()"
+                        )
+                        break
+                continue
+
+            if text in _l10n_lookup_names:
                 continue
             prev_k = tokens[idx - 1][0] if idx > 0 else ""
             if prev_k in ("period", "arrow", "coloncolon"):
                 continue
-            nxt_k = tokens[idx + 1][0] if idx + 1 < len(tokens) else ""
             if nxt_k == "equal":
-                rhs: list[tuple[str, str, int]] = []
-                j = idx + 2
-                while j < len(tokens) and tokens[j][0] != "semi":
-                    rhs.append(tokens[j])
-                    j += 1
+                rhs = _collect_rhs(idx + 2)
                 hit = _find_unlocalized_literal(rhs)
                 if hit is not None:
-                    raw_text_vars[text] = hit[0]
-            elif nxt_k in ("l_paren", "l_brace"):
-                close_k = "r_paren" if nxt_k == "l_paren" else "r_brace"
-                init_toks: list[tuple[str, str, int]] = []
-                for a in _split_top_level_args(tokens, idx + 1, nxt_k, close_k):
-                    init_toks.extend(a)
-                hit = _find_unlocalized_literal(init_toks)
-                if hit is not None:
-                    raw_text_vars[text] = hit[0]
-
-        for idx, (kind, text, lineno) in enumerate(tokens):
-            if kind != "raw_identifier" or text not in _C07_SURFACE_TEXT_SINKS:
-                continue
-            if idx + 1 >= len(tokens) or tokens[idx + 1][0] != "l_paren":
-                continue
-            args = _split_top_level_call_args(tokens, idx + 1)
-            for arg in args:
-                hit = _find_unlocalized_literal(arg)
-                if hit is not None:
-                    findings.append(f"{rel_posix}:{hit[1]} passes raw literal {hit[0]} to {text}()")
-                    break
-                # Also catch variable-bound raw text passed into the sink (e.g. SetWindowTextW(hwnd, title)).
-                for ak, ax, aln in arg:
-                    if ak == "raw_identifier" and ax in raw_text_vars:
-                        findings.append(
-                            f"{rel_posix}:{aln} passes raw-literal variable '{ax}' ({raw_text_vars[ax]}) to {text}()"
-                        )
-                        break
+                    scopes[-1][text] = hit[0]
+                else:
+                    thit = _find_tainted_var(rhs)
+                    if thit is not None:
+                        scopes[-1][text] = thit[1]
+                    else:
+                        scopes[-1][text] = ""
+            elif nxt_k in ("l_paren", "l_brace") and prev_k in ("raw_identifier", "greater", "star", "amp"):
+                prev_t = tokens[idx - 1][1] if idx > 0 else ""
+                if prev_t not in ("return", "if", "while", "for", "switch", "catch"):
+                    close_k = "r_paren" if nxt_k == "l_paren" else "r_brace"
+                    init_toks: list[tuple[str, str, int]] = []
+                    for a in _split_top_level_args(tokens, idx + 1, nxt_k, close_k):
+                        init_toks.extend(a)
+                    hit = _find_unlocalized_literal(init_toks)
+                    if hit is not None:
+                        scopes[-1][text] = hit[0]
+                    else:
+                        thit = _find_tainted_var(init_toks)
+                        if thit is not None:
+                            scopes[-1][text] = thit[1]
+                        else:
+                            scopes[-1][text] = ""
 
     if not scanned:
         return ("FAIL", f"no C/C++ source files found under {src_rel}")
@@ -5580,8 +5656,13 @@ def self_test() -> int:
             (good_dir / "main.cpp").write_text(
                 '#include <windows.h>\n'
                 'struct Loc { const wchar_t* Get(const wchar_t*, const wchar_t*) { return L""; } };\n'
+                'void debugOnly() {\n'
+                '    const wchar_t* title = L"DebugOnly";\n'
+                '    (void)title;\n'
+                '}\n'
                 'void update(HWND hwnd, Loc& loc) {\n'
-                '    SetWindowTextW(hwnd, loc.Get(L"Main", L"Title"));\n'
+                '    const wchar_t* title = loc.Get(L"Main", L"Title");\n'
+                '    SetWindowTextW(hwnd, title);\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -5593,9 +5674,14 @@ def self_test() -> int:
             bad6_dir = tmp_l10n / "extensions" / "BadC06"
             bad6_dir.mkdir(parents=True)
             (bad6_dir / "loader.cpp").write_text(
+                '#include <filesystem>\n'
                 '#include <fstream>\n'
-                'void ReadTranslations() {\n'
-                '    std::ifstream in{"Language/de.lng"};\n'
+                'void scanCustom(const std::filesystem::path& dir) {\n'
+                '    for (const auto& entry : std::filesystem::directory_iterator(dir)) {\n'
+                '        if (entry.path().extension() == L".lng") {\n'
+                '            std::ifstream in{entry.path()};\n'
+                '        }\n'
+                '    }\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -5607,7 +5693,8 @@ def self_test() -> int:
             (bad7_dir / "ui.cpp").write_text(
                 '#include <windows.h>\n'
                 'void show(HWND hwnd) {\n'
-                '    const wchar_t* title = L"Settings";\n'
+                '    const wchar_t* caption = L"Settings";\n'
+                '    const auto* title = caption;\n'
                 '    SetWindowTextW(hwnd, title);\n'
                 '}\n',
                 encoding="utf-8",

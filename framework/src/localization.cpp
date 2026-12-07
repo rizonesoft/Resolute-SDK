@@ -73,7 +73,11 @@ std::wstring FormatWin32Error(DWORD err) {
 
 constexpr uint64_t kMaxPackFileBytes = 4ULL * 1024ULL * 1024ULL;  // 4 MiB ceiling for .lng packs
 
-bool DefaultReadFileBytes(const std::filesystem::path& path, std::string& outBytes, DWORD& winErr) {
+bool DefaultReadFileBytes(
+    const std::filesystem::path& path,
+    std::string& outBytes,
+    DWORD& winErr,
+    const std::function<void(const std::filesystem::path&)>& onBeforeReadChunk = {}) {
     winErr = ERROR_SUCCESS;
     outBytes.clear();
     HANDLE h = CreateFileW(
@@ -103,6 +107,9 @@ bool DefaultReadFileBytes(const std::filesystem::path& path, std::string& outByt
     outBytes.resize(total);
     size_t readTotal = 0;
     while (readTotal < total) {
+        if (onBeforeReadChunk) {
+            onBeforeReadChunk(path);
+        }
         const DWORD chunk = static_cast<DWORD>(std::min<size_t>(total - readTotal, 1024 * 1024));
         DWORD got = 0;
         if (!ReadFile(h, outBytes.data() + readTotal, chunk, &got, nullptr)) {
@@ -470,8 +477,9 @@ ParsedLanguagePack ParseLanguagePackFile(
     const std::filesystem::path& path, const LocalizationIoHooks& ioHooks) {
     std::string bytes;
     DWORD err = ERROR_SUCCESS;
-    const bool readOk = ioHooks.readFileBytes ? ioHooks.readFileBytes(path, bytes, err)
-                                              : DefaultReadFileBytes(path, bytes, err);
+    const bool readOk = ioHooks.readFileBytes
+                            ? ioHooks.readFileBytes(path, bytes, err)
+                            : DefaultReadFileBytes(path, bytes, err, ioHooks.onBeforeReadChunk);
     if (!readOk) {
         ParsedLanguagePack pack;
         pack.path = path;

@@ -91,6 +91,7 @@ struct LocalizationIoHooks {
     std::function<bool(const std::filesystem::path& dir, std::vector<std::filesystem::path>& outFiles, DWORD& winErr)>
         listDir;
     std::function<std::vector<std::wstring>()> queryWindowsPreferredLanguages;
+    std::function<void(const std::filesystem::path& path)> onBeforeReadChunk;
 };
 
 [[nodiscard]] bool IsRtlLanguageCode(std::wstring_view code) noexcept;

@@ -136,6 +136,35 @@ TEST_CASE("Framework l10n: UTF-16 LE BOM, UTF-8, non-Latin text, and 35-pack Fir
     REQUIRE_FALSE(loc.IsRtl());
     REQUIRE(loc.Format(L"About", L"Window_Title") == L"\x5173\x4E8E Sample Tool");
 
+    // Verify committed UTF-16 LE BOM and UTF-8 .lng fixtures under tests/fixtures/framework/.
+    const fs::path fixtureDir = fs::path(RESOLUTE_SOURCE_ROOT) / L"tests" / L"fixtures" / L"framework";
+    const fs::path utf16Fixture = fixtureDir / L"l10n_utf16le_bom.lng";
+    const fs::path utf8Fixture = fixtureDir / L"l10n_utf8.lng";
+    REQUIRE(fs::is_regular_file(utf16Fixture));
+    REQUIRE(fs::is_regular_file(utf8Fixture));
+    {
+        std::ifstream f16(utf16Fixture, std::ios::binary);
+        char bom[2]{};
+        f16.read(bom, 2);
+        REQUIRE(static_cast<unsigned char>(bom[0]) == 0xFF);
+        REQUIRE(static_cast<unsigned char>(bom[1]) == 0xFE);
+    }
+    const auto parsedUtf16 = rui::fw::ParseLanguagePackFile(utf16Fixture);
+    REQUIRE(parsedUtf16.ok);
+    REQUIRE(parsedUtf16.keyCount == 5);
+    REQUIRE(parsedUtf16.name == L"\x0420\x0443\x0441\x0441\x043A\x0438\x0439 (UTF-16)");
+    REQUIRE(parsedUtf16.sections.at(L"main").at(L"title") == L"\x041F\x0430\x0440\x0430\x043C\x0435\x0442\x0440\x044B");
+    REQUIRE(parsedUtf16.sections.at(L"main").at(L"cjk") == L"\x8A2D\x5B9A");
+    REQUIRE(parsedUtf16.sections.at(L"main").at(L"arabic") == L"\x0627\x0644\x0625\x0639\x062F\x0627\x062F\x0627\x062A");
+
+    const auto parsedUtf8 = rui::fw::ParseLanguagePackFile(utf8Fixture);
+    REQUIRE(parsedUtf8.ok);
+    REQUIRE(parsedUtf8.keyCount == 5);
+    REQUIRE(parsedUtf8.name == L"\x65E5\x672C\x8A9E (UTF-8)");
+    REQUIRE(parsedUtf8.sections.at(L"main").at(L"title") == L"\x8A2D\x5B9A");
+    REQUIRE(parsedUtf8.sections.at(L"main").at(L"cyrillic") == L"\x041F\x0430\x0440\x0430\x043C\x0435\x0442\x0440\x044B");
+    REQUIRE(parsedUtf8.sections.at(L"main").at(L"arabic") == L"\x0627\x0644\x0625\x0639\x062F\x0627\x062F\x0627\x062A");
+
     // Verify all 35 unchanged Firemin packs when Resolute-Classic is checked out beside the SDK.
     const fs::path fireminCorpus =
         fs::path(RESOLUTE_SOURCE_ROOT).parent_path() / L"Resolute-Classic" / L"Resolute" / L"Language" / L"Firemin";
@@ -247,6 +276,37 @@ TEST_CASE("Framework l10n: whole-pack rejection on every malformed-pack class re
     REQUIRE_FALSE(hugeParsed.ok);
     REQUIRE(hugeParsed.errorKind == rui::fw::PackErrorKind::Unreadable);
     REQUIRE(hugeParsed.winError == ERROR_FILE_TOO_LARGE);
+
+    // Real-file premature EOF: truncate an open .lng file after GetFileSizeEx to a syntactically
+    // valid prefix so DefaultReadFileBytes hits got == 0 before reaching total bytes.
+    const fs::path shrinkPath = langDir / L"shrink.lng";
+    const std::string validPrefix = "[Language]\nName=Short\nCode=sh\n";
+    WriteUtf8File(shrinkPath, validPrefix + "[Main]\nExtra=TrailingDataThatGetsTruncatedMidRead\n");
+    bool didTruncate = false;
+    rui::fw::LocalizationIoHooks shrinkHooks;
+    shrinkHooks.onBeforeReadChunk = [&](const fs::path& p) {
+        if (didTruncate) return;
+        didTruncate = true;
+        HANDLE hw = CreateFileW(
+            p.c_str(),
+            GENERIC_WRITE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr);
+        REQUIRE(hw != INVALID_HANDLE_VALUE);
+        LARGE_INTEGER pos{};
+        pos.QuadPart = static_cast<LONGLONG>(validPrefix.size());
+        REQUIRE(SetFilePointerEx(hw, pos, nullptr, FILE_BEGIN) != 0);
+        REQUIRE(SetEndOfFile(hw) != 0);
+        CloseHandle(hw);
+    };
+    const auto prematureEof = rui::fw::ParseLanguagePackFile(shrinkPath, shrinkHooks);
+    REQUIRE(didTruncate);
+    REQUIRE_FALSE(prematureEof.ok);
+    REQUIRE(prematureEof.errorKind == rui::fw::PackErrorKind::Truncated);
+    REQUIRE(prematureEof.winError == ERROR_HANDLE_EOF);
 
     // Duplicate key must report exact key and both line numbers (5 and 7).
     const auto dupParsed = rui::fw::ParseLanguagePackFile(langDir / L"dup.lng");
