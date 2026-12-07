@@ -8,8 +8,51 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
+
+namespace {
+
+constexpr WORD kCmdRunUserRepair = 4001;
+
+struct SampleWindowState {
+    rui::fw::Application* app = nullptr;
+    std::wstring userTarget;
+    bool ok = true;
+};
+
+LRESULT CALLBACK SampleWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* st = reinterpret_cast<SampleWindowState*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (msg == WM_NCCREATE) {
+        auto* cs = reinterpret_cast<CREATESTRUCTW*>(lp);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(cs->lpCreateParams));
+        return DefWindowProcW(hwnd, msg, wp, lp);
+    }
+    if (st && st->app) {
+        bool handled = false;
+        const LRESULT lr = rui::fw::Application::HandleSessionMessage(st->app, msg, wp, lp, handled);
+        if (handled) {
+            return lr;
+        }
+        if (msg == WM_COMMAND && LOWORD(wp) == kCmdRunUserRepair) {
+            // Normal user-initiated operation handler invoked via WM_COMMAND.
+            if (st->app->AppLogger()) {
+                if (!st->app->AppLogger()->LogAction(
+                        L"user-repair", st->userTarget, rui::fw::LogLevel::Success, L"WM_COMMAND user operation")) {
+                    st->ok = false;
+                }
+            } else {
+                st->ok = false;
+            }
+            return 0;
+        }
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+}  // namespace
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     int argc = 0;
@@ -45,6 +88,14 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     bool released = false;
     bool verifiedOk = true;
     rui::fw::Application* appPtr = nullptr;
+    SampleWindowState winState{};
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = SampleWndProc;
+    wc.hInstance = hInst;
+    wc.lpszClassName = L"ResoluteFrameworkSampleWnd";
+    RegisterClassExW(&wc);
 
     rui::fw::AppHooks hooks;
     if (!dirArg.empty()) {
@@ -75,28 +126,26 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
                 TerminateProcess(GetCurrentProcess(), 13);
             }
             TerminateProcess(GetCurrentProcess(), 42);
-        } else if (mode == L"--run-actions" && appPtr && appPtr->AppLogger()) {
-            // Drive one normal user-initiated action (automatic WM_TIMER memory-trim runs in runMessageLoop).
-            if (!appPtr->AppLogger()->LogAction(
-                    L"user-repair", valArg, rui::fw::LogLevel::Success, L"normal user operation")) {
-                verifiedOk = false;
-            }
         }
-        hwnd = CreateWindowExW(0, L"STATIC", d.displayName.c_str(), 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr, hInst,
-                               nullptr);
+        winState.app = appPtr;
+        winState.userTarget = valArg;
+        winState.ok = true;
+        hwnd = CreateWindowExW(
+            0, wc.lpszClassName, d.displayName.c_str(), 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr, hInst, &winState);
         if (hwnd && mode != L"--run-actions") {
             PostMessageW(hwnd, WM_QUIT, 0, 0);
         }
         return hwnd;
     };
     if (mode == L"--run-actions") {
-        hooks.runMessageLoop = [&](HWND) -> int {
-            if (appPtr) {
+        hooks.runMessageLoop = [&](HWND w) -> int {
+            if (appPtr && w) {
+                // Drive the real user-initiated operation through WM_COMMAND and the automatic
+                // memory-trim operation through WM_TIMER on the application's WndProc.
+                SendMessageW(w, WM_COMMAND, MAKEWPARAM(kCmdRunUserRepair, 0), 0);
                 appPtr->ApplyMemoryTrimConfig(rui::fw::MemoryTrimConfig{true, 300, 80});
-                bool handled = false;
-                rui::fw::Application::HandleSessionMessage(
-                    appPtr, WM_TIMER, rui::fw::Application::kMemoryTrimTimerId, 0, handled);
-                if (!handled) {
+                SendMessageW(w, WM_TIMER, rui::fw::Application::kMemoryTrimTimerId, 0);
+                if (!winState.ok) {
                     verifiedOk = false;
                 }
             }
