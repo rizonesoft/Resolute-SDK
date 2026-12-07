@@ -298,6 +298,26 @@ $GateSpecs = @(
         Advisory           = $false
     },
     [ordered]@{
+        Name               = 'refdata verify self-test'
+        LogFile            = 'gate-refdata-verify-selftest.log'
+        Exe                = $StdlibPython
+        Args               = @((Join-Path $RepoRoot 'scripts\refdata-verify.py'), '--self-test')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
+        Name               = 'refdata embed self-test'
+        LogFile            = 'gate-refdata-embed-selftest.log'
+        Exe                = $StdlibPython
+        Args               = @((Join-Path $RepoRoot 'scripts\refdata-embed.py'), '--self-test')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
         Name               = 'smoke self-test'
         LogFile            = 'gate-smoke-selftest.log'
         Exe                = $StdlibPython

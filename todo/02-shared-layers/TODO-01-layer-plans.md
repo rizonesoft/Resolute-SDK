@@ -89,7 +89,9 @@ The repair contract is what the repair tools share and nothing else does: the di
 
 ## 3. Reference-Data Tooling Moved From Resolute
 
-Reference data (BIOS beep codes first) is authored in a database, exported to committed files and embedded per tool at build time. The embedding rule and its packer are shared build tooling, so they belong here; a tool keeps only its own exported datasets.
+> **Started:** 2026-12-07T04:03:30Z
+
+Reference data (BIOS beep codes first) is authored in a database, exported to committed files and embedded per tool at build time. The embedding rule and its packer are shared build tooling, so they belong here; a tool keeps only its own exported datasets. **Corrected 2026-12-07 (plan review):** Folded all 6 findings: (P1 #1 / P2 #2) `tools/refdata/refdata.py` separates `SDK_ROOT` (`tools/refdata` -> `reskit/mysql/bin` and `server.ps1`) from consumer `REPO` (`SDK_ROOT.parent` when `SDK_ROOT.name == "sdk"`, else `Path.cwd()`, overridable via `RESOLUTE_REFDATA_REPO`) so `data/refdata/schema.sql`, `export/`, `fixtures/`, and `git -C REPO show 61d88277:data/refdata/schema.sql` resolve in the consumer checkout; (P2 #3) `tools/refdata/server.ps1` resolves `reskit/mysql` directly under `$SdkRoot` (no double `sdk/sdk/reskit/mysql`); (P2 #4) recorded first-party Rizonesoft MIT rightsholder provenance in `docs/reference-data.md` and `CHANGELOG.md` (zero third-party GPL code); (P2 #5) added `--require-nonempty <dir>` to `scripts/refdata-verify.py` (with self-tests for missing/empty required dirs) so consumer gates allow empty `export/` while requiring `fixtures/`; (P2 #6) updated live links/diagnostics in `cmake/ResoluteRefdata.cmake`, `docs/reference-data.md`, `Resolute/README.md`, `Resolute/AGENTS.md`, and `Resolute/scripts/check-all.ps1`, wired self-tests into `Resolute-SDK/scripts/check-all.ps1`, and verified both `SOURCE_DIR` override and default `CMAKE_SOURCE_DIR/data/refdata/export` embedding paths.
 
 **Phase:** 3
 **Needs:** windows-host
@@ -97,16 +99,16 @@ Reference data (BIOS beep codes first) is authored in a database, exported to co
 
 **Build order:**
 
-1. Move the packer, the format module, the CMake rule and the document here. Done when: a consumer embeds a fixture dataset through `sdk/`.
-2. Remove them from Resolute with its pin bump. Done when: Resolute's refdata tests pass against the SDK's rule.
+1. Move the packer, the format module, the authoring CLI/server scripts, the CMake rule, and the document here (updating SDK-root vs consumer-root resolution and MIT provenance) and verify all self-tests here. Done when: `refdata-embed.py --self-test`, `refdata-verify.py --self-test`, and `server.ps1 -SelfTest` pass and the SDK commit is pushed.
+2. Remove the 8 moved files from `Resolute`, remove its local `ResoluteRefdata.cmake` include, repoint its `check-all.ps1` / `README.md` / `AGENTS.md`, bump `sdk.json` to the pushed SDK commit, and verify `ctest --preset debug -L refdata`, the consumer `refdata-verify.py --require-nonempty` gate (pass + missing-fixture fail), `readme-check.py`, and default-path embedding. Done when: all consumer checks pass and `git ls-files` in `Resolute` lists none of the 8 moved files.
 
-- [ ] Move `scripts/refdata-embed.py`, `tools/refdata/refdata_format.py` and `cmake/ResoluteRefdata.cmake` here, and make the rule find its packer beside itself instead of under `CMAKE_SOURCE_DIR`. Done when: `resolute_embed_refdata()` configures from a consumer whose tree has no `scripts/refdata-embed.py`. Cheaper substitute: leaving the paths on `CMAKE_SOURCE_DIR`, which makes every tool carry a copy of the packer.
-- [ ] Include `ResoluteRefdata.cmake` from `cmake/ResoluteSdk.cmake`. Done when: a consumer calls `resolute_embed_refdata()` with no include of its own.
-- [ ] Move `tools/refdata/refdata.py`, `server.ps1`, `server.json`, `scripts/refdata-verify.py` and `docs/reference-data.md` here. Done when: `python scripts/refdata-verify.py --self-test` and `python scripts/refdata-embed.py --self-test` pass here.
-- [ ] Remove the moved files from Resolute and bump its `sdk.json` in one commit. Done when: Resolute's `ctest --preset debug -L refdata` passes and `git ls-files` there lists none of them.
+- [x] Move `scripts/refdata-embed.py`, `tools/refdata/refdata_format.py` and `cmake/ResoluteRefdata.cmake` here, and make the rule find its packer, format module, and Python hints beside itself (`_RESOLUTE_REFDATA_SDK_DIR`) instead of under `CMAKE_SOURCE_DIR`. Done when: `resolute_embed_refdata()` configures from a consumer whose tree has no `scripts/refdata-embed.py` (both with `SOURCE_DIR` and with default `CMAKE_SOURCE_DIR/data/refdata/export`). Cheaper substitute: leaving the paths on `CMAKE_SOURCE_DIR`, which makes every tool carry a copy of the packer.
+- [x] Include `ResoluteRefdata.cmake` from `cmake/ResoluteSdk.cmake`. Done when: a consumer calls `resolute_embed_refdata()` with no include of its own.
+- [x] Move `tools/refdata/refdata.py`, `server.ps1`, `server.json`, `scripts/refdata-verify.py` and `docs/reference-data.md` here, separating `SDK_ROOT` (`reskit/mysql`, `server.ps1`) from consumer `REPO` (`data/refdata/*`), adding `--require-nonempty` to `refdata-verify.py`, recording Rizonesoft MIT provenance, and wiring self-tests into `scripts/check-all.ps1` and `CHANGELOG.md`. Done when: `python scripts/refdata-verify.py --self-test`, `python scripts/refdata-embed.py --self-test`, and `pwsh tools/refdata/server.ps1 -SelfTest` pass here.
+- [ ] Remove the 8 moved files from `Resolute`, drop its local `ResoluteRefdata.cmake` include, update `Resolute/scripts/check-all.ps1`, `README.md`, and `AGENTS.md`, and bump its `sdk.json` in one commit. Done when: `Resolute`'s `ctest --preset debug -L refdata`, `refdata-verify.py --require-nonempty` (positive + negative), `readme-check.py`, and default-path embed check pass and `git ls-files` lists none of the 8 moved files.
 - [ ] Commit: `refdata: the embedding rule and its tooling are the SDK's`
 
-**Test checkpoint:** `python scripts/refdata-embed.py --self-test` and `python scripts/refdata-verify.py --self-test` pass here, and Resolute's refdata test label passes against the bumped pin.
+**Test checkpoint:** `python scripts/refdata-embed.py --self-test`, `python scripts/refdata-verify.py --self-test`, and `pwsh tools/refdata/server.ps1 -SelfTest` pass here; in `Resolute` against the bumped pin, `ctest --preset debug -L refdata --no-tests=error`, the consumer `refdata-verify.py --require-nonempty` gate (and negative missing-dir proof), `readme-check.py`, and default-path `resolute_embed_refdata()` check pass with zero moved files left in `git ls-files`.
 
 ## 4. AutoIt Framework Reference Named
 

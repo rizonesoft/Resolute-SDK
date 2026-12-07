@@ -26,6 +26,7 @@ include("${CMAKE_CURRENT_LIST_DIR}/ResoluteJobPools.cmake")
 # The warning policy is applied per target, because a FetchContent dependency
 # is a subdirectory of the build and would inherit anything set at the root.
 include("${CMAKE_CURRENT_LIST_DIR}/ResoluteWarnings.cmake")
+include("${CMAKE_CURRENT_LIST_DIR}/ResoluteRefdata.cmake")
 
 # The UI library and the icon set, as static libraries: ResoluteUI_static and
 # Lucide_static. The binary directories are named, so this works whether the
