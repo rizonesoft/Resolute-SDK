@@ -360,7 +360,7 @@ Filed from `D01 T01 §5` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s5.md
 
 > **Started:** 2026-12-07T01:04:30Z
 
-Filed from `D01 T01 §6` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s6.md`): P3 record finding noting `docs/captures/toolwindow-README.md` should describe the live `rui::Chart` as rendering its own memory-usage series while `rui::ListView` binds to the 3-row process model (already clarified in `8bc33f7`; verify provenance accuracy across `docs/captures/toolwindow-README.md` and `tests/toolwindow_test.cpp`).
+Filed from `D01 T01 §6` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s6.md`): P3 record finding noting `docs/captures/toolwindow-README.md` should describe the live `rui::Chart` as rendering its own memory-usage series while `rui::ListView` binds to the 3-row process model (already clarified in `8bc33f7`; verify provenance accuracy across `docs/captures/toolwindow-README.md` and `tests/toolwindow_test.cpp`). **Corrected 2026-12-07 (plan review):** Folded both plan-review findings: (P2) require both Debug and Release `reskit\cmake\bin\ctest.exe --preset debug|release -L toolwindow --no-tests=error` to pass `7/7` with `RESOLUTE_UPDATE_GOLDENS` unset; (P3) replace the POSIX-style env-var regeneration command in `docs/captures/toolwindow-README.md` with runnable PowerShell syntax (`$env:RESOLUTE_UPDATE_GOLDENS = '1'` with `try/finally` cleanup) and note that the committed PNGs are the pre-trim baseline before `Trim Now`.
 
 **Phase:** 2
 **Needs:** windows-host
@@ -368,12 +368,12 @@ Filed from `D01 T01 §6` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s6.md
 
 **Build order:**
 
-1. Verify `docs/captures/toolwindow-README.md` matches the live `ListView` and `Chart` wiring in `tests/toolwindow_test.cpp` and keep `ctest -L toolwindow` green. Done when: provenance description matches code and Debug/Release `-L toolwindow` pass.
+1. Verify `docs/captures/toolwindow-README.md` matches the live `ListView` and `Chart` wiring in `tests/toolwindow_test.cpp` (including runnable PowerShell regeneration syntax and pre-trim baseline clarity) and keep Debug and Release `ctest -L toolwindow --no-tests=error` green (`7/7` each). Done when: provenance description matches code and Debug/Release `-L toolwindow` pass `7/7` with `RESOLUTE_UPDATE_GOLDENS` unset.
 
-- [ ] Verify `docs/captures/toolwindow-README.md` accurately distinguishes the live `ListView` (bound to `sampleRows`), the live `Chart` (rendering its own Working Set and Commit Size series), and the offscreen `renderContent` callback, and confirm Debug and Release `ctest -L toolwindow --no-tests=error` pass. Done when: provenance matches code with zero discrepancies. Cheaper substitute: leaving stale provenance unchecked.
-- [ ] Commit: `docs: verify ToolWindow capture provenance against live sample controls`
+- [x] Verify `docs/captures/toolwindow-README.md` accurately distinguishes the live `ListView` (bound to `sampleRows`), the live `Chart` (rendering its own Working Set and Commit Size series), the offscreen `renderContent` callback, the pre-trim baseline capture, and runnable PowerShell regeneration syntax, and confirm Debug and Release `ctest -L toolwindow --no-tests=error` pass `7/7` each with `RESOLUTE_UPDATE_GOLDENS` unset. Done when: provenance matches code with zero discrepancies and both presets pass `7/7`. Cheaper substitute: leaving stale provenance or non-PowerShell regeneration syntax unchecked.
+- [x] Commit: `docs: verify ToolWindow capture provenance against live sample controls`
 
-**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L toolwindow --no-tests=error` passes and `docs/captures/toolwindow-README.md` matches `tests/toolwindow_test.cpp`.
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L toolwindow --no-tests=error` (`7/7`) and `reskit\cmake\bin\ctest.exe --preset release -L toolwindow --no-tests=error` (`7/7`) pass with `RESOLUTE_UPDATE_GOLDENS` unset, and `docs/captures/toolwindow-README.md` matches `tests/toolwindow_test.cpp`.
 
 ## 14. Zero-Write Audit Hook and Writable-Host Checkpoint
 
