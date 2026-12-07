@@ -47,12 +47,12 @@ Resolute `python scripts/todo-graph.py query stats` before moving Domain 01 (`b5
 
 All seven sections of `todo/01-framework/TODO-03-framework-surfaces.md` were stamped in `rizonesoft/Resolute` (file closed out in commit `d4361805`):
 
-| Resolute Ref | Stamp Commit | Spec Document | Review Record(s) |
+| Resolute Ref | Stamp Commit | Spec Document | Review Record(s) (under `docs/reviews/01-framework/`) |
 | --- | --- | --- | --- |
-| `D01 T03 §1` | `ff812f5a` | `docs/framework/standard-window.md` | `docs/reviews/01-framework/D01-T03-s1*.md` |
-| `D01 T03 §2` | `1f70e3e8` | `docs/framework/preferences.md` | `docs/reviews/01-framework/D01-T03-s2*.md` |
-| `D01 T03 §3` | `5d990b77` | `docs/framework/language-page.md`, `docs/framework/tool-pages.md` | `docs/reviews/01-framework/D01-T03-s3*.md` |
-| `D01 T03 §4` | `151aeebd` | `docs/framework/log-surface.md` | `docs/reviews/01-framework/D01-T03-s4*.md` |
-| `D01 T03 §5` | `8448d57c` | `docs/framework/update-notices.md` | `docs/reviews/01-framework/D01-T03-s5*.md` |
-| `D01 T03 §6` | `0f7644db` | `docs/framework/notices.md` | `docs/reviews/01-framework/D01-T03-s6*.md` |
-| `D01 T03 §7` | `e5052a70` | `docs/framework/string-audit.md` | `docs/reviews/01-framework/D01-T03-s7*.md` |
+| `D01 T03 §1` | `ff812f5a` | `docs/framework/standard-window.md` | `D01-T03-s1.md`, `D01-T03-s1-repair.md`, `D01-T03-s1-repair2.md`, `D01-T03-s1-repair3.md` |
+| `D01 T03 §2` | `1f70e3e8` | `docs/framework/preferences.md` | `D01-T03-s2.md`, `D01-T03-s2-repair.md`, `D01-T03-s2-repair2.md`, `D01-T03-s2-repair3.md` |
+| `D01 T03 §3` | `5d990b77` | `docs/framework/language-page.md`, `docs/framework/tool-pages.md` | `D01-T03-s3.md`, `D01-T03-s3-repair.md` |
+| `D01 T03 §4` | `151aeebd` | `docs/framework/log-surface.md` | `D01-T03-s4.md`, `D01-T03-s4-repair.md` |
+| `D01 T03 §5` | `8448d57c` | `docs/framework/update-notices.md` | `D01-T03-s5.md`, `D01-T03-s5-repair.md` |
+| `D01 T03 §6` | `0f7644db` | `docs/framework/notices.md` | `D01-T03-s6.md`, `D01-T03-s6-repair.md` |
+| `D01 T03 §7` | `e5052a70` | `docs/framework/string-audit.md` | `D01-T03-s7.md` |

@@ -215,7 +215,7 @@ Extends `PopupMenu` (separators, disabled items with reason tooltips, right-alig
 - [ ] Implement full keyboard navigation with driven per-key focused-item read-back: Alt/F10 focus, Up/Down, Home/End, Right to open a submenu, Left to return to the parent menu, Left/Right switching between top-level menu titles while open, arrow focus onto disabled items displaying their reason tooltip without invoking, Escape dismissing one submenu level at a time, and Enter/mnemonic activation; expose UIA `MenuBar`/`MenuItem` providers with name, access key, accelerator, and enabled state. Done when: the full driven key sequence with focused-item read-back and UIA assertions pass plus `design-lint.py` and `tidy-ratchet.py`.
 - [ ] Commit: `ui: menu bar and the complete popup menu`
 
-**Test checkpoint:** Debug and Release `ctest -L ui` and `-L render` pass `MenuBar`/`PopupMenu` per-key focused-item read-back (Alt/F10, Up/Down, Home/End, Right submenu open, Left return, Escape one level at a time, disabled-reason tooltip), UIA role, and 100/150% DPI capture tests plus `design-lint.py` and `tidy-ratchet.py`.
+**Test checkpoint:** Debug and Release `ctest -L ui` and `-L render` pass `MenuBar`/`PopupMenu` per-key focused-item read-back covering the full driven sequence (Alt/F10, Up/Down, Home/End, Right submenu open, Left return to parent menu, Left/Right switching between open top-level menu titles, Escape one level at a time, disabled-reason tooltip without invoking, and Enter/mnemonic activation of the intended command), UIA role, and 100/150% DPI capture tests plus `design-lint.py` and `tidy-ratchet.py`.
 
 ## 9. Form Controls: Button, Checkbox, Input, and Combo
 
