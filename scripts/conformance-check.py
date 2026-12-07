@@ -1462,8 +1462,9 @@ _C01_TYPE_DECLARATIONS = {
 }
 
 _CLANG_RAW_TOKEN_RE = re.compile(
-    r"^(?P<kind>[a-z0-9_]+)\s+'(?P<text>.*?)'\s+Loc=<.*?:(?P<line>\d+):\d+>"
+    r"^(?P<kind>[a-z0-9_]+)\s+'(?P<text>.*?)'\s+Loc=<.*?:(?P<line>\d+):\d+(?:\s|<|>)"
 )
+_CPP_INCLUDE_LINE_RE = re.compile(r"^\s*#\s*include\b.*$", re.MULTILINE)
 
 
 def _find_clang_cxx() -> Path | None:
@@ -1503,11 +1504,51 @@ def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str
     return tokens
 
 
+def _tokenize_cpp_expanded_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str, int]]:
+    """Tokenize a C/C++ source file after macro expansion using the pinned Clang
+    C++23 preprocessor (`-E -Xclang -dump-tokens`), blanking `#include` lines to
+    preserve physical line numbers without requiring external header trees."""
+    raw_text = path.read_text(encoding="utf-8", errors="replace")
+    stripped = _CPP_INCLUDE_LINE_RE.sub("", raw_text)
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    with tempfile.TemporaryDirectory(prefix="c01-expand-") as td:
+        tmp_src = Path(td) / path.name
+        tmp_src.write_text(stripped, encoding="utf-8")
+        proc = subprocess.run(
+            [str(clang_exe), "-x", "c++", "-std=c++23", "-E", "-Xclang", "-dump-tokens", str(tmp_src)],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            creationflags=creationflags,
+        )
+    if proc.returncode != 0:
+        raise Refusal(f"C01 Clang preprocessor failed on {path} (exit {proc.returncode})")
+    tokens: list[tuple[str, str, int]] = []
+    saw_eof = False
+    for line in proc.stderr.splitlines():
+        m = _CLANG_RAW_TOKEN_RE.match(line)
+        if not m:
+            continue
+        kind = m.group("kind")
+        if kind == "eof":
+            saw_eof = True
+            continue
+        if kind in ("unknown", "comment") or kind.endswith("_literal") or kind.endswith("_constant"):
+            continue
+        tokens.append((kind, m.group("text"), int(m.group("line"))))
+    if not saw_eof:
+        raise Refusal(f"C01 Clang preprocessor output for {path} did not contain an eof token")
+    return tokens
+
+
 def eval_framework_shell(root: Path, tool, spec, ctx):
     """C01: tool contains no private implementation of framework-owned concerns
     (startup, settings, logging, localization, update, preferences, About, DPI, or theme).
-    Tokenized with the pinned Clang C++23 lexer so comments, literals, digit separators,
-    and C++23 line-spliced macros are handled identically to the compiler."""
+    Tokenized with the pinned Clang C++23 lexer and preprocessor so comments, literals,
+    digit separators, C++23 line-spliced macros, and macro-expanded logger definitions
+    or declarations are handled identically to the compiler."""
     clang_exe = _find_clang_cxx()
     if clang_exe is None:
         raise Refusal("C01 requires pinned clang++ (reskit/llvm-mingw/bin/clang++.exe)")
@@ -1523,6 +1564,7 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
             continue
         tokens = _tokenize_cpp_with_clang(f, clang_exe)
         rel_posix = f.relative_to(root).as_posix()
+        has_func_def_candidate = False
         for idx, (kind, text, lineno) in enumerate(tokens):
             if kind != "raw_identifier":
                 continue
@@ -1531,89 +1573,91 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                 hits.append(f"{bare_label} at {rel_posix}:{lineno}")
                 continue
             nxt_kind, nxt_text, _ = tokens[idx + 1] if idx + 1 < len(tokens) else ("", "", 0)
-            prev_kind, prev_text, _ = tokens[idx - 1] if idx > 0 else ("", "", 0)
             if nxt_kind == "l_paren":
                 call_label = _C01_CALL_IDENTIFIERS.get(text)
                 if call_label is not None:
                     hits.append(f"{call_label} at {rel_posix}:{lineno}")
                     continue
-                if prev_kind == "raw_identifier" and prev_text in (
-                    "void", "bool", "int", "auto", "HRESULT", "DWORD", "LRESULT",
-                ):
-                    def_label = _C01_FUNC_DEFINITIONS.get(text)
-                    if def_label is not None:
-                        # Advance past balanced (...) and any post-parameter clauses
-                        # (const, noexcept(...), requires, attributes) until '{' (definition) or ';' (declaration).
-                        depth = 0
-                        j = idx + 1
-                        while j < len(tokens):
-                            tk = tokens[j][0]
-                            if tk == "l_paren":
-                                depth += 1
-                            elif tk == "r_paren":
-                                depth -= 1
-                                if depth == 0:
-                                    j += 1
-                                    break
-                            j += 1
-                        # Now scan at top level (paren depth 0) for '{' or EOF before ';',
-                        # distinguishing a C++20/23 requires-clause from a requires-expression.
-                        # Only an explicit top-level ';' proves a non-defining declaration;
-                        # '{' or EOF without ';' (such as a macro-supplied body) counts as a definition.
-                        pdepth = 0
-                        in_requires_clause = False
-                        is_def = True
-                        while j < len(tokens):
-                            tk, tval = tokens[j][0], tokens[j][1]
-                            if pdepth == 0 and tk == "raw_identifier" and tval == "requires":
-                                j += 1
-                                # A requires-expression either starts with 'requires {' or appears
-                                # inside an already-open requires-clause as 'requires (...) { ... }'.
-                                if not in_requires_clause and j < len(tokens) and tokens[j][0] != "l_brace":
-                                    in_requires_clause = True
-                                    continue
-                                if j < len(tokens) and tokens[j][0] == "l_paren":
-                                    rd = 0
-                                    while j < len(tokens):
-                                        if tokens[j][0] == "l_paren":
-                                            rd += 1
-                                        elif tokens[j][0] == "r_paren":
-                                            rd -= 1
-                                            if rd == 0:
-                                                j += 1
-                                                break
-                                        j += 1
-                                if j < len(tokens) and tokens[j][0] == "l_brace":
-                                    bd = 0
-                                    while j < len(tokens):
-                                        if tokens[j][0] == "l_brace":
-                                            bd += 1
-                                        elif tokens[j][0] == "r_brace":
-                                            bd -= 1
-                                            if bd == 0:
-                                                j += 1
-                                                break
-                                        j += 1
-                                continue
-                            if tk == "l_paren":
-                                pdepth += 1
-                            elif tk == "r_paren" and pdepth > 0:
-                                pdepth -= 1
-                            elif pdepth == 0:
-                                if tk == "l_brace":
-                                    is_def = True
-                                    break
-                                if tk == "semi":
-                                    is_def = False
-                                    break
-                            j += 1
-                        if is_def:
-                            hits.append(f"{def_label} at {rel_posix}:{lineno}")
-                            continue
+                if text in _C01_FUNC_DEFINITIONS:
+                    has_func_def_candidate = True
             if nxt_kind == "raw_identifier":
                 type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
                     hits.append(f"{type_label} at {rel_posix}:{lineno}")
+        if has_func_def_candidate:
+            exp_tokens = _tokenize_cpp_expanded_with_clang(f, clang_exe)
+            for idx, (kind, text, lineno) in enumerate(exp_tokens):
+                if kind != "identifier":
+                    continue
+                def_label = _C01_FUNC_DEFINITIONS.get(text)
+                if def_label is None:
+                    continue
+                nxt_kind = exp_tokens[idx + 1][0] if idx + 1 < len(exp_tokens) else ""
+                prev_text = exp_tokens[idx - 1][1] if idx > 0 else ""
+                if nxt_kind != "l_paren" or prev_text not in (
+                    "void", "bool", "int", "auto", "HRESULT", "DWORD", "LRESULT",
+                ):
+                    continue
+                # Scan macro-expanded tokens after (...) for '{' (definition) before ';' (declaration),
+                # distinguishing a C++20/23 requires-clause from a requires-expression.
+                depth = 0
+                j = idx + 1
+                while j < len(exp_tokens):
+                    tk = exp_tokens[j][0]
+                    if tk == "l_paren":
+                        depth += 1
+                    elif tk == "r_paren":
+                        depth -= 1
+                        if depth == 0:
+                            j += 1
+                            break
+                    j += 1
+                pdepth = 0
+                in_requires_clause = False
+                is_def = False
+                while j < len(exp_tokens):
+                    tk, tval = exp_tokens[j][0], exp_tokens[j][1]
+                    if pdepth == 0 and tval == "requires":
+                        j += 1
+                        if not in_requires_clause and j < len(exp_tokens) and exp_tokens[j][0] != "l_brace":
+                            in_requires_clause = True
+                            continue
+                        if j < len(exp_tokens) and exp_tokens[j][0] == "l_paren":
+                            rd = 0
+                            while j < len(exp_tokens):
+                                if exp_tokens[j][0] == "l_paren":
+                                    rd += 1
+                                elif exp_tokens[j][0] == "r_paren":
+                                    rd -= 1
+                                    if rd == 0:
+                                        j += 1
+                                        break
+                                j += 1
+                        if j < len(exp_tokens) and exp_tokens[j][0] == "l_brace":
+                            bd = 0
+                            while j < len(exp_tokens):
+                                if exp_tokens[j][0] == "l_brace":
+                                    bd += 1
+                                elif exp_tokens[j][0] == "r_brace":
+                                    bd -= 1
+                                    if bd == 0:
+                                        j += 1
+                                        break
+                                j += 1
+                        continue
+                    if tk == "l_paren":
+                        pdepth += 1
+                    elif tk == "r_paren" and pdepth > 0:
+                        pdepth -= 1
+                    elif pdepth == 0:
+                        if tk == "l_brace":
+                            is_def = True
+                            break
+                        if tk == "semi":
+                            break
+                    j += 1
+                if is_def:
+                    hits.append(f"{def_label} at {rel_posix}:{lineno}")
     if hits:
         return "FAIL", "; ".join(hits[:6])
     return "PASS", "no private framework-concern implementation found"
@@ -2874,6 +2918,8 @@ def self_test() -> int:
             "auto n = 1'000 + 0xFF'FF; wchar_t w = L'A'; char q = '\\'';\n"
             "#define LOG_START WriteLog(1)\n"
             "extern void WriteLog(int level);\n"
+            "#define DECL_END ;\n"
+            "extern void OpenLogFile() DECL_END\n"
             "template<class T> void WriteLog(T value) requires requires { value.message(); };\n"
             "template<class T> void WriteLog(T value) requires requires(T v) { v.message(); };\n"
             "void Caller() { WriteLog(1); }\n",
@@ -2885,7 +2931,7 @@ def self_test() -> int:
         for fname, code, want_line in (
             ("priv_log.cpp", "void WriteLog(int level) noexcept(true) {}\n", 1),
             ("priv_log_req.cpp", "template<class T> void WriteLog(T value) requires (sizeof(T) > 0) {}\n", 1),
-            ("priv_log_macro.cpp", "#define LOG_BODY { flush(); }\nvoid WriteLog() LOG_BODY\n", 2),
+            ("priv_log_macro.cpp", "#define LOG_BODY { flush(); }\nvoid WriteLog() LOG_BODY\nint log_level;\n", 2),
         ):
             p = tool_src / fname
             p.write_text(code, encoding="utf-8")
