@@ -1901,8 +1901,209 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
     return "PASS", "no private framework-concern implementation found"
 
 
+_C02_CALL_IDENTIFIERS: dict[str, str] = {
+    "WritePrivateProfileStringW": "private settings writer call",
+    "WritePrivateProfileStringA": "private settings writer call",
+    "GetPrivateProfileStringW": "private settings reader call",
+    "GetPrivateProfileStringA": "private settings reader call",
+    "GetPrivateProfileIntW": "private settings reader call",
+    "GetPrivateProfileIntA": "private settings reader call",
+    "WritePrivateProfileSectionW": "private settings writer call",
+    "WritePrivateProfileSectionA": "private settings writer call",
+    "GetPrivateProfileSectionW": "private settings reader call",
+    "GetPrivateProfileSectionA": "private settings reader call",
+    "WritePrivateProfileStructW": "private settings writer call",
+    "WritePrivateProfileStructA": "private settings writer call",
+    "GetPrivateProfileStructW": "private settings reader call",
+    "GetPrivateProfileStructA": "private settings reader call",
+}
+
+_C02_TYPE_DECLARATIONS: dict[tuple[str, str], str] = {
+    ("class", "Settings"): "private settings type",
+    ("struct", "Settings"): "private settings type",
+    ("class", "SettingsManager"): "private settings type",
+    ("struct", "SettingsManager"): "private settings type",
+    ("class", "SettingsStore"): "private settings type",
+    ("struct", "SettingsStore"): "private settings type",
+    ("class", "IniFile"): "private INI settings type",
+    ("struct", "IniFile"): "private INI settings type",
+    ("class", "IniReader"): "private INI reader type",
+    ("struct", "IniReader"): "private INI reader type",
+    ("class", "IniWriter"): "private INI writer type",
+    ("struct", "IniWriter"): "private INI writer type",
+    ("class", "ConfigStore"): "private settings type",
+    ("struct", "ConfigStore"): "private settings type",
+    ("class", "PreferencesStore"): "private settings type",
+    ("struct", "PreferencesStore"): "private settings type",
+}
+
+_C02_FUNC_DEFINITIONS: dict[str, str] = {
+    "LoadSettings": "private settings reader definition",
+    "SaveSettings": "private settings writer definition",
+    "ReadSettings": "private settings reader definition",
+    "WriteSettings": "private settings writer definition",
+    "ReadIni": "private INI reader definition",
+    "WriteIni": "private INI writer definition",
+    "ReadIniValue": "private INI reader definition",
+    "WriteIniValue": "private INI writer definition",
+}
+
+
+def eval_settings_absent(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
+    """C02 (absent): verify the tool defines no private settings reader or writer of its own.
+    Reuses the pinned Clang raw-token + verbatim compile_commands.json AST pipeline."""
+    clang_exe = _find_clang_cxx()
+    if clang_exe is None:
+        raise Refusal("C02 requires pinned clang++ (reskit/llvm-mingw/bin/clang++.exe)")
+    hits: list[str] = []
+    seen_hits: set[str] = set()
+    src = root / spec["source_dir"]
+    if not src.is_dir():
+        return ("FAIL", f"declared source_dir {spec['source_dir']!r} is missing")
+
+    def _add_hit(msg: str) -> None:
+        if msg not in seen_hits:
+            seen_hits.add(msg)
+            hits.append(msg)
+
+    root_res = root.resolve()
+    scanned_files: list[Path] = []
+    ast_header_candidates: set[Path] = set()
+    c02_suffixes = SOURCE_SUFFIXES | {".c"}
+
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
+        rel_parts = f.relative_to(root).parts
+        if "build" in rel_parts or (rel_parts and rel_parts[0] == "sdk"):
+            continue
+        if f.suffix.lower() not in c02_suffixes:
+            continue
+        scanned_files.append(f)
+        tokens = _tokenize_cpp_with_clang(f, clang_exe)
+        rel_posix = f.relative_to(root).as_posix()
+        for idx, (kind, text, lineno) in enumerate(tokens):
+            if kind != "raw_identifier":
+                continue
+            nxt_kind, nxt_text, _ = tokens[idx + 1] if idx + 1 < len(tokens) else ("", "", 0)
+            if nxt_kind == "l_paren":
+                call_label = _C02_CALL_IDENTIFIERS.get(text)
+                if call_label is not None:
+                    _add_hit(f"{call_label} at {rel_posix}:{lineno}")
+                    continue
+                if text in _C02_FUNC_DEFINITIONS:
+                    ast_header_candidates.add(f)
+            if nxt_kind == "raw_identifier":
+                type_label = _C02_TYPE_DECLARATIONS.get((text, nxt_text))
+                if type_label is not None:
+                    _add_hit(f"{type_label} at {rel_posix}:{lineno}")
+
+    if hits:
+        return "FAIL", "; ".join(hits[:6])
+
+    tu_files = [f for f in scanned_files if f.suffix.lower() in (".c", ".cc", ".cpp", ".cxx")]
+    db_info = _load_compile_database(root)
+    ast_runs: list[tuple[Path, tuple[list[str], Path | None] | None]] = []
+    if db_info is not None and tu_files:
+        db_path, db_entries = db_info
+        by_norm: dict[str, list[tuple[Path, str, dict]]] = {}
+        for ep_res, ep_norm, entry in db_entries:
+            by_norm.setdefault(ep_norm, []).append((ep_res, ep_norm, entry))
+        covered: set[str] = set()
+        tu_by_norm = {_os.path.normcase(str(f.resolve())): f for f in tu_files}
+        for f_norm, f in tu_by_norm.items():
+            for ep_res, ep_norm, entry in by_norm.get(f_norm, ()):
+                extracted = _extract_entry_flags(entry, ep_norm)
+                if extracted is not None:
+                    ast_runs.append((f, extracted))
+                    covered.add(f_norm)
+        db_dir_res = db_path.parent.resolve()
+        for ep_res, ep_norm, entry in db_entries:
+            try:
+                ep_res.relative_to(db_dir_res)
+            except ValueError:
+                continue
+            if not ep_res.is_file():
+                continue
+            try:
+                unity_text = ep_res.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            hits_tu: set[str] = set()
+            for m in _UNITY_INCLUDE_RE.finditer(unity_text):
+                inc_p = Path(m.group(1))
+                if not inc_p.is_absolute():
+                    inc_p = ep_res.parent / inc_p
+                try:
+                    inc_norm = _os.path.normcase(str(inc_p.resolve()))
+                except OSError:
+                    continue
+                if inc_norm in tu_by_norm:
+                    hits_tu.add(inc_norm)
+            if hits_tu:
+                extracted = _extract_entry_flags(entry, ep_norm)
+                if extracted is not None:
+                    ast_runs.append((ep_res, extracted))
+                    covered.update(hits_tu)
+        uncovered = set(tu_by_norm.keys()) - covered
+        if uncovered:
+            missing = sorted(str(tu_by_norm[n]) for n in uncovered)
+            raise Refusal(f"C02 translation unit not covered by compile database ({db_path}): {missing[0]}")
+    else:
+        ast_targets = tu_files if tu_files else sorted(ast_header_candidates)
+        ast_runs = [(f, None) for f in ast_targets]
+
+    for target_path, db_entry in ast_runs:
+        for fn_name, fn_file, fn_line in _find_defined_functions_with_clang_ast(
+            target_path, src, root, clang_exe, db_entry=db_entry
+        ):
+            def_label = _C02_FUNC_DEFINITIONS.get(fn_name)
+            if def_label is not None:
+                try:
+                    def_rel = fn_file.relative_to(root_res).as_posix()
+                except ValueError:
+                    def_rel = fn_file.name
+                _add_hit(f"{def_label} at {def_rel}:{fn_line}")
+    if hits:
+        return "FAIL", "; ".join(hits[:6])
+    return "PASS", "no private settings reader or writer found"
+
+
+def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
+    """C03 (readback): verify settings are stored in an .ini written by the shared writer and
+    that a fresh process reads back every written value identically."""
+    rec = result.get("settings_readback")
+    if isinstance(rec, dict) and tool in rec and isinstance(rec[tool], dict):
+        rec = rec[tool]
+    if not isinstance(rec, dict):
+        return ("FAIL", "missing settings_readback evidence in conformance result")
+    ini_path = rec.get("ini_path")
+    if not isinstance(ini_path, str) or not ini_path.strip():
+        return ("FAIL", "settings_readback.ini_path is missing")
+    if not ini_path.lower().endswith(".ini"):
+        return ("FAIL", f"settings file {ini_path!r} is not an .ini file")
+    if rec.get("fresh_process") is not True:
+        return ("FAIL", "settings read-back was not verified in a fresh process after restart")
+    written = rec.get("written")
+    read_back = rec.get("read_back")
+    if not isinstance(written, dict) or not written:
+        return ("FAIL", "settings_readback.written must be a non-empty object")
+    if not isinstance(read_back, dict) or not read_back:
+        return ("FAIL", "settings_readback.read_back must be a non-empty object")
+    if rec.get("passed") is not True:
+        return ("FAIL", f"settings_readback reported passed={rec.get('passed')!r}")
+    mismatches = [
+        f"{k}: wrote {v!r}, read {read_back.get(k)!r}"
+        for k, v in written.items()
+        if k not in read_back or read_back[k] != v
+    ]
+    if mismatches:
+        return ("FAIL", "settings read-back mismatch: " + "; ".join(mismatches[:4]))
+    return ("PASS", f"{len(written)} setting(s) survived restart in {ini_path}")
+
+
 EVALUATORS = {
     "C01": eval_framework_shell,
+    "C02": eval_settings_absent,
+    "C03": eval_settings_readback,
     "C22": eval_generated_values,
     "C23": eval_layout,
     "C24": eval_build_clean,
@@ -3479,6 +3680,93 @@ def self_test() -> int:
         assert verdict2 == "FAIL" and "private settings I/O" in detail2 and "legacy.cpp:2" in detail2, (verdict2, detail2)
 
     case("C01 evaluator lexes comments/strings and catches multiline private calls", c01_framework_shell_evaluator)
+
+    def c02_and_c03_settings_evaluators():
+        tmp = mkdtemp()
+        tool_src = tmp / "extensions" / "SampleTool" / "src"
+        tool_src.mkdir(parents=True)
+        (tool_src / "main.cpp").write_text(
+            '#include <resolute/framework/settings.h>\nint main() { return 0; }\n',
+            encoding="utf-8",
+        )
+        spec = {"source_dir": "extensions/SampleTool"}
+        v_clean, d_clean = eval_settings_absent(tmp, "SampleTool", spec, {})
+        assert v_clean == "PASS", (v_clean, d_clean)
+
+        # C02 catches private Win32 INI calls, private Settings types, and private SaveSettings definitions.
+        (tool_src / "bad_call.cpp").write_text(
+            'void f() { WritePrivateProfileStringW(L"S", L"K", L"V", L"a.ini"); }\n',
+            encoding="utf-8",
+        )
+        v_call, d_call = eval_settings_absent(tmp, "SampleTool", spec, {})
+        assert v_call == "FAIL" and "private settings writer call" in d_call and "bad_call.cpp:1" in d_call, (v_call, d_call)
+        (tool_src / "bad_call.cpp").unlink()
+
+        (tool_src / "bad_type.cpp").write_text("class SettingsManager { int x = 0; };\n", encoding="utf-8")
+        v_type, d_type = eval_settings_absent(tmp, "SampleTool", spec, {})
+        assert v_type == "FAIL" and "private settings type" in d_type and "bad_type.cpp:1" in d_type, (v_type, d_type)
+        (tool_src / "bad_type.cpp").unlink()
+
+        (tool_src / "bad_fn.cpp").write_text("void SaveSettings() { int x = 1; (void)x; }\n", encoding="utf-8")
+        v_fn, d_fn = eval_settings_absent(tmp, "SampleTool", spec, {})
+        assert v_fn == "FAIL" and "private settings writer definition" in d_fn and "bad_fn.cpp:1" in d_fn, (v_fn, d_fn)
+        (tool_src / "bad_fn.cpp").unlink()
+
+        # C03 passes on verified fresh-process .ini readback and fails on mismatch, .lng, in-memory, or missing evidence.
+        good_res = {
+            "settings_readback": {
+                "SampleTool": {
+                    "ini_path": "SampleTool.ini",
+                    "fresh_process": True,
+                    "passed": True,
+                    "written": {"Theme": "Dark", "ProcessPriority": 3},
+                    "read_back": {"Theme": "Dark", "ProcessPriority": 3},
+                }
+            }
+        }
+        v_ok, d_ok = eval_settings_readback(tmp, "SampleTool", spec, good_res)
+        assert v_ok == "PASS" and "SampleTool.ini" in d_ok, (v_ok, d_ok)
+
+        v_miss, _ = eval_settings_readback(tmp, "SampleTool", spec, {})
+        assert v_miss == "FAIL"
+
+        bad_lng = {
+            "settings_readback": {
+                "ini_path": "SampleTool.lng",
+                "fresh_process": True,
+                "passed": True,
+                "written": {"Theme": "Dark"},
+                "read_back": {"Theme": "Dark"},
+            }
+        }
+        v_lng, d_lng = eval_settings_readback(tmp, "SampleTool", spec, bad_lng)
+        assert v_lng == "FAIL" and ".ini" in d_lng, (v_lng, d_lng)
+
+        bad_mem = {
+            "settings_readback": {
+                "ini_path": "SampleTool.ini",
+                "fresh_process": False,
+                "passed": True,
+                "written": {"Theme": "Dark"},
+                "read_back": {"Theme": "Dark"},
+            }
+        }
+        v_mem, d_mem = eval_settings_readback(tmp, "SampleTool", spec, bad_mem)
+        assert v_mem == "FAIL" and "fresh process" in d_mem, (v_mem, d_mem)
+
+        bad_val = {
+            "settings_readback": {
+                "ini_path": "SampleTool.ini",
+                "fresh_process": True,
+                "passed": True,
+                "written": {"Theme": "Dark"},
+                "read_back": {"Theme": "System"},
+            }
+        }
+        v_val, d_val = eval_settings_readback(tmp, "SampleTool", spec, bad_val)
+        assert v_val == "FAIL" and "mismatch" in d_val, (v_val, d_val)
+
+    case("C02 and C03 settings evaluators pass clean evidence and fail violations", c02_and_c03_settings_evaluators)
 
     for d in scratch:
         shutil.rmtree(d, ignore_errors=True)

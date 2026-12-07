@@ -8,9 +8,10 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 set(RESOLUTEFRAMEWORK_SOURCES
     src/app.cpp
+    src/settings.cpp
 )
 
 add_library(ResoluteFramework_static STATIC ${RESOLUTEFRAMEWORK_SOURCES})
 resolute_set_warnings(ResoluteFramework_static)
 target_include_directories(ResoluteFramework_static PUBLIC include)
-target_link_libraries(ResoluteFramework_static PUBLIC ResoluteUI_static)
+target_link_libraries(ResoluteFramework_static PUBLIC ResoluteUI_static psapi shell32 ole32 advapi32)

@@ -1,11 +1,13 @@
 #pragma once
 
+#include <resolute/framework/settings.h>
 #include <resolute/framework/tool_descriptor.h>
 
 #include <windows.h>
 
 #include <filesystem>
 #include <functional>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -29,19 +31,6 @@ enum class ShutdownReason {
     Normal,
     EndSession,
     ForcedClose,
-};
-
-enum class PersistStatus {
-    Ok,
-    WriteRefused,
-    ReadBackFailed,
-};
-
-struct PersistResult {
-    PersistStatus status = PersistStatus::Ok;
-    std::wstring detail;
-
-    [[nodiscard]] bool Ok() const noexcept { return status == PersistStatus::Ok; }
 };
 
 enum class CloseFailureAction {
@@ -79,6 +68,16 @@ struct AppHooks {
     std::function<void(ShutdownReason)> flushLog;
     std::function<void(ShutdownReason)> releaseResources;
     std::function<void(LifecycleStep)> onStep;
+    // Shared settings, priority, and memory-trim configuration (D05 T01 s2).
+    // Used automatically by Application when loadConfiguration / persistConfiguration
+    // hooks are not overridden.
+    SettingsEnvironment settingsEnv;
+    SettingsIoHooks settingsIoHooks;
+    PriorityHooks priorityHooks;
+    MemoryTrimHooks memoryTrimHooks;
+    std::function<void(const std::wstring&)> onStartupError;
+    // Delivered immediately after InitLogging succeeds (explicit s3 logging handoff).
+    std::function<void(const std::wstring&)> onStartupLog;
 };
 
 class Application {
@@ -109,8 +108,13 @@ public:
     void HandleEndSession(bool sessionEnding);
     void RequestForcedClose();
 
-    // Dispatches WM_QUERYENDSESSION and WM_ENDSESSION for a tool's main window.
+    // Dispatches WM_QUERYENDSESSION, WM_ENDSESSION, and WM_TIMER (memory trim) for a tool's main window.
+    static constexpr UINT_PTR kMemoryTrimTimerId = 0x52554901u;
     static LRESULT HandleSessionMessage(Application* app, UINT msg, WPARAM wp, LPARAM lp, bool& handled);
+    static bool HandleTimerMessage(Application* app, WPARAM timerId);
+
+    void ApplyMemoryTrimConfig(const MemoryTrimConfig& cfg);
+    void StopMemoryTrimTimer();
 
     [[nodiscard]] const ToolDescriptor& Descriptor() const noexcept { return m_descriptor; }
     [[nodiscard]] const AppPaths& Paths() const noexcept { return m_paths; }
@@ -118,10 +122,20 @@ public:
     [[nodiscard]] bool IsShutDown() const noexcept { return m_shutDown; }
     [[nodiscard]] ShutdownReason LastShutdownReason() const noexcept { return m_shutdownReason; }
     [[nodiscard]] const std::vector<LifecycleStep>& ExecutedSteps() const noexcept { return m_steps; }
+    [[nodiscard]] Settings* AppSettings() noexcept { return m_settings.get(); }
+    [[nodiscard]] const Settings* AppSettings() const noexcept { return m_settings.get(); }
+    [[nodiscard]] const PriorityState& StartupPriorityState() const noexcept { return m_priorityState; }
+    [[nodiscard]] const MemoryTrimConfig& CurrentMemoryTrimConfig() const noexcept { return m_memoryTrimConfig; }
+    [[nodiscard]] bool IsMemoryTrimTimerActive() const noexcept { return m_memoryTrimTimerActive; }
+    [[nodiscard]] const std::wstring& StartupError() const noexcept { return m_startupError; }
+    [[nodiscard]] const std::vector<std::wstring>& PendingStartupLogs() const noexcept { return m_pendingStartupLogs; }
 
 private:
     void RecordStep(LifecycleStep step);
     bool DefaultResolveWorkingDirs(AppPaths& paths) const;
+    bool DefaultLoadConfiguration();
+    PersistResult DefaultPersistConfiguration();
+    void StartMemoryTrimTimer();
     int DefaultRunMessageLoop(HWND hwnd) const;
     void PerformShutdown(ShutdownReason reason);
     void FinishShutdown(ShutdownReason reason);
@@ -129,6 +143,12 @@ private:
     ToolDescriptor m_descriptor;
     AppHooks m_hooks;
     AppPaths m_paths;
+    std::unique_ptr<Settings> m_settings;
+    PriorityState m_priorityState;
+    MemoryTrimConfig m_memoryTrimConfig;
+    bool m_memoryTrimTimerActive = false;
+    std::wstring m_startupError;
+    std::vector<std::wstring> m_pendingStartupLogs;
     HWND m_mainWindow = nullptr;
     bool m_configLoaded = false;
     bool m_loggingReady = false;

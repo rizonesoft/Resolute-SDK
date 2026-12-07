@@ -112,10 +112,79 @@ void Application::RecordStep(LifecycleStep step) {
 }
 
 bool Application::DefaultResolveWorkingDirs(AppPaths& paths) const {
-    paths.executableDir = QueryExecutableDirectory();
+    paths.executableDir = m_hooks.settingsEnv.executableDir.empty()
+                              ? QueryExecutableDirectory()
+                              : m_hooks.settingsEnv.executableDir;
     paths.workingDir = paths.executableDir;
     paths.dataDir = paths.executableDir / m_descriptor.shortName;
     return !paths.executableDir.empty();
+}
+
+bool Application::DefaultLoadConfiguration() {
+    m_startupError.clear();
+    m_pendingStartupLogs.clear();
+    SettingsEnvironment env = m_hooks.settingsEnv;
+    if (env.executableDir.empty()) {
+        env.executableDir = m_paths.executableDir;
+    }
+    m_settings = std::make_unique<Settings>(m_descriptor, std::move(env), m_hooks.settingsIoHooks);
+    if (!m_settings->Load(&m_startupError)) {
+        if (m_hooks.onStartupError) {
+            m_hooks.onStartupError(m_startupError);
+        }
+        return false;
+    }
+    m_paths.dataDir = m_settings->Resolution().dataDir;
+    if (!m_settings->Resolution().startupLogLine.empty()) {
+        m_pendingStartupLogs.push_back(m_settings->Resolution().startupLogLine);
+    }
+    if (m_settings->Migration().migrated && !m_settings->Migration().logLine.empty()) {
+        m_pendingStartupLogs.push_back(m_settings->Migration().logLine);
+    }
+    m_priorityState = ApplyStartupPriority(*m_settings, m_hooks.priorityHooks);
+    m_memoryTrimConfig = ReadMemoryTrimConfig(*m_settings);
+    return true;
+}
+
+PersistResult Application::DefaultPersistConfiguration() {
+    if (!m_settings) {
+        return PersistResult{PersistStatus::Ok, {}};
+    }
+    if (!m_settings->IsDirty() && !m_settings->HasUnconfirmedSave()) {
+        return PersistResult{PersistStatus::Ok, {}};
+    }
+    return m_settings->Save().ToPersistResult();
+}
+
+void Application::StartMemoryTrimTimer() {
+    StopMemoryTrimTimer();
+    if (!m_memoryTrimConfig.reduceMemory || !m_mainWindow || !IsWindow(m_mainWindow)) {
+        return;
+    }
+    const UINT interval = (m_memoryTrimConfig.reduceEveryMs > 0) ? m_memoryTrimConfig.reduceEveryMs : 300u;
+    if (SetTimer(m_mainWindow, kMemoryTrimTimerId, interval, nullptr) != 0) {
+        m_memoryTrimTimerActive = true;
+    }
+}
+
+void Application::ApplyMemoryTrimConfig(const MemoryTrimConfig& cfg) {
+    m_memoryTrimConfig = cfg;
+    if (m_shutDown) {
+        StopMemoryTrimTimer();
+        return;
+    }
+    if (m_memoryTrimConfig.reduceMemory) {
+        StartMemoryTrimTimer();
+    } else {
+        StopMemoryTrimTimer();
+    }
+}
+
+void Application::StopMemoryTrimTimer() {
+    if (m_memoryTrimTimerActive && m_mainWindow && IsWindow(m_mainWindow)) {
+        KillTimer(m_mainWindow, kMemoryTrimTimerId);
+    }
+    m_memoryTrimTimerActive = false;
 }
 
 int Application::DefaultRunMessageLoop(HWND hwnd) const {
@@ -166,14 +235,14 @@ int Application::Run() {
     RecordStep(LifecycleStep::LoadConfiguration);
     const bool cfgOk = m_hooks.loadConfiguration
                            ? m_hooks.loadConfiguration(m_descriptor, m_paths)
-                           : true;
+                           : DefaultLoadConfiguration();
     if (!cfgOk) {
         PerformShutdown(ShutdownReason::ForcedClose);
         return 1;
     }
     m_configLoaded = true;
 
-    // 3. Initialize logging.
+    // 3. Initialize logging, then deliver buffered startup settings/migration lines (s3 handoff).
     RecordStep(LifecycleStep::InitLogging);
     const bool logOk = m_hooks.initLogging
                            ? m_hooks.initLogging(m_descriptor, m_paths)
@@ -183,6 +252,11 @@ int Application::Run() {
         return 1;
     }
     m_loggingReady = true;
+    if (m_hooks.onStartupLog) {
+        for (const auto& entry : m_pendingStartupLogs) {
+            m_hooks.onStartupLog(entry);
+        }
+    }
 
     // 4. Resolve language.
     RecordStep(LifecycleStep::ResolveLanguage);
@@ -204,6 +278,9 @@ int Application::Run() {
     if (!m_mainWindow) {
         PerformShutdown(ShutdownReason::ForcedClose);
         return 1;
+    }
+    if (m_settings && m_memoryTrimConfig.reduceMemory) {
+        StartMemoryTrimTimer();
     }
 
     // 6. Run message loop.
@@ -228,11 +305,14 @@ int Application::Run() {
 bool Application::RequestNormalClose() {
     if (m_shutDown) return true;
 
-    if (m_configLoaded && m_hooks.persistConfiguration) {
+    const bool hasPersister = static_cast<bool>(m_hooks.persistConfiguration) || static_cast<bool>(m_settings);
+    if (m_configLoaded && hasPersister) {
         for (;;) {
             if (m_shutDown) return true;
             RecordStep(LifecycleStep::PersistConfiguration);
-            const PersistResult res = m_hooks.persistConfiguration(ShutdownReason::Normal);
+            const PersistResult res = m_hooks.persistConfiguration
+                                          ? m_hooks.persistConfiguration(ShutdownReason::Normal)
+                                          : DefaultPersistConfiguration();
             if (res.Ok()) {
                 break;
             }
@@ -280,8 +360,11 @@ void Application::PerformShutdown(ShutdownReason reason) {
 
     if (m_configLoaded) {
         RecordStep(LifecycleStep::PersistConfiguration);
-        if (m_hooks.persistConfiguration) {
-            const PersistResult res = m_hooks.persistConfiguration(reason);
+        const bool hasPersister = static_cast<bool>(m_hooks.persistConfiguration) || static_cast<bool>(m_settings);
+        if (hasPersister) {
+            const PersistResult res = m_hooks.persistConfiguration
+                                          ? m_hooks.persistConfiguration(reason)
+                                          : DefaultPersistConfiguration();
             if (!res.Ok() && m_hooks.logCloseFailure) {
                 const std::wstring prefix = (res.status == PersistStatus::ReadBackFailed)
                                                 ? L"Settings read-back failed on shutdown: "
@@ -298,6 +381,8 @@ void Application::FinishShutdown(ShutdownReason reason) {
     if (m_shutDown) return;
     m_shutDown = true;
     m_shutdownReason = reason;
+
+    StopMemoryTrimTimer();
 
     if (m_loggingReady) {
         RecordStep(LifecycleStep::FlushLog);
@@ -325,8 +410,23 @@ LRESULT Application::HandleSessionMessage(Application* app, UINT msg, WPARAM wp,
         }
         return 0;
     }
+    if (msg == WM_TIMER && HandleTimerMessage(app, wp)) {
+        handled = true;
+        return 0;
+    }
     handled = false;
     return 0;
+}
+
+bool Application::HandleTimerMessage(Application* app, WPARAM timerId) {
+    if (!app || timerId != kMemoryTrimTimerId) {
+        return false;
+    }
+    if (app->m_shutDown || !app->m_memoryTrimTimerActive || !app->m_memoryTrimConfig.reduceMemory) {
+        return true;
+    }
+    (void)EvaluateMemoryTrimOnce(app->m_memoryTrimConfig, app->m_hooks.memoryTrimHooks);
+    return true;
 }
 
 }  // namespace rui::fw

@@ -1,0 +1,9 @@
+; Legacy AutoIt D1 settings-in-.lng fixture (MIT test fixture for D05 T01 s2)
+[SampleTool]
+LoggingEnabled=1
+LoggingStorageSize=10485760
+ProcessPriority=4
+SaveRealtime=0
+ReduceMemory=0
+Language=de
+CustomLegacyFlag=migrated-ok

@@ -116,3 +116,25 @@ Nothing is ever signed with that test certificate.
 | Tool identity (names, version, URLs, icon) | Consumer tool | Passed once as `rui::fw::ToolDescriptor` |
 | Domain UI pages and tool-specific logic | Consumer tool | Wired into framework window and hooks |
 
+## 4. Settings storage and location decisions (`D05 T01 §2`)
+
+### Local over Roaming (`%LOCALAPPDATA%\Rizonesoft\<Tool>\`)
+
+Installed tools store `<Tool>.ini` under `%LOCALAPPDATA%\Rizonesoft\<Tool>\` (`FOLDERID_LocalAppData`), never `%APPDATA%` (Roaming). Resolute utilities record machine-specific settings (per-monitor window placement, process priority, local log paths and caps, memory-trim intervals) that must not roam across different hardware or displays. The cost of changing this choice is one constant (`FOLDERID_LocalAppData` in `framework/src/settings.cpp`).
+
+### INI over JSON, TOML, the Registry, or a Packaged Store
+
+Settings stay in a plain `.ini` file read and written solely by `rui::fw::Settings` (`framework/src/settings.cpp`):
+
+- **AutoIt readback parity:** Every existing Resolute AutoIt tool wrote `[<Tool>]` INI files; keeping INI lets upgraded users keep their existing settings untouched and read back identically without conversion loss.
+- **Portable file beside the executable:** A portable copy carries `<Tool>.ini` beside `<Tool>.exe` (checked first by the 4-rule mode resolver) and requires zero registry writes or MSIX/packaged-store registration.
+- **Human editability:** Support staff and power users can inspect and edit `<Tool>.ini` in any text editor, and unedited keys/comments are preserved across saves.
+- **Dependency-free:** The atomic INI parser/writer uses only C++23 and Win32 (`CreateFileW`, `FlushFileBuffers`, `MoveFileExW`, `ReadFile`), adding zero third-party libraries and zero runtime DLLs.
+- **Boundary for structured per-tool data:** INI holds flat scalar preferences only. Structured or tabular per-tool data (datasets, repair catalogs, transcripts, restore records) lives in dedicated data files rather than settings.
+- **Cost of changing format later:** Moving to JSON or TOML later would require adding a dependency (or parser), writing a one-way `.ini` -> new-format migrator that preserves the legacy `.ini` on failure, and breaking direct readback parity with AutoIt installs.
+
+### Startup logging handoff (`§3`) and memory-trim timer ownership
+
+`Application::Run()` loads configuration before `InitLogging`, buffers the mode/path/deciding-rule line and any legacy `.lng` migration line in `PendingStartupLogs()`, and delivers them to `AppHooks::onStartupLog` immediately after `InitLogging` succeeds (where `D05 T01 §3` binds the shared `Logger`). `Application` owns the Win32 `WM_TIMER` (`kMemoryTrimTimerId`) for `ReduceMemory` / `ReduceEveryMill` (300 ms default) / `MinSysMemoryPerc` (80% default), stopping it on disable and during `FinishShutdown()`.
+
+
