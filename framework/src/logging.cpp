@@ -1,6 +1,9 @@
 #include <resolute/framework/logging.h>
 
+#include <objbase.h>
+
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cwctype>
 #include <fstream>
@@ -76,6 +79,38 @@ std::wstring EscapeQuotedField(std::wstring_view text) {
         out.push_back(ch);
     }
     return out;
+}
+
+std::wstring GenerateSessionId() {
+    GUID guid{};
+    if (SUCCEEDED(CoCreateGuid(&guid))) {
+        wchar_t buf[40]{};
+        std::swprintf(
+            buf, std::size(buf),
+            L"%08lx-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+            static_cast<unsigned long>(guid.Data1),
+            static_cast<unsigned>(guid.Data2),
+            static_cast<unsigned>(guid.Data3),
+            static_cast<unsigned>(guid.Data4[0]),
+            static_cast<unsigned>(guid.Data4[1]),
+            static_cast<unsigned>(guid.Data4[2]),
+            static_cast<unsigned>(guid.Data4[3]),
+            static_cast<unsigned>(guid.Data4[4]),
+            static_cast<unsigned>(guid.Data4[5]),
+            static_cast<unsigned>(guid.Data4[6]),
+            static_cast<unsigned>(guid.Data4[7]));
+        return std::wstring(buf);
+    }
+    static std::atomic<uint64_t> seq{1};
+    LARGE_INTEGER qpc{};
+    QueryPerformanceCounter(&qpc);
+    wchar_t buf[64]{};
+    std::swprintf(
+        buf, std::size(buf), L"%lu-%llx-%llu",
+        static_cast<unsigned long>(GetCurrentProcessId()),
+        static_cast<unsigned long long>(qpc.QuadPart),
+        static_cast<unsigned long long>(seq.fetch_add(1, std::memory_order_relaxed)));
+    return std::wstring(buf);
 }
 
 HANDLE DefaultOpenForAppend(const std::filesystem::path& path, DWORD& winErr) {
@@ -216,7 +251,8 @@ Logger::Logger(
     : m_descriptor(std::move(descriptor)),
       m_resolution(ResolveLogDirectory(m_descriptor, settingsResolution)),
       m_ioHooks(std::move(ioHooks)),
-      m_prefixLookup(std::move(prefixLookup)) {}
+      m_prefixLookup(std::move(prefixLookup)),
+      m_sessionId(GenerateSessionId()) {}
 
 Logger::~Logger() {
     Close();
@@ -592,7 +628,8 @@ bool Logger::LogAction(
     std::wstring_view target,
     LogLevel level,
     std::wstring_view detail) {
-    std::wstring msg = L"ACTION=\"" + EscapeQuotedField(action) + L"\" TARGET=\"" + EscapeQuotedField(target) + L"\"";
+    std::wstring msg = L"ACTION=\"" + EscapeQuotedField(action) + L"\" TARGET=\"" + EscapeQuotedField(target) +
+                       L"\" SESSION=\"" + EscapeQuotedField(m_sessionId) + L"\"";
     if (!detail.empty()) {
         msg.append(L" | ");
         msg.append(SanitizeSingleLine(detail));

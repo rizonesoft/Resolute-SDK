@@ -2560,7 +2560,7 @@ def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tupl
 _C05_ACTION_LINE_RE = re.compile(
     r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} : '
     r'(?:(?:Success|Warning|Error|Finished): )?'
-    r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)"(?: \| .*)?$'
+    r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)" SESSION="((?:\\.|[^"\\])+)"(?: \| .*)?$'
 )
 
 
@@ -2581,17 +2581,13 @@ def _reconcile_c05_log_dir(
     tool: str,
     expected: dict[tuple[str, str], int],
     *,
-    pre_run_active_lines: list[str] | None = None,
-    pre_run_rotated_lines: list[str] | None = None,
-    rotated_during_run: bool | None = None,
+    session_id: str | None = None,
 ) -> tuple[str, str]:
     """Reconcile expected `(action, target)` counts against anchored LogAction lines across
     rotated `<tool>.<digits>.log` siblings and active `<tool>.log`.
-    When baseline parameters are None (C05's own fresh `mkdtemp()` probes), all lines belong
-    to the run. When reconciling submitted `result["logging_actions"]`, requires explicit
-    `pre_run_active_lines`, `pre_run_rotated_lines`, and `rotated_during_run` so both distinct
-    and byte-identical archive replacements are unambiguous while unchanged prior archives
-    can never certify an omitted action."""
+    When `session_id` is provided (required for submitted `result["logging_actions"]`), only
+    lines stamped with `SESSION="<session_id>"` are counted, eliminating prior-run attribution
+    and identical-content archive replacement ambiguity by construction."""
     log_path = log_dir / f"{tool}.log"
     if not log_path.is_file():
         return ("FAIL", f"log file does not exist: {log_path}")
@@ -2607,50 +2603,24 @@ def _reconcile_c05_log_dir(
         return ("FAIL", f"could not list log directory {log_dir}: {exc}")
     rotated_pairs.sort(key=lambda pair: pair[0], reverse=True)
 
-    active_lines, err = _read_nonempty_lines(log_path)
-    if active_lines is None:
-        return ("FAIL", err)
-
-    rotated_lines_list: list[list[str]] = []
+    run_lines: list[str] = []
     for _, rp in rotated_pairs:
         rlines, rerr = _read_nonempty_lines(rp)
         if rlines is None:
             return ("FAIL", rerr)
-        rotated_lines_list.append(rlines)
-
-    if pre_run_active_lines is None and pre_run_rotated_lines is None and rotated_during_run is None:
-        run_lines: list[str] = []
-        for rl in rotated_lines_list:
-            run_lines.extend(rl)
-        run_lines.extend(active_lines)
-    else:
-        if pre_run_active_lines is None or pre_run_rotated_lines is None or rotated_during_run is None:
-            return (
-                "FAIL",
-                "logging_actions must declare pre_run_active_lines, pre_run_rotated_lines, and rotated_during_run",
-            )
-        pre_active = [ln.strip() for ln in pre_run_active_lines if ln.strip()]
-        pre_rotated = [ln.strip() for ln in pre_run_rotated_lines if ln.strip()]
-        post_rotated_flat: list[str] = []
-        for rl in rotated_lines_list:
-            post_rotated_flat.extend(rl)
-        if not rotated_during_run:
-            if post_rotated_flat != pre_rotated:
-                return ("FAIL", "rotated archive changed when rotated_during_run=false")
-            if len(active_lines) < len(pre_active) or active_lines[:len(pre_active)] != pre_active:
-                return ("FAIL", "active log does not start with declared pre_run_active_lines")
-            run_lines = active_lines[len(pre_active):]
-        else:
-            if len(rotated_lines_list) != 1:
-                return ("FAIL", f"expected 1 rotated archive when rotated_during_run=true, found {len(rotated_lines_list)}")
-            if len(rotated_lines_list[0]) < len(pre_active) or rotated_lines_list[0][:len(pre_active)] != pre_active:
-                return ("FAIL", "rotated archive does not start with declared pre_run_active_lines")
-            run_lines = rotated_lines_list[0][len(pre_active):] + active_lines
+        run_lines.extend(rlines)
+    active_lines, err = _read_nonempty_lines(log_path)
+    if active_lines is None:
+        return ("FAIL", err)
+    run_lines.extend(active_lines)
 
     actual: dict[tuple[str, str], int] = {}
     for line in run_lines:
         m = _C05_ACTION_LINE_RE.match(line)
         if m:
+            line_session = _unescape_c05_field(m.group(3))
+            if session_id is not None and line_session != session_id:
+                continue
             pair = (_unescape_c05_field(m.group(1)), _unescape_c05_field(m.group(2)))
             actual[pair] = actual.get(pair, 0) + 1
 
@@ -2666,11 +2636,11 @@ def _reconcile_c05_log_dir(
 
 
 def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
-    """C05 (count): (1) drive the consumer executable live in a fresh C05-owned `mkdtemp()`
-    directory requiring forced-termination exit 42, leading-space and Windows-space UUID targets,
-    and real live rotation into `<tool>.1.log`; AND (2) reconcile the submitted real driven
-    operations in `result["logging_actions"]` 1:1 against the on-disk log directory using
-    explicit `pre_run_active_lines`, `pre_run_rotated_lines`, and `rotated_during_run`."""
+    """C05 (count): (1) reconcile the submitted real driven operations in `result["logging_actions"]`
+    against `<tool>.log` (rejecting other tools' logs) filtered strictly to the run's unique
+    `SESSION="<session_id>"` stamped by `Logger::LogAction`; AND (2) drive the consumer executable
+    live in a fresh C05-owned `mkdtemp()` directory requiring forced-termination exit 42,
+    leading-space and Windows-space UUID targets, and real live rotation into `<tool>.1.log`."""
     import uuid as _uuid
 
     exe_rel = spec.get("exe")
@@ -2695,6 +2665,15 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
     sub_log_path = Path(log_path_raw)
     if not sub_log_path.is_absolute():
         sub_log_path = root / sub_log_path
+    if sub_log_path.name.lower() != f"{tool.lower()}.log":
+        return (
+            "FAIL",
+            f"logging_actions.log_path {log_path_raw!r} does not match tool {tool!r} (expected {tool}.log)",
+        )
+
+    session_id = rec.get("session_id")
+    if not isinstance(session_id, str) or not session_id.strip():
+        return ("FAIL", "logging_actions.session_id must be a non-empty string matching the run's Logger::SessionId()")
 
     driven = rec.get("driven_actions")
     if not isinstance(driven, list) or not driven:
@@ -2710,23 +2689,11 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         pair = (act, tgt)
         sub_expected[pair] = sub_expected.get(pair, 0) + 1
 
-    pre_active = rec.get("pre_run_active_lines")
-    pre_rotated = rec.get("pre_run_rotated_lines")
-    rot_flag = rec.get("rotated_during_run")
-    if not isinstance(pre_active, list) or not all(isinstance(x, str) for x in pre_active):
-        return ("FAIL", "logging_actions.pre_run_active_lines must be a list of strings")
-    if not isinstance(pre_rotated, list) or not all(isinstance(x, str) for x in pre_rotated):
-        return ("FAIL", "logging_actions.pre_run_rotated_lines must be a list of strings")
-    if not isinstance(rot_flag, bool):
-        return ("FAIL", "logging_actions.rotated_during_run must be a boolean")
-
     v_sub, d_sub = _reconcile_c05_log_dir(
         sub_log_path.parent,
-        sub_log_path.stem,
+        tool,
         sub_expected,
-        pre_run_active_lines=pre_active,
-        pre_run_rotated_lines=pre_rotated,
-        rotated_during_run=rot_flag,
+        session_id=session_id,
     )
     if v_sub != "PASS":
         return ("FAIL", f"driven actions reconciliation failed: {d_sub}")
@@ -4724,25 +4691,22 @@ def self_test() -> int:
         )
         assert v5_nosub == "FAIL" and "missing logging_actions" in d5_nosub, (v5_nosub, d5_nosub)
 
-        # 4b. Persistent directory: distinct archive replaced by rotation + both real driven actions logged -> PASS!
-        old_archive = '2026-12-06 08:00:00 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | yesterday'
-        prior_active = '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | prior'
+        # 4b. Persistent directory: distinct or same-second archive replaced by rotation + both current-session
+        # driven actions logged -> PASS! Prior session's records are ignored by SESSION ID.
         rot_file.write_text(
-            prior_active + "\n"
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | run2\n',
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior" | prior\n'
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-run2" | run2\n',
             encoding="utf-8",
         )
         log_file.write_text(
-            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" | run2\n',
+            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-run2" | run2\n',
             encoding="utf-8",
         )
-        sub_distinct = {
+        sub_run2 = {
             "logging_actions": {
                 "SampleTool": {
                     "log_path": "Logs/SampleTool.log",
-                    "pre_run_active_lines": [prior_active],
-                    "pre_run_rotated_lines": [old_archive],
-                    "rotated_during_run": True,
+                    "session_id": "sess-run2",
                     "driven_actions": [
                         {"action": "scan", "target": r"C:\Program Files\App"},
                         {"action": "flush-dns", "target": "resolver-cache"},
@@ -4751,44 +4715,32 @@ def self_test() -> int:
             }
         }
         v5_live, d5_live = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_distinct
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_run2
         )
         assert v5_live == "PASS", (v5_live, d5_live)
 
-        # 4c. Byte-identical archive replacement within 1s (pre_active=[] + rotated_during_run=True) -> PASS!
-        ident_line = '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | same-sec'
-        rot_file.write_text(ident_line + "\n", encoding="utf-8")
-        log_file.write_text(
-            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" | run2\n',
+        # 4c. Prior-session archive record (even in the same second) MUST NOT certify an omitted current-session action.
+        rot_file.write_text(
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior" | prior\n',
             encoding="utf-8",
         )
-        sub_ident_rot = {
-            "logging_actions": {
-                "SampleTool": {
-                    "log_path": "Logs/SampleTool.log",
-                    "pre_run_active_lines": [],
-                    "pre_run_rotated_lines": [ident_line],
-                    "rotated_during_run": True,
-                    "driven_actions": [
-                        {"action": "scan", "target": r"C:\Program Files\App"},
-                        {"action": "flush-dns", "target": "resolver-cache"},
-                    ],
-                }
-            }
-        }
-        v5_ident, d5_ident = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_ident_rot
+        v5_stale, d5_stale = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_run2
         )
-        assert v5_ident == "PASS", (v5_ident, d5_ident)
+        assert v5_stale == "FAIL" and "expected 1, found 0" in d5_stale, (v5_stale, d5_stale)
 
-        # 4d. Non-rotating run (rotated_during_run=False) with unchanged prior archive MUST FAIL when scan omitted.
-        sub_no_rot = {
+        # 4d. Another tool's log path (OtherTool.log) MUST BE REJECTED even if it contains matching session lines.
+        other_log = log_dir / "OtherTool.log"
+        other_log.write_text(
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-run2"\n'
+            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-run2"\n',
+            encoding="utf-8",
+        )
+        sub_other = {
             "logging_actions": {
                 "SampleTool": {
-                    "log_path": "Logs/SampleTool.log",
-                    "pre_run_active_lines": [],
-                    "pre_run_rotated_lines": [ident_line],
-                    "rotated_during_run": False,
+                    "log_path": "Logs/OtherTool.log",
+                    "session_id": "sess-run2",
                     "driven_actions": [
                         {"action": "scan", "target": r"C:\Program Files\App"},
                         {"action": "flush-dns", "target": "resolver-cache"},
@@ -4796,12 +4748,17 @@ def self_test() -> int:
                 }
             }
         }
-        v5_norot, d5_norot = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_no_rot
+        v5_other, d5_other = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_other
         )
-        assert v5_norot == "FAIL" and "expected 1, found 0" in d5_norot, (v5_norot, d5_norot)
+        assert v5_other == "FAIL" and "does not match tool" in d5_other, (v5_other, d5_other)
+        other_log.unlink()
 
         # 4e. Graceful exit 0 on probe (instead of forced-termination exit 42) -> FAIL.
+        rot_file.write_text(
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-run2" | run2\n',
+            encoding="utf-8",
+        )
         graceful_exe = tmp / "graceful_probe.exe"
         graceful_src = tmp / "graceful_probe.cpp"
         graceful_src.write_text("int main() { return 0; }\n", encoding="utf-8")
@@ -4814,13 +4771,13 @@ def self_test() -> int:
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
         v5_grace, d5_grace = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(graceful_exe)}, sub_ident_rot
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(graceful_exe)}, sub_run2
         )
         assert v5_grace == "FAIL" and "exit 42" in d5_grace, (v5_grace, d5_grace)
 
         # 4f. Missing executable -> clean FAIL.
         v5_noexe, d5_noexe = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, sub_ident_rot
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, sub_run2
         )
         assert v5_noexe == "FAIL" and "does not exist" in d5_noexe, (v5_noexe, d5_noexe)
 
@@ -4828,85 +4785,85 @@ def self_test() -> int:
         # identity, and rotation-spanning missing/duplicate cases on both sides.
         rot_file.unlink()
 
-        # 5a. Spoofed diagnostic text echoing ACTION/TARGET MUST NOT certify a missing LogAction.
+        # 5a. Spoofed diagnostic text echoing ACTION/TARGET/SESSION MUST NOT certify a missing LogAction.
         log_file.write_text(
-            '2026-12-07 09:15:02 : diagnostic echoed ACTION="scan" TARGET="C:\\\\Program Files\\\\App"\n'
-            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" | ok\n',
+            '2026-12-07 09:15:02 : diagnostic echoed ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1"\n'
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | ok\n',
             encoding="utf-8",
         )
-        v5_spoof, d5_spoof = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two)
+        v5_spoof, d5_spoof = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_spoof == "FAIL" and "expected 1, found 0" in d5_spoof, (v5_spoof, d5_spoof)
 
         # 5b. 1 missing + 1 duplicate MUST FAIL (counts cannot cancel out).
         log_file.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | first\n'
-            '2026-12-07 09:15:03 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | duplicate\n',
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | first\n'
+            '2026-12-07 09:15:03 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | duplicate\n',
             encoding="utf-8",
         )
-        v5_dup, d5_dup = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two)
+        v5_dup, d5_dup = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_dup == "FAIL" and "expected 1, found 2" in d5_dup and "expected 1, found 0" in d5_dup, (v5_dup, d5_dup)
 
         # 5c. Exact identity: leading-space filename passes verbatim and fails when trimmed.
         exp_lead = {("scan", " Report.txt"): 1}
-        log_file.write_text('2026-12-07 09:15:02 : ACTION="scan" TARGET=" Report.txt"\n', encoding="utf-8")
-        v5_lead_ok, d5_lead_ok = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_lead)
+        log_file.write_text('2026-12-07 09:15:02 : ACTION="scan" TARGET=" Report.txt" SESSION="s1"\n', encoding="utf-8")
+        v5_lead_ok, d5_lead_ok = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_lead, session_id="s1")
         assert v5_lead_ok == "PASS", (v5_lead_ok, d5_lead_ok)
-        log_file.write_text('2026-12-07 09:15:02 : ACTION="scan" TARGET="Report.txt"\n', encoding="utf-8")
-        v5_lead_bad, d5_lead_bad = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_lead)
+        log_file.write_text('2026-12-07 09:15:02 : ACTION="scan" TARGET="Report.txt" SESSION="s1"\n', encoding="utf-8")
+        v5_lead_bad, d5_lead_bad = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_lead, session_id="s1")
         assert v5_lead_bad == "FAIL", (v5_lead_bad, d5_lead_bad)
 
         # 5d. Rotation-spanning: pass 1:1 across .1.log and .log, fail duplicate/missing on either side.
         rot_file = log_dir / "SampleTool.1.log"
         rot_file.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | pre-rotate\n',
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | pre-rotate\n',
             encoding="utf-8",
         )
         log_file.write_text(
-            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" | post-rotate\n',
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | post-rotate\n',
             encoding="utf-8",
         )
-        v5_rot_ok, d5_rot_ok = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two)
+        v5_rot_ok, d5_rot_ok = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_rot_ok == "PASS", (v5_rot_ok, d5_rot_ok)
 
         # Duplicate in rotated file -> FAIL.
         rot_file.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | first\n'
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | dup\n',
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | first\n'
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | dup\n',
             encoding="utf-8",
         )
-        v5_rot_dup, d5_rot_dup = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two)
+        v5_rot_dup, d5_rot_dup = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_rot_dup == "FAIL" and "expected 1, found 2" in d5_rot_dup, (v5_rot_dup, d5_rot_dup)
 
         # Duplicate on active side -> FAIL.
         rot_file.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | pre-rotate\n',
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | pre-rotate\n',
             encoding="utf-8",
         )
         log_file.write_text(
-            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" | first\n'
-            '2026-12-07 09:15:04 : Success: ACTION="flush-dns" TARGET="resolver-cache" | dup\n',
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | first\n'
+            '2026-12-07 09:15:04 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | dup\n',
             encoding="utf-8",
         )
-        v5_act_dup, d5_act_dup = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two)
+        v5_act_dup, d5_act_dup = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_act_dup == "FAIL" and "expected 1, found 2" in d5_act_dup, (v5_act_dup, d5_act_dup)
 
         # Missing second action on active side while first action stays in rotated file -> FAIL.
         log_file.write_text('2026-12-07 09:15:03 : Routine heartbeat without action\n', encoding="utf-8")
-        v5_miss_active, d5_miss_active = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two)
+        v5_miss_active, d5_miss_active = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_miss_active == "FAIL" and "expected 1, found 0" in d5_miss_active, (v5_miss_active, d5_miss_active)
 
         # Missing first action with active log still present (no rotated sibling) -> FAIL.
         rot_file.unlink()
         log_file.write_text(
-            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" | current run\n',
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | current run\n',
             encoding="utf-8",
         )
-        v5_miss_act, d5_miss_act = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two)
+        v5_miss_act, d5_miss_act = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_miss_act == "FAIL" and "expected 1, found 0" in d5_miss_act, (v5_miss_act, d5_miss_act)
 
         # 6. Missing log file -> clean FAIL.
         log_file.unlink()
-        v5_miss, d5_miss = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two)
+        v5_miss, d5_miss = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_miss == "FAIL" and "does not exist" in d5_miss, (v5_miss, d5_miss)
 
     case("C04 and C05 logging evaluators pass clean evidence and fail violations", c04_and_c05_logging_evaluators)

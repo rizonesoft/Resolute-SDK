@@ -158,6 +158,7 @@ public:
     [[nodiscard]] const LogDirectoryResolution& Resolution() const noexcept { return m_resolution; }
     [[nodiscard]] const std::filesystem::path& ActiveLogPath() const noexcept { return m_resolution.activeLogPath; }
     [[nodiscard]] const std::filesystem::path& LogDirectory() const noexcept { return m_resolution.logDir; }
+    [[nodiscard]] const std::wstring& SessionId() const noexcept { return m_sessionId; }
     [[nodiscard]] bool IsEnabled() const;
     [[nodiscard]] uint64_t MaxStorageBytes() const;
     [[nodiscard]] bool IsWriteFailed() const;
@@ -192,6 +193,7 @@ private:
     LogDirectoryResolution m_resolution;
     LogIoHooks m_ioHooks;
     LogPrefixLookup m_prefixLookup;
+    std::wstring m_sessionId;
 
     mutable std::mutex m_mutex;
     HANDLE m_handle = INVALID_HANDLE_VALUE;

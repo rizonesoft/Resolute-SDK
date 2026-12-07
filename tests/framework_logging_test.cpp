@@ -222,11 +222,22 @@ TEST_CASE("Framework logging: LogAction and child-process TerminateProcess prove
 
     size_t matched = 0;
     for (const auto& line : lines) {
-        if (line.find("ACTION=\"reset-winsock\" TARGET=\"network-stack\"") != std::string::npos) {
+        if (line.find("ACTION=\"reset-winsock\" TARGET=\"network-stack\" SESSION=\"") != std::string::npos) {
             ++matched;
         }
     }
     REQUIRE(matched == 1);
+
+    // Distinct Logger instances always mint distinct non-empty SessionId() values.
+    rui::fw::SettingsResolution res;
+    res.ok = true;
+    res.mode = rui::fw::SettingsMode::Portable;
+    res.dataDir = tmp.Path();
+    rui::fw::Logger a(MakeTool(), res);
+    rui::fw::Logger b(MakeTool(), res);
+    REQUIRE_FALSE(a.SessionId().empty());
+    REQUIRE_FALSE(b.SessionId().empty());
+    REQUIRE(a.SessionId() != b.SessionId());
 }
 
 TEST_CASE("Framework logging: s2 settings live toggle, rotation, and restart read-back", "[framework]") {
