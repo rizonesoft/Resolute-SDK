@@ -318,6 +318,16 @@ $GateSpecs = @(
         Advisory           = $false
     },
     [ordered]@{
+        Name               = 'refdata server self-test'
+        LogFile            = 'gate-refdata-server-selftest.log'
+        Exe                = 'pwsh'
+        Args               = @('-NoProfile', '-File', (Join-Path $RepoRoot 'tools\refdata\server.ps1'), '-SelfTest')
+        SkipOnSkipBuild    = $false
+        ClearUpdateGoldens = $false
+        DetailPattern      = ''
+        Advisory           = $false
+    },
+    [ordered]@{
         Name               = 'smoke self-test'
         LogFile            = 'gate-smoke-selftest.log'
         Exe                = $StdlibPython

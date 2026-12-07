@@ -1301,11 +1301,17 @@ def _phase_file_errors_and_cleanup(t: SelfTestRun) -> None:
     folder.mkdir()
     earlier = folder / "refdata.sql"
     earlier.write_bytes(b"-- an earlier backup\n")
-    (folder / "refdata.sql.partial").mkdir()   # the dump's own file cannot be created there
-    code, out = safe_call(["backup", str(earlier)] + base)
+    user = os.environ.get("USERNAME", "")
+    subprocess.run(["icacls", str(folder), "/deny", f"{user}:(WD,AD)"], capture_output=True, check=False)
+    try:
+        code, out = safe_call(["backup", str(earlier)] + base)
+    finally:
+        subprocess.run(["icacls", str(folder), "/remove:d", user], capture_output=True, check=False)
     checks.check("a backup whose destination cannot be written is refused by name, the earlier backup kept",
                  code == 1 and "backup could not write" in out and str(earlier) in out and "was kept unchanged" in out
-                 and earlier.read_bytes() == b"-- an earlier backup\n", f"exit {code}, said {out.strip()!r}")
+                 and earlier.read_bytes() == b"-- an earlier backup\n"
+                 and not list(folder.glob(f".{earlier.name}.*.partial")),
+                 f"exit {code}, said {out.strip()!r}")
 
     locked = Path(tmp) / "locked.sql"
     locked.write_bytes(b"-- the backup an editor holds open\n")
@@ -1316,7 +1322,8 @@ def _phase_file_errors_and_cleanup(t: SelfTestRun) -> None:
         kernel32.CloseHandle(handle)
     checks.check("a backup over an earlier one held open is refused by name, the earlier one byte-identical and no partial dump left",
                  code == 1 and "backup could not replace" in out and "the new dump was removed" in out
-                 and locked.read_bytes() == b"-- the backup an editor holds open\n" and not locked.with_name("locked.sql.partial").exists(),
+                 and locked.read_bytes() == b"-- the backup an editor holds open\n"
+                 and not list(locked.parent.glob(f".{locked.name}.*.partial")),
                  f"exit {code}, said {out.strip()!r}")
 
     unreadable = Path(tmp) / "unreadable.sql"
@@ -1685,7 +1692,7 @@ def _phase_force_list_and_timeout(t: SelfTestRun) -> None:
         _end_tree(locker)
     checks.check("a backup whose dump outlasts its time is ended and refused by name, no partial dump left and the earlier backup kept",
                  locked and "did not finish within 2s" in said and "the partial dump was removed" in said
-                 and not slow.with_name("slow.sql.partial").exists() and slow.read_bytes() == b"-- an earlier backup\n",
+                 and not list(slow.parent.glob(f".{slow.name}.*.partial")) and slow.read_bytes() == b"-- an earlier backup\n",
                  f"lock held {locked}; said {said!r}")
 
 
