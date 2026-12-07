@@ -1523,15 +1523,21 @@ def _split_compile_args(text: str) -> list[str]:
     shell32.CommandLineToArgvW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
     shell32.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
     kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
-    argc = ctypes.c_int(0)
-    # Prefix a dummy argv[0] so Windows parses every token in `stripped` with argument rules.
-    argv_ptr = shell32.CommandLineToArgvW("c01 " + stripped, ctypes.byref(argc))
-    if not argv_ptr:
-        raise Refusal("C01 failed to parse Windows compile command line")
-    try:
-        return [argv_ptr[i] for i in range(1, argc.value)]
-    finally:
-        kernel32.LocalFree(argv_ptr)
+    result: list[str] = []
+    for line in text.splitlines():
+        line_stripped = line.strip()
+        if not line_stripped:
+            continue
+        argc = ctypes.c_int(0)
+        # Prefix a dummy argv[0] so Windows parses every token in `line_stripped` with argument rules.
+        argv_ptr = shell32.CommandLineToArgvW("c01 " + line_stripped, ctypes.byref(argc))
+        if not argv_ptr:
+            raise Refusal("C01 failed to parse Windows compile command line")
+        try:
+            result.extend(argv_ptr[i] for i in range(1, argc.value))
+        finally:
+            kernel32.LocalFree(argv_ptr)
+    return result
 
 
 def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path | None]:
@@ -3067,7 +3073,7 @@ def self_test() -> int:
         gen_inc.mkdir(parents=True)
         (gen_inc / "features.h").write_text("#define CONSUMER_FEATURE_LOG 1\n", encoding="utf-8")
         (bdir / "flags.rsp").write_text(
-            '-I"generated config" -include features.h -DUSE_SHARED_LOGGER=1\n',
+            '-I"generated config"\n-include features.h\n-DUSE_SHARED_LOGGER=1\n',
             encoding="utf-8",
         )
         (tool_src / "log_macros.h").write_text(
