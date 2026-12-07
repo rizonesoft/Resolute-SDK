@@ -2310,7 +2310,10 @@ def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> t
 
         # Negative proof 2: deleting <Tool>.ini must cause a fresh reader process to exit with
         # the designated clean-refusal status (12), never exit 0, crash, or timeout (-1).
-        ini_file.unlink()
+        try:
+            ini_file.unlink()
+        except OSError as exc:
+            return ("FAIL", f"could not remove {ini_file} for missing-file probe: {exc}")
         rc3, out3 = _run_c03_child([str(exe_path), "--verify-setting", str(tmp_run), "C03Probe", nonce], tmp_run)
         if rc3 != 12:
             return (
