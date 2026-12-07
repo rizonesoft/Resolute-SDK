@@ -1468,6 +1468,11 @@ def _strip_cpp_comments_and_strings_preserve_lines(text: str) -> str:
                     out.append("\n" * chunk.count("\n") + " ")
                     i = end_pos + len(end_seq)
                     continue
+        # C++14 numeric digit separator (e.g. 1'000, 0xFF'FF): not a character literal.
+        if ch == "'" and i > 0 and i + 1 < n and text[i - 1].isalnum() and text[i + 1].isalnum():
+            out.append(ch)
+            i += 1
+            continue
         # Double-quoted string literal or single-quoted char literal
         if ch in ('"', "'"):
             quote = ch
@@ -2763,9 +2768,27 @@ def self_test() -> int:
         v_url, d_url = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_url == "FAIL" and "private Donate surface" in d_url and "url_call.cpp:1" in d_url, (v_url, d_url)
         (tool_src / "url_call.cpp").unlink()
-        # Multiline call inside tool-owned framework/ subdir must be caught with exact line number.
+        # C++14 digit separator before a prohibited call on the same line must not hide the call.
+        (tool_src / "digit_sep.cpp").write_text(
+            "auto limit = 1'000; ShowDonate();\n",
+            encoding="utf-8",
+        )
+        v_sep, d_sep = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_sep == "FAIL" and "private Donate surface" in d_sep and "digit_sep.cpp:1" in d_sep, (v_sep, d_sep)
+        (tool_src / "digit_sep.cpp").unlink()
+        # Both single-line and multiline settings calls inside tool-owned framework/ subdir must fail.
         tool_fw = tmp / "extensions" / "SampleTool" / "framework"
         tool_fw.mkdir(parents=True)
+        (tool_fw / "single.cpp").write_text(
+            'void Save() { WritePrivateProfileStringW(L"S", L"K", L"V", L"a.ini"); }\n',
+            encoding="utf-8",
+        )
+        v_single, d_single = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_single == "FAIL" and "private settings I/O" in d_single and "single.cpp:1" in d_single, (
+            v_single,
+            d_single,
+        )
+        (tool_fw / "single.cpp").unlink()
         (tool_fw / "legacy.cpp").write_text(
             'void Save() {\n'
             '    WritePrivateProfileStringW\n'
