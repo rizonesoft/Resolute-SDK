@@ -1837,53 +1837,48 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
     ast_runs: list[tuple[Path, tuple[list[str], Path | None] | None]] = []
     if db_info is not None and tu_files:
         db_path, db_entries = db_info
-        by_norm: dict[str, tuple[Path, str, dict]] = {}
+        by_norm: dict[str, list[tuple[Path, str, dict]]] = {}
         for ep_res, ep_norm, entry in db_entries:
-            by_norm.setdefault(ep_norm, (ep_res, ep_norm, entry))
+            by_norm.setdefault(ep_norm, []).append((ep_res, ep_norm, entry))
         covered: set[str] = set()
         tu_by_norm = {_os.path.normcase(str(f.resolve())): f for f in tu_files}
         for f_norm, f in tu_by_norm.items():
-            matched = by_norm.get(f_norm)
-            if matched is not None:
-                ep_res, ep_norm, entry = matched
+            for ep_res, ep_norm, entry in by_norm.get(f_norm, ()):
                 extracted = _extract_entry_flags(entry, ep_norm)
                 if extracted is not None:
                     ast_runs.append((f, extracted))
                     covered.add(f_norm)
-        uncovered = set(tu_by_norm.keys()) - covered
-        if uncovered:
-            # Resolve CMake unity translation units (generated under the build directory)
-            # that #include original tool sources so they are parsed with the exact unity
-            # compile flags instead of falling back to synthetic flags.
-            db_dir_res = db_path.parent.resolve()
-            for ep_res, ep_norm, entry in db_entries:
+        # Also evaluate every generated/unity TU under the build directory that #includes
+        # any tool source (even when multiple unity targets include the same source).
+        db_dir_res = db_path.parent.resolve()
+        for ep_res, ep_norm, entry in db_entries:
+            try:
+                ep_res.relative_to(db_dir_res)
+            except ValueError:
+                continue
+            if not ep_res.is_file():
+                continue
+            try:
+                unity_text = ep_res.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            hits_tu: set[str] = set()
+            for m in _UNITY_INCLUDE_RE.finditer(unity_text):
+                inc_p = Path(m.group(1))
+                if not inc_p.is_absolute():
+                    inc_p = ep_res.parent / inc_p
                 try:
-                    ep_res.relative_to(db_dir_res)
-                except ValueError:
-                    continue
-                if not ep_res.is_file():
-                    continue
-                try:
-                    unity_text = ep_res.read_text(encoding="utf-8", errors="replace")
+                    inc_norm = _os.path.normcase(str(inc_p.resolve()))
                 except OSError:
                     continue
-                hits_uncovered: set[str] = set()
-                for m in _UNITY_INCLUDE_RE.finditer(unity_text):
-                    inc_p = Path(m.group(1))
-                    if not inc_p.is_absolute():
-                        inc_p = ep_res.parent / inc_p
-                    try:
-                        inc_norm = _os.path.normcase(str(inc_p.resolve()))
-                    except OSError:
-                        continue
-                    if inc_norm in uncovered:
-                        hits_uncovered.add(inc_norm)
-                if hits_uncovered:
-                    extracted = _extract_entry_flags(entry, ep_norm)
-                    if extracted is not None:
-                        ast_runs.append((ep_res, extracted))
-                        covered.update(hits_uncovered)
-                        uncovered -= hits_uncovered
+                if inc_norm in tu_by_norm:
+                    hits_tu.add(inc_norm)
+            if hits_tu:
+                extracted = _extract_entry_flags(entry, ep_norm)
+                if extracted is not None:
+                    ast_runs.append((ep_res, extracted))
+                    covered.update(hits_tu)
+        uncovered = set(tu_by_norm.keys()) - covered
         if uncovered:
             missing = sorted(str(tu_by_norm[n]) for n in uncovered)
             raise Refusal(f"C01 translation unit not covered by compile database ({db_path}): {missing[0]}")
@@ -3301,11 +3296,14 @@ def self_test() -> int:
             encoding="utf-8",
         )
         opt_cpp = tool_src / "opt_release_log.cpp"
+        multi_cpp = tool_src / "multi_target.cpp"
         unity_dir = bdir / "CMakeFiles" / "SampleTool.dir" / "Unity"
         unity_dir.mkdir(parents=True)
-        unity_cxx = unity_dir / "unity_0_cxx.cxx"
+        unity_cxx_0 = unity_dir / "unity_0_cxx.cxx"
+        unity_cxx_1 = unity_dir / "unity_1_cxx.cxx"
         unity_log_cpp = tool_src / "unity_log.cpp"
-        unity_cxx.write_text(f'#include "{unity_log_cpp.as_posix()}"\n', encoding="utf-8")
+        unity_cxx_0.write_text(f'#include "{unity_log_cpp.as_posix()}"\n', encoding="utf-8")
+        unity_cxx_1.write_text(f'#include "{unity_log_cpp.as_posix()}"\n', encoding="utf-8")
         (bdir / "compile_commands.json").write_text(
             json.dumps([
                 {
@@ -3330,8 +3328,23 @@ def self_test() -> int:
                 },
                 {
                     "directory": str(bdir),
-                    "file": str(unity_cxx),
-                    "arguments": ["clang++", "-O2", "-o", "unity_0_cxx.obj", "-c", str(unity_cxx)],
+                    "file": str(multi_cpp),
+                    "arguments": ["clang++", "-o", "multi_a.obj", "-c", str(multi_cpp)],
+                },
+                {
+                    "directory": str(bdir),
+                    "file": str(multi_cpp),
+                    "arguments": ["clang++", "-DENABLE_SECOND_TARGET_LOG=1", "-o", "multi_b.obj", "-c", str(multi_cpp)],
+                },
+                {
+                    "directory": str(bdir),
+                    "file": str(unity_cxx_0),
+                    "arguments": ["clang++", "-o", "unity_0_cxx.obj", "-c", str(unity_cxx_0)],
+                },
+                {
+                    "directory": str(bdir),
+                    "file": str(unity_cxx_1),
+                    "arguments": ["clang++", "-O2", "-o", "unity_1_cxx.obj", "-c", str(unity_cxx_1)],
                 },
             ]),
             encoding="utf-8",
@@ -3350,8 +3363,19 @@ def self_test() -> int:
         assert v_opt == "FAIL" and "private logger definition" in d_opt and "opt_release_log.cpp:2" in d_opt, (v_opt, d_opt)
         opt_cpp.unlink()
 
-        # CMake unity build: unity_log.cpp is not listed directly in compile_commands.json,
-        # but is #included by unity_0_cxx.cxx compiled with -O2; C01 must catch it at unity_log.cpp:2.
+        # Multi-target direct compilation: second target's compile command enables the logger.
+        multi_cpp.write_text(
+            "#ifdef ENABLE_SECOND_TARGET_LOG\n"
+            "void WriteLog(int x) { (void)x; }\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        v_mt, d_mt = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_mt == "FAIL" and "private logger definition" in d_mt and "multi_target.cpp:2" in d_mt, (v_mt, d_mt)
+        multi_cpp.unlink()
+
+        # Multi-target CMake unity build: unity_0_cxx.cxx lacks -O2, unity_1_cxx.cxx has -O2;
+        # C01 must evaluate BOTH unity targets and catch WriteLog at unity_log.cpp:2.
         unity_log_cpp.write_text(
             "#ifdef __OPTIMIZE__\n"
             "void WriteLog(int x) { (void)x; }\n"
