@@ -410,7 +410,9 @@ Filed from `D01 T01 §11` Completion Review (`docs/reviews/01-design/D01-T01-s11
 
 ## 15. Record Reviewer-Pin Design-Check Alignment
 
-Filed from `D01 T01 §8` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s8.md`, P3 #4): `§8` originally named an Opus 5.5 `--restricted` design check while `.conclave/reviewers.toml` pins cross-family reviewer `astra` (`--surface`) for `agy` writer. Verifies the substitution note recorded in `D01 T01 §8` (`6248b39`) and confirms no other active section in `todo/` hardcodes a superseded reviewer model without referencing `.conclave/reviewers.toml`.
+> **Started:** 2026-12-07T03:01:00Z
+
+Filed from `D01 T01 §8` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s8.md`, P3 #4): `§8` originally named an Opus 5.5 `--restricted` design check while `.conclave/reviewers.toml` pins cross-family reviewer `astra` (`--surface`) for `agy` writer. Verifies the substitution note recorded in `D01 T01 §8` (`6248b39`) and confirms no other active section in `todo/` hardcodes a superseded reviewer model without referencing `.conclave/reviewers.toml`. **Corrected 2026-12-07 (plan review):** Folded both findings: (P2) require a direct read of `D01 T01 §8` (`todo/01-design/TODO-01-theme-palette.md:253`) confirming that, for the `agy` writer, `.conclave/reviewers.toml` selected `astra` via `scripts/review-dispatch.py --surface` in place of the named Opus 5.5 check; (P3) run a case-insensitive regex audit (`opus|sonnet|haiku|astra|gpt|gemini|claude`) across `todo/**/*.md`, classify every hit by file/section status and whether it prescribes a reviewer model, and confirm zero unresolved stale reviewer-model requirements across all active sections (sections with no hardcoded reviewer name require no annotation).
 
 **Phase:** 2
 **Needs:** windows-host
@@ -418,12 +420,12 @@ Filed from `D01 T01 §8` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s8.md
 
 **Build order:**
 
-1. Verify `D01 T01 §8` and all active sections in `todo/` align design-check reviewer references with `.conclave/reviewers.toml` and pass `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check`. Done when: `validate` and `plan --check` pass and no active section omits the reviewer-pin rule.
+1. Read `D01 T01 §8` (`todo/01-design/TODO-01-theme-palette.md:253`) directly to confirm the `.conclave/reviewers.toml` `astra` (`--surface`) substitution for `agy` writer, run the case-insensitive `opus|sonnet|haiku|astra|gpt|gemini|claude` audit over `todo/**/*.md` classifying every hit by status and whether it prescribes a reviewer, and run `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check`. Done when: `§8` contains the explicit substitution note, zero active sections carry an unresolved stale hardcoded reviewer-model requirement, and both graph commands pass.
 
-- [ ] Verify `D01 T01 §8` records the `.conclave/reviewers.toml` `astra` (`--surface`) reviewer-pin substitution and audit all active sections in `todo/` for stale hardcoded reviewer-model requirements. Done when: `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check` pass. Cheaper substitute: leaving stale model-specific review notes unverified.
-- [ ] Commit: `docs(todo): verify reviewer-pin design-check alignment`
+- [x] Read `D01 T01 §8` (`todo/01-design/TODO-01-theme-palette.md:253`) directly confirming the `.conclave/reviewers.toml` `astra` (`scripts/review-dispatch.py --surface`) substitution for `agy` writer, run the case-insensitive `opus|sonnet|haiku|astra|gpt|gemini|claude` search across `todo/**/*.md` classifying all hits by section status and reviewer prescription (verifying zero unresolved stale requirements), and run `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check`. Done when: `§8` substitution is verified directly, zero active sections prescribe an unannotated stale reviewer model, and `validate` plus `plan --check` pass. Cheaper substitute: checking only `validate`/`plan --check` without reading `§8` or classifying hits.
+- [x] Commit: `docs(todo): verify reviewer-pin design-check alignment`
 
-**Test checkpoint:** `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check` pass, and grep over active sections in `todo/` shows no unannotated stale reviewer-model requirement.
+**Test checkpoint:** Direct read of `todo/01-design/TODO-01-theme-palette.md` (`§8`) confirms the `.conclave/reviewers.toml` `astra` (`--surface`) substitution note, case-insensitive `opus|sonnet|haiku|astra|gpt|gemini|claude` search over `todo/**/*.md` classifies all hits with zero unresolved stale reviewer prescriptions in active sections, and `python scripts/todo-graph.py validate` plus `python scripts/todo-graph.py plan --check` pass.
 
 ## Verification
 
