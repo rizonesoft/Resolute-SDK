@@ -2105,32 +2105,109 @@ def _parse_ini_file_for_c03(ini_file: Path) -> dict[tuple[str, str], str]:
 
 
 def _run_c03_child(argv: list[str], cwd: Path, timeout_sec: float = 15.0) -> tuple[int, str]:
-    """Run a consumer executable for C03 with CREATE_NO_WINDOW and full process-tree kill on timeout."""
+    """Run a consumer executable for C03 with CREATE_NO_WINDOW, file-backed output (no
+    pipe-EOF hang from surviving descendants), and a Win32 Job Object killing the whole
+    process tree on timeout or teardown."""
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    proc = subprocess.Popen(
-        argv,
-        cwd=str(cwd),
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        encoding="utf-8",
-        errors="replace",
-        creationflags=creationflags,
-    )
+    out_file = cwd / f".c03_child_{_os.getpid()}.log"
+    job = None
+    k32 = None
+    if sys.platform == "win32":
+        import ctypes as _ct
+
+        k32 = _ct.windll.kernel32
+        k32.CreateJobObjectW.argtypes = [_ct.c_void_p, _ct.c_wchar_p]
+        k32.CreateJobObjectW.restype = _ct.c_void_p
+        k32.SetInformationJobObject.argtypes = [_ct.c_void_p, _ct.c_int, _ct.c_void_p, _ct.c_uint32]
+        k32.SetInformationJobObject.restype = _ct.c_int
+        k32.AssignProcessToJobObject.argtypes = [_ct.c_void_p, _ct.c_void_p]
+        k32.AssignProcessToJobObject.restype = _ct.c_int
+        k32.TerminateJobObject.argtypes = [_ct.c_void_p, _ct.c_uint32]
+        k32.TerminateJobObject.restype = _ct.c_int
+        k32.CloseHandle.argtypes = [_ct.c_void_p]
+        k32.CloseHandle.restype = _ct.c_int
+
+        class _IO_COUNTERS(_ct.Structure):
+            _fields_ = [(f"f{i}", _ct.c_uint64) for i in range(6)]
+
+        class _BASIC_LIMIT(_ct.Structure):
+            _fields_ = [
+                ("PerProcessUserTimeLimit", _ct.c_int64),
+                ("PerJobUserTimeLimit", _ct.c_int64),
+                ("LimitFlags", _ct.c_uint32),
+                ("MinimumWorkingSetSize", _ct.c_size_t),
+                ("MaximumWorkingSetSize", _ct.c_size_t),
+                ("ActiveProcessLimit", _ct.c_uint32),
+                ("Affinity", _ct.c_size_t),
+                ("PriorityClass", _ct.c_uint32),
+                ("SchedulingClass", _ct.c_uint32),
+            ]
+
+        class _EXT_LIMIT(_ct.Structure):
+            _fields_ = [
+                ("BasicLimitInformation", _BASIC_LIMIT),
+                ("IoInfo", _IO_COUNTERS),
+                ("ProcessMemoryLimit", _ct.c_size_t),
+                ("JobMemoryLimit", _ct.c_size_t),
+                ("PeakProcessMemoryUsed", _ct.c_size_t),
+                ("PeakJobMemoryUsed", _ct.c_size_t),
+            ]
+
+        job = k32.CreateJobObjectW(None, None)
+        if job:
+            ext = _EXT_LIMIT()
+            ext.BasicLimitInformation.LimitFlags = 0x00002000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+            k32.SetInformationJobObject(job, 9, _ct.byref(ext), _ct.sizeof(ext))
+
+    rc = -1
+    timed_out = False
     try:
-        out, _ = proc.communicate(timeout=timeout_sec)
-        return proc.returncode, out or ""
-    except subprocess.TimeoutExpired:
-        if sys.platform == "win32":
-            subprocess.run(
-                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
-                capture_output=True,
+        with out_file.open("wb") as logf:
+            proc = subprocess.Popen(
+                argv,
+                cwd=str(cwd),
+                stdout=logf,
+                stderr=subprocess.STDOUT,
                 creationflags=creationflags,
             )
-        else:
-            proc.kill()
-        out, _ = proc.communicate()
-        return -1, f"timed out after {timeout_sec}s: {out or ''}"
+            if job and k32:
+                k32.AssignProcessToJobObject(job, int(proc._handle))
+            try:
+                rc = proc.wait(timeout=timeout_sec)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                if job and k32:
+                    k32.TerminateJobObject(job, 1)
+                if sys.platform == "win32":
+                    subprocess.run(
+                        ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                        capture_output=True,
+                        timeout=5,
+                        creationflags=creationflags,
+                    )
+                else:
+                    proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+                rc = -1
+    finally:
+        if job and k32:
+            k32.TerminateJobObject(job, 1)
+            k32.CloseHandle(job)
+    text = ""
+    try:
+        text = out_file.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        pass
+    try:
+        out_file.unlink(missing_ok=True)
+    except OSError:
+        pass
+    if timed_out:
+        return -1, f"timed out after {timeout_sec}s: {text}"
+    return rc, text
 
 
 def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
@@ -2181,24 +2258,30 @@ def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> t
                 f"C03 missing-file probe expected clean refusal exit 12 after {tool}.ini was deleted, got exit {rc3}: {out3.strip()[:200]}",
             )
 
-        # If structured typed readback evidence is also supplied in result, enforce strict
-        # type+value equality (rejecting e.g. int 1 vs bool True).
+        # Require structured typed readback evidence alongside the live nonce check and
+        # enforce strict type+value equality (rejecting missing evidence and int 1 vs bool True).
         rec = result.get("settings_readback")
         if isinstance(rec, dict) and tool in rec and isinstance(rec[tool], dict):
             rec = rec[tool]
-        if isinstance(rec, dict):
-            written = rec.get("written")
-            read_back = rec.get("read_back")
-            if isinstance(written, dict) and isinstance(read_back, dict):
-                type_mismatches = [
-                    f"{k}: wrote {v!r} ({type(v).__name__}), read {read_back.get(k)!r} ({type(read_back.get(k)).__name__})"
-                    for k, v in written.items()
-                    if k not in read_back or type(read_back[k]) is not type(v) or read_back[k] != v
-                ]
-                if type_mismatches:
-                    return ("FAIL", "typed settings read-back mismatch: " + "; ".join(type_mismatches[:4]))
+        if not isinstance(rec, dict):
+            return ("FAIL", "missing typed settings_readback evidence in conformance result")
+        if rec.get("passed") is not True:
+            return ("FAIL", f"typed settings_readback reported passed={rec.get('passed')!r}")
+        written = rec.get("written")
+        read_back = rec.get("read_back")
+        if not isinstance(written, dict) or not written:
+            return ("FAIL", "typed settings_readback.written must be a non-empty object")
+        if not isinstance(read_back, dict) or not read_back:
+            return ("FAIL", "typed settings_readback.read_back must be a non-empty object")
+        type_mismatches = [
+            f"{k}: wrote {v!r} ({type(v).__name__}), read {read_back.get(k)!r} ({type(read_back.get(k)).__name__})"
+            for k, v in written.items()
+            if k not in read_back or type(read_back[k]) is not type(v) or read_back[k] != v
+        ]
+        if type_mismatches:
+            return ("FAIL", "typed settings read-back mismatch: " + "; ".join(type_mismatches[:4]))
 
-        return ("PASS", f"fresh-process write, on-disk {tool}.ini read-back, and missing-file refusal (exit 12) verified")
+        return ("PASS", f"fresh-process write, on-disk {tool}.ini read-back, typed parity, and missing-file refusal (exit 12) verified")
     finally:
         shutil.rmtree(tmp_run, ignore_errors=True)
 
@@ -3859,8 +3942,21 @@ def self_test() -> int:
             '  return 4;\n'
             '}\n',
         )
-        v_ok, d_ok = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, {})
+        typed_ok_res = {
+            "settings_readback": {
+                "SampleTool": {
+                    "passed": True,
+                    "written": {"ProcessPriority": 3, "ReduceMemory": True},
+                    "read_back": {"ProcessPriority": 3, "ReduceMemory": True},
+                }
+            }
+        }
+        v_ok, d_ok = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, typed_ok_res)
         assert v_ok == "PASS" and "SampleTool.ini" in d_ok, (v_ok, d_ok)
+
+        # Missing typed settings_readback evidence MUST FAIL even when the live string nonce passes.
+        v_notyped, d_notyped = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, {})
+        assert v_notyped == "FAIL" and "missing typed settings_readback" in d_notyped, (v_notyped, d_notyped)
 
         # 2. Fake consumer that exits 0 without writing SampleTool.ini -> FAIL.
         nowrite_exe = _compile_probe("c03_nowrite", "int main() { return 0; }\n")
@@ -3926,6 +4022,7 @@ def self_test() -> int:
         typed_bad_res = {
             "settings_readback": {
                 "SampleTool": {
+                    "passed": True,
                     "written": {"ProcessPriority": 1},
                     "read_back": {"ProcessPriority": True},
                 }
