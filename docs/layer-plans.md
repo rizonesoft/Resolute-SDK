@@ -111,7 +111,8 @@ Nothing is ever signed with that test certificate.
 | Concern | Owner | Notes |
 | --- | --- | --- |
 | Startup, dirs, lifecycle, forced close | `ResoluteFramework_static` | `rui::fw::Application`; no splash/Donate |
-| Settings, logging, l10n, update, crash, CLI | `ResoluteFramework_static` | Plugged into `Application` hooks (`§2`-`§8`) |
+| Settings, logging, l10n, update, crash, CLI | `ResoluteFramework_static` | Production bindings owned by `§2`-`§8` |
+| Standard main window and Preferences/About UI | `ResoluteFramework_static` | Bound by `D05 T02 §1`-`§3` via `AppHooks` |
 | Tool identity (names, version, URLs, icon) | Consumer tool | Passed once as `rui::fw::ToolDescriptor` |
 | Domain UI pages and tool-specific logic | Consumer tool | Wired into framework window and hooks |
 

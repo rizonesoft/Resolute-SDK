@@ -31,7 +31,7 @@ Every tool in the suite, ported or new.
 
 | ID | Kind | Method | Clause | Evidence | Owner |
 | --- | --- | --- | --- | --- | --- |
-| C01 | universal | search | The tool contains no private implementation of a framework concern: startup, settings, logging, localization, update, preferences, About, DPI, or theme. | A search of the tool's own source finds no private definition of a concern the framework owns. | D01 T01 §1 |
+| C01 | universal | search | The tool contains no private implementation of a framework concern: startup, settings, logging, localization, update, preferences, About, DPI, or theme. | A search of the tool's own source finds no private definition of a concern the framework owns. | D05 T01 §1 |
 | C02 | universal | absent | The tool defines no settings reader or writer of its own. | No settings read or write call exists outside the framework's settings source. | D01 T01 §2 |
 | C03 | universal | readback | Settings are stored in an `.ini` written by the shared writer, and every value a surface shows is read back from what was written. | Write a value, restart the tool, read it back: it survives and matches. | D01 T01 §2 |
 | C04 | universal | absent | The tool defines no log writer of its own. | No file-append or log-format call exists outside the framework's logging source. | D01 T01 §3 |

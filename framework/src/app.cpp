@@ -24,7 +24,6 @@ bool HasHttpsScheme(std::wstring_view url) {
     for (size_t i = 0; i < kPrefix.size(); ++i) {
         if (std::towlower(url[i]) != kPrefix[i]) return false;
     }
-    // Require at least one host character after the scheme and no whitespace.
     for (size_t i = kPrefix.size(); i < url.size(); ++i) {
         if (std::iswspace(url[i])) return false;
     }
@@ -49,7 +48,27 @@ std::filesystem::path QueryExecutableDirectory() {
     }
 }
 
+using RtlGetVersionFn = LONG(WINAPI*)(OSVERSIONINFOW*);
+
 }  // namespace
+
+WindowsVersion QueryHostWindowsVersion() {
+    if (HMODULE ntdll = GetModuleHandleW(L"ntdll.dll")) {
+        auto fn = reinterpret_cast<RtlGetVersionFn>(GetProcAddress(ntdll, "RtlGetVersion"));
+        if (fn) {
+            OSVERSIONINFOW info{};
+            info.dwOSVersionInfoSize = sizeof(info);
+            if (fn(&info) == 0) {
+                return WindowsVersion{
+                    static_cast<uint32_t>(info.dwMajorVersion),
+                    static_cast<uint32_t>(info.dwMinorVersion),
+                    static_cast<uint32_t>(info.dwBuildNumber),
+                };
+            }
+        }
+    }
+    return WindowsVersion{10, 0, 0};
+}
 
 DescriptorValidation ValidateToolDescriptor(const ToolDescriptor& desc) {
     if (desc.displayName.empty()) {
@@ -69,6 +88,9 @@ DescriptorValidation ValidateToolDescriptor(const ToolDescriptor& desc) {
     }
     if (desc.iconId.empty()) {
         return {false, L"ToolDescriptor.iconId must not be empty"};
+    }
+    if (desc.minWindowsVersion.major == 0) {
+        return {false, L"ToolDescriptor.minWindowsVersion.major must be non-zero"};
     }
     return {true, {}};
 }
@@ -116,6 +138,18 @@ int Application::Run() {
     const auto validation = ValidateToolDescriptor(m_descriptor);
     if (!validation.ok) {
         return 2;
+    }
+
+    // 0. Check minimum Windows version before constructing any tool window.
+    RecordStep(LifecycleStep::CheckWindowsVersion);
+    const WindowsVersion detected =
+        m_hooks.queryWindowsVersion ? m_hooks.queryWindowsVersion() : QueryHostWindowsVersion();
+    if (detected < m_descriptor.minWindowsVersion) {
+        if (m_hooks.onUnsupportedWindows) {
+            m_hooks.onUnsupportedWindows(m_descriptor.minWindowsVersion, detected);
+        }
+        PerformShutdown(ShutdownReason::ForcedClose);
+        return 3;
     }
 
     // 1. Resolve working directories (no splash screen: StartupContract::kShowSplashScreen == false).
@@ -182,6 +216,43 @@ int Application::Run() {
     return exitCode;
 }
 
+bool Application::RequestNormalClose() {
+    if (m_shutDown) return true;
+
+    if (m_configLoaded && m_hooks.persistConfiguration) {
+        for (;;) {
+            RecordStep(LifecycleStep::PersistConfiguration);
+            const PersistResult res = m_hooks.persistConfiguration(ShutdownReason::Normal);
+            if (res.Ok()) {
+                break;
+            }
+            if (m_hooks.logCloseFailure) {
+                const std::wstring prefix = (res.status == PersistStatus::ReadBackFailed)
+                                                ? L"Settings read-back failed on close: "
+                                                : L"Settings write refused on close: ";
+                m_hooks.logCloseFailure(prefix + res.detail);
+            }
+            if (!m_hooks.onCloseSaveFailed) {
+                break;
+            }
+            const CloseFailureAction action = m_hooks.onCloseSaveFailed(res);
+            if (action == CloseFailureAction::Retry) {
+                continue;
+            }
+            if (action == CloseFailureAction::Cancel) {
+                return false;
+            }
+            // CloseAnyway: exit without another write attempt.
+            break;
+        }
+    } else if (m_configLoaded) {
+        RecordStep(LifecycleStep::PersistConfiguration);
+    }
+
+    FinishShutdown(ShutdownReason::Normal);
+    return true;
+}
+
 void Application::HandleEndSession(bool sessionEnding) {
     if (!sessionEnding) return;
     PerformShutdown(ShutdownReason::EndSession);
@@ -193,15 +264,27 @@ void Application::RequestForcedClose() {
 
 void Application::PerformShutdown(ShutdownReason reason) {
     if (m_shutDown) return;
-    m_shutDown = true;
-    m_shutdownReason = reason;
 
     if (m_configLoaded) {
         RecordStep(LifecycleStep::PersistConfiguration);
         if (m_hooks.persistConfiguration) {
-            m_hooks.persistConfiguration(reason);
+            const PersistResult res = m_hooks.persistConfiguration(reason);
+            if (!res.Ok() && m_hooks.logCloseFailure) {
+                const std::wstring prefix = (res.status == PersistStatus::ReadBackFailed)
+                                                ? L"Settings read-back failed on shutdown: "
+                                                : L"Settings write refused on shutdown: ";
+                m_hooks.logCloseFailure(prefix + res.detail);
+            }
         }
     }
+
+    FinishShutdown(reason);
+}
+
+void Application::FinishShutdown(ShutdownReason reason) {
+    if (m_shutDown) return;
+    m_shutDown = true;
+    m_shutdownReason = reason;
 
     if (m_loggingReady) {
         RecordStep(LifecycleStep::FlushLog);

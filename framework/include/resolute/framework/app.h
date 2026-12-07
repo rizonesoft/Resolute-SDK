@@ -6,12 +6,14 @@
 
 #include <filesystem>
 #include <functional>
+#include <string>
 #include <vector>
 
 namespace rui::fw {
 
 // Fixed startup and shutdown lifecycle steps owned by the framework shell.
 enum class LifecycleStep {
+    CheckWindowsVersion,
     ResolveWorkingDirs,
     LoadConfiguration,
     InitLogging,
@@ -29,6 +31,25 @@ enum class ShutdownReason {
     ForcedClose,
 };
 
+enum class PersistStatus {
+    Ok,
+    WriteRefused,
+    ReadBackFailed,
+};
+
+struct PersistResult {
+    PersistStatus status = PersistStatus::Ok;
+    std::wstring detail;
+
+    [[nodiscard]] bool Ok() const noexcept { return status == PersistStatus::Ok; }
+};
+
+enum class CloseFailureAction {
+    Retry,
+    Cancel,
+    CloseAnyway,
+};
+
 struct AppPaths {
     std::filesystem::path executableDir;
     std::filesystem::path workingDir;
@@ -44,13 +65,17 @@ struct StartupContract {
 };
 
 struct AppHooks {
+    std::function<WindowsVersion()> queryWindowsVersion;
+    std::function<void(const WindowsVersion& required, const WindowsVersion& detected)> onUnsupportedWindows;
     std::function<bool(const ToolDescriptor&, AppPaths&)> resolveWorkingDirs;
     std::function<bool(const ToolDescriptor&, const AppPaths&)> loadConfiguration;
     std::function<bool(const ToolDescriptor&, const AppPaths&)> initLogging;
     std::function<bool(const ToolDescriptor&, const AppPaths&)> resolveLanguage;
     std::function<HWND(const ToolDescriptor&, const AppPaths&)> constructMainWindow;
     std::function<int(HWND)> runMessageLoop;
-    std::function<void(ShutdownReason)> persistConfiguration;
+    std::function<PersistResult(ShutdownReason)> persistConfiguration;
+    std::function<CloseFailureAction(const PersistResult&)> onCloseSaveFailed;
+    std::function<void(const std::wstring&)> logCloseFailure;
     std::function<void(ShutdownReason)> flushLog;
     std::function<void(ShutdownReason)> releaseResources;
     std::function<void(LifecycleStep)> onStep;
@@ -67,10 +92,20 @@ public:
     Application& operator=(Application&&) = delete;
 
     // Runs the full startup -> message loop -> shutdown lifecycle.
-    // Returns 0 on clean exit, non-zero on invalid descriptor or startup failure.
+    // Returns 0 on clean exit, 2 on invalid descriptor, 3 on unsupported Windows,
+    // 1 on startup failure.
     [[nodiscard]] int Run();
 
+    // Normal user-initiated window close. Persists configuration with Retry /
+    // Cancel / CloseAnyway handling on write refusal or read-back failure.
+    // Returns true if shutdown completed and the window may close, false if the
+    // user cancelled close so the window remains open and usable.
+    [[nodiscard]] bool RequestNormalClose();
+
     // Idempotent shutdown entry points for WM_ENDSESSION and forced termination paths.
+    // When sessionEnding is false (cancelled session end), does nothing and leaves
+    // the application running. When true, attempts persist once with no prompt,
+    // logs any failure once, flushes the log, and releases resources.
     void HandleEndSession(bool sessionEnding);
     void RequestForcedClose();
 
@@ -89,6 +124,7 @@ private:
     bool DefaultResolveWorkingDirs(AppPaths& paths) const;
     int DefaultRunMessageLoop(HWND hwnd) const;
     void PerformShutdown(ShutdownReason reason);
+    void FinishShutdown(ShutdownReason reason);
 
     ToolDescriptor m_descriptor;
     AppHooks m_hooks;

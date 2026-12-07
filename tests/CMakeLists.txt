@@ -66,9 +66,16 @@ target_compile_definitions(resolute_flasher PRIVATE UNICODE _UNICODE WIN32_LEAN_
 target_link_options(resolute_flasher PRIVATE -municode -static)
 resolute_set_warnings(resolute_flasher)
 
+add_executable(resolute_framework_sample WIN32 helpers/framework_sample.cpp)
+target_link_libraries(resolute_framework_sample PRIVATE ResoluteFramework_static)
+target_link_options(resolute_framework_sample PRIVATE -municode -static)
+resolute_set_warnings(resolute_framework_sample)
+add_test(NAME framework_sample_consumer COMMAND $<TARGET_FILE:resolute_framework_sample>)
+set_tests_properties(framework_sample_consumer PROPERTIES LABELS "framework")
+
 # Keep the test runner, its hook DLL, and its flasher helper in one directory so
 # focus_guard.cpp always locates resolute_focus_hook.dll beside resolute_tests.exe.
-foreach(_t IN ITEMS resolute_tests resolute_focus_hook resolute_flasher)
+foreach(_t IN ITEMS resolute_tests resolute_focus_hook resolute_flasher resolute_framework_sample)
     set_target_properties(${_t} PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
         LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/tests"
