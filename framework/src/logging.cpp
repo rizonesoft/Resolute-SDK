@@ -113,42 +113,6 @@ std::wstring GenerateSessionId() {
     return std::wstring(buf);
 }
 
-class ScopedLogFileMutex {
-public:
-    explicit ScopedLogFileMutex(const std::filesystem::path& activeLogPath) {
-        // Compute a stable 64-bit FNV-1a hash of the case-folded canonical path for a session-local
-        // Win32 named mutex that serializes writers/repairers across Logger instances and processes.
-        std::wstring norm = activeLogPath.lexically_normal().wstring();
-        uint64_t h = 14695981039346656037ULL;
-        for (wchar_t ch : norm) {
-            const wchar_t lo = static_cast<wchar_t>(std::towlower(ch));
-            h ^= static_cast<uint64_t>(lo);
-            h *= 1099511628211ULL;
-        }
-        wchar_t name[64]{};
-        std::swprintf(name, std::size(name), L"Local\\ResoluteLog_%016llx", static_cast<unsigned long long>(h));
-        m_mutex = CreateMutexW(nullptr, FALSE, name);
-        if (m_mutex != nullptr) {
-            const DWORD w = WaitForSingleObject(m_mutex, INFINITE);
-            m_locked = (w == WAIT_OBJECT_0 || w == WAIT_ABANDONED);
-        }
-    }
-    ~ScopedLogFileMutex() {
-        if (m_mutex != nullptr) {
-            if (m_locked) {
-                ReleaseMutex(m_mutex);
-            }
-            CloseHandle(m_mutex);
-        }
-    }
-    ScopedLogFileMutex(const ScopedLogFileMutex&) = delete;
-    ScopedLogFileMutex& operator=(const ScopedLogFileMutex&) = delete;
-
-private:
-    HANDLE m_mutex = nullptr;
-    bool m_locked = false;
-};
-
 HANDLE DefaultOpenForAppend(const std::filesystem::path& path, DWORD& winErr) {
     winErr = ERROR_SUCCESS;
     HANDLE h = CreateFileW(
@@ -343,6 +307,86 @@ void Logger::CloseLocked() {
             DefaultCloseHandle(m_handle);
         }
         m_handle = INVALID_HANDLE_VALUE;
+    }
+}
+
+struct Logger::FileLockGuard {
+    FileLockGuard(Logger& owner, DWORD* outErr = nullptr) : m_owner(owner) {
+        m_acquired = m_owner.AcquireFileLockLocked(&m_err);
+        if (outErr) *outErr = m_err;
+    }
+    ~FileLockGuard() {
+        if (m_acquired) {
+            m_owner.ReleaseFileLockLocked();
+        }
+    }
+    FileLockGuard(const FileLockGuard&) = delete;
+    FileLockGuard& operator=(const FileLockGuard&) = delete;
+
+    [[nodiscard]] bool Acquired() const noexcept { return m_acquired; }
+    [[nodiscard]] DWORD Error() const noexcept { return m_err; }
+
+private:
+    Logger& m_owner;
+    bool m_acquired = false;
+    DWORD m_err = ERROR_SUCCESS;
+};
+
+bool Logger::AcquireFileLockLocked(DWORD* outErr) {
+    if (outErr) *outErr = ERROR_SUCCESS;
+    if (m_fileLockDepth > 0) {
+        ++m_fileLockDepth;
+        return true;
+    }
+    if (!m_resolution.ok) {
+        if (outErr) *outErr = ERROR_PATH_NOT_FOUND;
+        return false;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(m_resolution.logDir, ec);
+    if (ec) {
+        if (outErr) *outErr = static_cast<DWORD>(ec.value());
+        return false;
+    }
+    std::filesystem::path lockPath = m_resolution.activeLogPath;
+    lockPath += L".lock";
+    // Session-independent, privilege-independent exclusive file lock using the same directory ACL
+    // as the log file itself. Fails closed if the lock cannot be opened or acquired.
+    HANDLE h = CreateFileW(
+        lockPath.c_str(),
+        GENERIC_READ | GENERIC_WRITE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr,
+        OPEN_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (h == INVALID_HANDLE_VALUE) {
+        const DWORD err = GetLastError();
+        if (outErr) *outErr = (err != ERROR_SUCCESS) ? err : ERROR_ACCESS_DENIED;
+        return false;
+    }
+    OVERLAPPED ov{};
+    if (!LockFileEx(h, LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &ov)) {
+        const DWORD err = GetLastError();
+        CloseHandle(h);
+        if (outErr) *outErr = (err != ERROR_SUCCESS) ? err : ERROR_LOCK_VIOLATION;
+        return false;
+    }
+    m_fileLockHandle = h;
+    m_fileLockDepth = 1;
+    return true;
+}
+
+void Logger::ReleaseFileLockLocked() {
+    if (m_fileLockDepth == 0) {
+        return;
+    }
+    --m_fileLockDepth;
+    if (m_fileLockDepth == 0 && m_fileLockHandle != INVALID_HANDLE_VALUE) {
+        OVERLAPPED ov{};
+        UnlockFileEx(m_fileLockHandle, 0, 1, 0, &ov);
+        CloseHandle(m_fileLockHandle);
+        m_fileLockHandle = INVALID_HANDLE_VALUE;
     }
 }
 
@@ -558,6 +602,10 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
                 truncTarget = checkOff;
             }
         }
+        const bool removingRejectedTail =
+            truncTarget.has_value() && !m_rejectedTrailingPayload.empty() &&
+            totalBytes >= m_rejectedTrailingPayload.size() &&
+            *truncTarget == totalBytes - m_rejectedTrailingPayload.size();
         if (truncTarget.has_value()) {
             LARGE_INTEGER truncPos{};
             truncPos.QuadPart = static_cast<LONGLONG>(*truncTarget);
@@ -568,6 +616,17 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
                 CloseHandle(repairHandle);
                 if (outErr) *outErr = (truncErr != ERROR_SUCCESS) ? truncErr : ERROR_WRITE_FAULT;
                 return false;
+            }
+            if (removingRejectedTail) {
+                std::string stripped = m_rejectedTrailingPayload;
+                while (!stripped.empty() && (stripped.back() == '\n' || stripped.back() == '\r')) {
+                    stripped.pop_back();
+                }
+                const std::wstring strippedWide = Utf8ToWide(stripped);
+                auto it = std::find(m_rejectedLines.begin(), m_rejectedLines.end(), strippedWide);
+                if (it != m_rejectedLines.end()) {
+                    m_rejectedLines.erase(it);
+                }
             }
         }
     }
@@ -603,6 +662,7 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
     m_sessionDiskStartOffset = 0;
     m_needsTailRepair = false;
     m_rejectedTrailingPayload.clear();
+    m_rejectedLines.clear();
     if (!EnsureOpenLocked()) {
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
         return false;
@@ -636,30 +696,64 @@ bool Logger::RotateIfNeededLocked(
     return true;
 }
 
-bool Logger::RollbackUnflushedWriteLocked(uint64_t preWriteSize, DWORD* outErr) {
+bool Logger::RollbackUnflushedWriteLocked(
+    uint64_t preWriteSize, std::string_view expectedPayload, DWORD* outErr) {
     if (outErr) *outErr = ERROR_SUCCESS;
-    if (m_handle != INVALID_HANDLE_VALUE) {
-        LARGE_INTEGER pos{};
-        pos.QuadPart = static_cast<LONGLONG>(preWriteSize);
-        if (SetFilePointerEx(m_handle, pos, nullptr, FILE_BEGIN) &&
-            SetEndOfFile(m_handle) &&
-            FlushFileBuffers(m_handle)) {
-            m_needsTailRepair = false;
-            return true;
-        }
-    }
     CloseLocked();
     HANDLE truncHandle = CreateFileW(
-        m_resolution.activeLogPath.c_str(), FILE_WRITE_DATA,
-        FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL, nullptr);
+        m_resolution.activeLogPath.c_str(),
+        FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
     if (truncHandle == INVALID_HANDLE_VALUE) {
         if (outErr) *outErr = GetLastError();
         m_needsTailRepair = true;
         return false;
     }
+    LARGE_INTEGER curSz{};
+    if (!GetFileSizeEx(truncHandle, &curSz) || curSz.QuadPart < 0) {
+        const DWORD err = GetLastError();
+        CloseHandle(truncHandle);
+        if (outErr) *outErr = (err != ERROR_SUCCESS) ? err : ERROR_READ_FAULT;
+        m_needsTailRepair = true;
+        return false;
+    }
+    const uint64_t currentSize = static_cast<uint64_t>(curSz.QuadPart);
+    if (currentSize == preWriteSize) {
+        CloseHandle(truncHandle);
+        m_needsTailRepair = false;
+        return true;
+    }
+    // Never truncate bytes unless they match a prefix of this call's own unflushed payload.
+    if (currentSize < preWriteSize || (currentSize - preWriteSize) > expectedPayload.size()) {
+        CloseHandle(truncHandle);
+        if (outErr) *outErr = ERROR_INVALID_DATA;
+        m_needsTailRepair = true;
+        return false;
+    }
+    const size_t delta = static_cast<size_t>(currentSize - preWriteSize);
+    std::string writtenBuf(delta, '\0');
     LARGE_INTEGER pos{};
     pos.QuadPart = static_cast<LONGLONG>(preWriteSize);
+    DWORD got = 0;
+    if (!SetFilePointerEx(truncHandle, pos, nullptr, FILE_BEGIN) ||
+        !ReadFile(truncHandle, writtenBuf.data(), static_cast<DWORD>(delta), &got, nullptr) ||
+        got != delta) {
+        const DWORD err = GetLastError();
+        CloseHandle(truncHandle);
+        if (outErr) *outErr = (err != ERROR_SUCCESS) ? err : ERROR_READ_FAULT;
+        m_needsTailRepair = true;
+        return false;
+    }
+    if (std::string_view(writtenBuf) != expectedPayload.substr(0, delta)) {
+        CloseHandle(truncHandle);
+        if (outErr) *outErr = ERROR_INVALID_DATA;
+        m_needsTailRepair = true;
+        return false;
+    }
     const bool ok = SetFilePointerEx(truncHandle, pos, nullptr, FILE_BEGIN) &&
                     SetEndOfFile(truncHandle) &&
                     FlushFileBuffers(truncHandle);
@@ -709,6 +803,7 @@ void Logger::ReconcileEntriesFromDiskLocked(uint64_t maxBytes) {
         content.resize(static_cast<size_t>(in.gcount()));
     }
     std::vector<std::wstring> diskLines;
+    std::vector<std::wstring> remainingRejected = m_rejectedLines;
     size_t pos = 0;
     while (pos < content.size()) {
         const size_t eol = content.find('\n', pos);
@@ -719,7 +814,15 @@ void Logger::ReconcileEntriesFromDiskLocked(uint64_t maxBytes) {
         std::string raw = content.substr(pos, eol - pos);
         if (!raw.empty() && raw.back() == '\r') raw.pop_back();
         if (!raw.empty()) {
-            diskLines.push_back(Utf8ToWide(raw));
+            std::wstring wide = Utf8ToWide(raw);
+            auto rejIt = std::find(remainingRejected.begin(), remainingRejected.end(), wide);
+            if (rejIt != remainingRejected.end()) {
+                // Never import a line that this Logger rejected after a failed flush/rollback,
+                // even if another writer appended after it before recovery.
+                remainingRejected.erase(rejIt);
+            } else {
+                diskLines.push_back(std::move(wide));
+            }
         }
         pos = eol + 1;
     }
@@ -738,7 +841,11 @@ bool Logger::WriteSingleLineLocked(
     bool countErrorLevel,
     std::vector<LogEvent>& outEvents,
     bool requireSessionHeader) {
-    ScopedLogFileMutex fileLock(m_resolution.activeLogPath);
+    FileLockGuard fileLock(*this);
+    if (!fileLock.Acquired()) {
+        RecordWriteFailureLocked(fileLock.Error(), outEvents);
+        return false;
+    }
     const bool isSessionStart = message.starts_with(L"SESSION_START=\"");
     if (requireSessionHeader && !m_sessionHeaderCommitted && !isSessionStart) {
         if (!WriteSingleLineLocked(LogLevel::Information, SessionStartMessage(), false, outEvents, false)) {
@@ -779,7 +886,7 @@ bool Logger::WriteSingleLineLocked(
     if (!wrote) {
         // Roll back any partial chunk written before failure; if truncation itself fails,
         // m_needsTailRepair is set so TryAgain or the next write repairs the boundary first.
-        (void)RollbackUnflushedWriteLocked(preWriteSize);
+        (void)RollbackUnflushedWriteLocked(preWriteSize, payload);
         CloseLocked();
         RecordWriteFailureLocked(writeErr, outEvents);
         return false;
@@ -791,10 +898,12 @@ bool Logger::WriteSingleLineLocked(
                                                : DefaultFlushHandle(m_handle, flushErr);
     if (!flushed) {
         // Roll back the unflushed bytes so disk and Entries() never diverge. If rollback
-        // itself fails after a complete CRLF write, remember the exact rejected payload so
-        // VerifyAndRepairTailLocked removes it on recovery instead of importing it.
-        if (!RollbackUnflushedWriteLocked(preWriteSize)) {
+        // itself fails after a complete CRLF write, remember the rejected payload and line so
+        // VerifyAndRepairTailLocked strips it when still at the tail and ReconcileEntriesFromDiskLocked
+        // never imports it into Entries() even if another writer appended after it.
+        if (!RollbackUnflushedWriteLocked(preWriteSize, payload)) {
             m_rejectedTrailingPayload = payload;
+            m_rejectedLines.push_back(formatted);
         }
         CloseLocked();
         RecordWriteFailureLocked(flushErr, outEvents);
@@ -873,7 +982,6 @@ void Logger::ApplySettings(const Settings& settings) {
 void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        ScopedLogFileMutex fileLock(m_resolution.activeLogPath);
         std::vector<LogEvent> events;
         const bool wasInitialized = m_initialized;
         const bool wasEnabled = m_enabled;
@@ -885,8 +993,13 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
             m_enabled = enabled;
             if (!m_enabled) {
                 CloseLocked();
-            } else if (m_handle != INVALID_HANDLE_VALUE && QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
-                (void)ForceRotateLocked(events);
+            } else if (m_handle != INVALID_HANDLE_VALUE) {
+                FileLockGuard fileLock(*this);
+                if (!fileLock.Acquired()) {
+                    RecordWriteFailureLocked(fileLock.Error(), events);
+                } else if (QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
+                    (void)ForceRotateLocked(events);
+                }
             }
         } else if (wasEnabled && !enabled) {
             // Live toggle off writes one final line saying logging was turned off, then stops.
@@ -895,7 +1008,10 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
             m_enabled = false;
         } else if (!wasEnabled && enabled) {
             m_enabled = true;
-            if (!EnsureOpenLocked()) {
+            FileLockGuard fileLock(*this);
+            if (!fileLock.Acquired()) {
+                RecordWriteFailureLocked(fileLock.Error(), events);
+            } else if (!EnsureOpenLocked()) {
                 RecordWriteFailureLocked(m_lastWriteError, events);
             } else {
                 RecordRecoveryLocked(events);
@@ -905,8 +1021,13 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
             }
         } else {
             m_enabled = enabled;
-            if (m_enabled && QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
-                (void)ForceRotateLocked(events);
+            if (m_enabled) {
+                FileLockGuard fileLock(*this);
+                if (!fileLock.Acquired()) {
+                    RecordWriteFailureLocked(fileLock.Error(), events);
+                } else if (QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
+                    (void)ForceRotateLocked(events);
+                }
             }
         }
         QueueEventsLocked(std::move(events));
@@ -921,7 +1042,11 @@ bool Logger::Open() {
         std::vector<LogEvent> events;
         m_initialized = true;
         if (!m_enabled) return true;
-        if (!EnsureOpenLocked()) {
+        FileLockGuard fileLock(*this);
+        if (!fileLock.Acquired()) {
+            RecordWriteFailureLocked(fileLock.Error(), events);
+            ok = false;
+        } else if (!EnsureOpenLocked()) {
             RecordWriteFailureLocked(m_lastWriteError, events);
             ok = false;
         } else {
@@ -1090,9 +1215,23 @@ ClearLogResult Logger::ClearLog() {
     ClearLogResult res{};
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        ScopedLogFileMutex fileLock(m_resolution.activeLogPath);
         std::vector<LogEvent> events;
-        CloseLocked();
+        FileLockGuard fileLock(*this);
+        if (!fileLock.Acquired()) {
+            res.status = ClearLogStatus::PartiallyCleared;
+            res.failedCount = 1;
+            res.firstFailedFile = m_descriptor.shortName + L".log.lock";
+            res.winError = fileLock.Error();
+            res.errorReason = FormatWindowsError(fileLock.Error());
+            LogEvent clearEv{};
+            clearEv.kind = LogEventKind::Cleared;
+            clearEv.path = m_resolution.activeLogPath;
+            clearEv.winError = res.winError;
+            clearEv.detail = res.errorReason;
+            events.push_back(std::move(clearEv));
+            QueueEventsLocked(std::move(events));
+        } else {
+            CloseLocked();
 
         std::vector<std::filesystem::path> ownedFiles;
         DWORD listErr = ERROR_SUCCESS;
@@ -1184,6 +1323,7 @@ ClearLogResult Logger::ClearLog() {
                 m_sessionDiskStartOffset = 0;
                 m_needsTailRepair = false;
                 m_rejectedTrailingPayload.clear();
+                m_rejectedLines.clear();
             }
         }
 
@@ -1204,6 +1344,7 @@ ClearLogResult Logger::ClearLog() {
             }
         }
         QueueEventsLocked(std::move(events));
+        }
     }
     DrainNotifications();
     return res;
@@ -1214,24 +1355,29 @@ bool Logger::TryAgain() {
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_enabled) return true;
-        ScopedLogFileMutex fileLock(m_resolution.activeLogPath);
         std::vector<LogEvent> events;
-        CloseLocked();
-        if (!EnsureOpenLocked()) {
-            RecordWriteFailureLocked(m_lastWriteError, events);
+        FileLockGuard fileLock(*this);
+        if (!fileLock.Acquired()) {
+            RecordWriteFailureLocked(fileLock.Error(), events);
             ok = false;
         } else {
-            DWORD flushErr = ERROR_SUCCESS;
-            const bool flushed = m_ioHooks.flushHandle ? m_ioHooks.flushHandle(m_handle, flushErr)
-                                                       : DefaultFlushHandle(m_handle, flushErr);
-            if (!flushed) {
-                CloseLocked();
-                RecordWriteFailureLocked(flushErr, events);
+            CloseLocked();
+            if (!EnsureOpenLocked()) {
+                RecordWriteFailureLocked(m_lastWriteError, events);
                 ok = false;
             } else {
-                ReconcileEntriesFromDiskLocked();
-                RecordRecoveryLocked(events);
-                ok = true;
+                DWORD flushErr = ERROR_SUCCESS;
+                const bool flushed = m_ioHooks.flushHandle ? m_ioHooks.flushHandle(m_handle, flushErr)
+                                                           : DefaultFlushHandle(m_handle, flushErr);
+                if (!flushed) {
+                    CloseLocked();
+                    RecordWriteFailureLocked(flushErr, events);
+                    ok = false;
+                } else {
+                    ReconcileEntriesFromDiskLocked();
+                    RecordRecoveryLocked(events);
+                    ok = true;
+                }
             }
         }
         QueueEventsLocked(std::move(events));

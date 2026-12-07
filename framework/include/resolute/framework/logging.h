@@ -188,7 +188,11 @@ private:
     bool IsOwnedLogFileName(std::wstring_view filename) const;
     void QueueEventsLocked(std::vector<LogEvent>&& events);
     void DrainNotifications();
-    bool RollbackUnflushedWriteLocked(uint64_t preWriteSize, DWORD* outErr = nullptr);
+    struct FileLockGuard;
+    bool AcquireFileLockLocked(DWORD* outErr = nullptr);
+    void ReleaseFileLockLocked();
+    bool RollbackUnflushedWriteLocked(
+        uint64_t preWriteSize, std::string_view expectedPayload, DWORD* outErr = nullptr);
     bool VerifyAndRepairTailLocked(DWORD* outErr = nullptr);
     void ReconcileEntriesFromDiskLocked(uint64_t maxBytes = UINT64_MAX);
     void RecordWriteFailureLocked(DWORD winErr, std::vector<LogEvent>& outEvents);
@@ -204,12 +208,15 @@ private:
 
     mutable std::mutex m_mutex;
     HANDLE m_handle = INVALID_HANDLE_VALUE;
+    HANDLE m_fileLockHandle = INVALID_HANDLE_VALUE;
+    size_t m_fileLockDepth = 0;
     bool m_initialized = false;
     bool m_enabled = true;
     bool m_sessionHeaderCommitted = false;
     bool m_sessionDiskStartCaptured = false;
     bool m_needsTailRepair = false;
     std::string m_rejectedTrailingPayload;
+    std::vector<std::wstring> m_rejectedLines;
     uint64_t m_sessionDiskStartOffset = 0;
     uint64_t m_maxStorageBytes = kDefaultMaxStorageBytes;
     bool m_writeFailed = false;

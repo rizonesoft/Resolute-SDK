@@ -655,6 +655,90 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         REQUIRE(crlfLogger.Entries().size() == 1);
         REQUIRE(fs::file_size(crlfLogPath) == crlfCleanSize);
         crlfLogger.Close();
+
+        // 2g. Rejected CRLF line + another writer B appends after storage recovers before A retries:
+        // A's TryAgain() MUST preserve B's committed line on disk AND NEVER import A's rejected line
+        // into A's Entries().
+        ScopedTempDir interleaveTmp;
+        rui::fw::SettingsResolution interleaveRes;
+        interleaveRes.ok = true;
+        interleaveRes.mode = rui::fw::SettingsMode::Portable;
+        interleaveRes.dataDir = interleaveTmp.Path();
+        const auto interleaveLogPath = interleaveTmp.Path() / L"Logs" / L"SampleTool.log";
+        bool failFlushInterleave = false;
+        rui::fw::LogIoHooks hooksA2;
+        hooksA2.nowLocalTime = []() { return FixedTime(7); };
+        hooksA2.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
+            if (failFlushInterleave) {
+                failFlushInterleave = false;
+                SetFileAttributesW(interleaveLogPath.c_str(), FILE_ATTRIBUTE_READONLY);
+                err = ERROR_DISK_FULL;
+                return false;
+            }
+            if (!FlushFileBuffers(h)) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+        rui::fw::Logger loggerA2(MakeTool(), interleaveRes, std::move(hooksA2));
+        REQUIRE(loggerA2.Open());
+        REQUIRE(loggerA2.Write(rui::fw::LogLevel::Information, L"Committed A2 line"));
+        failFlushInterleave = true;
+        REQUIRE_FALSE(loggerA2.Write(rui::fw::LogLevel::Error, L"Rejected A2 action"));
+        REQUIRE(loggerA2.IsWriteFailed());
+
+        REQUIRE(SetFileAttributesW(interleaveLogPath.c_str(), FILE_ATTRIBUTE_NORMAL));
+        {
+            rui::fw::LogIoHooks hooksB2;
+            hooksB2.nowLocalTime = []() { return FixedTime(8); };
+            rui::fw::Logger loggerB2(MakeTool(), interleaveRes, std::move(hooksB2));
+            REQUIRE(loggerB2.Open());
+            REQUIRE(loggerB2.Write(rui::fw::LogLevel::Success, L"Committed B2 action"));
+            loggerB2.Close();
+        }
+        REQUIRE(loggerA2.TryAgain());
+        REQUIRE_FALSE(loggerA2.IsWriteFailed());
+        for (const auto& entry : loggerA2.Entries()) {
+            REQUIRE(entry.line.find(L"Rejected A2 action") == std::wstring::npos);
+        }
+        const auto interleaveDiskLines = ReadLines(interleaveLogPath);
+        bool foundB2OnDisk = false;
+        for (const auto& dl : interleaveDiskLines) {
+            if (dl.find("Committed B2 action") != std::string::npos) {
+                foundB2OnDisk = true;
+            }
+        }
+        REQUIRE(foundB2OnDisk);
+        loggerA2.Close();
+
+        // 2h. Fail-closed cross-session file lock: if the lock file cannot be opened/acquired,
+        // writing MUST fail closed instead of proceeding unlocked, and recover once unlocked.
+        ScopedTempDir lockTmp;
+        rui::fw::SettingsResolution lockRes;
+        lockRes.ok = true;
+        lockRes.mode = rui::fw::SettingsMode::Portable;
+        lockRes.dataDir = lockTmp.Path();
+        const auto lockLogDir = lockTmp.Path() / L"Logs";
+        fs::create_directories(lockLogDir);
+        const auto lockFilePath = lockLogDir / L"SampleTool.log.lock";
+        {
+            std::ofstream lf(lockFilePath, std::ios::binary);
+            lf << "lock";
+        }
+        REQUIRE(SetFileAttributesW(lockFilePath.c_str(), FILE_ATTRIBUTE_READONLY));
+        rui::fw::Logger lockLogger(MakeTool(), lockRes);
+        REQUIRE_FALSE(lockLogger.Write(rui::fw::LogLevel::Information, L"Must fail closed when lock fails"));
+        REQUIRE(lockLogger.IsWriteFailed());
+        REQUIRE(lockLogger.Entries().empty());
+        REQUIRE_FALSE(fs::exists(lockLogDir / L"SampleTool.log"));
+
+        REQUIRE(SetFileAttributesW(lockFilePath.c_str(), FILE_ATTRIBUTE_NORMAL));
+        REQUIRE(lockLogger.TryAgain());
+        REQUIRE_FALSE(lockLogger.IsWriteFailed());
+        REQUIRE(lockLogger.Write(rui::fw::LogLevel::Information, L"Writes after lock restored"));
+        REQUIRE(lockLogger.Entries().size() == 1);
+        lockLogger.Close();
     }
 
     // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.
