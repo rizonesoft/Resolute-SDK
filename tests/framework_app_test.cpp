@@ -29,22 +29,40 @@ rui::fw::ToolDescriptor MakeValidDescriptor() {
     };
 }
 
-std::vector<std::wstring> CollectThreadWindowTitles() {
-    std::vector<std::wstring> titles;
-    EnumThreadWindows(
-        GetCurrentThreadId(),
-        [](HWND hwnd, LPARAM lp) -> BOOL {
-            auto* out = reinterpret_cast<std::vector<std::wstring>*>(lp);
-            wchar_t buf[256] = {};
-            const int len = GetWindowTextW(hwnd, buf, 256);
-            if (len > 0) {
-                out->emplace_back(buf, static_cast<size_t>(len));
-            }
-            return TRUE;
-        },
-        reinterpret_cast<LPARAM>(&titles));
-    return titles;
+HWND MakeDummyHandle() {
+    return reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
 }
+
+// Thread-scoped WH_CBT hook that records every window created on the current
+// thread at creation time, catching even transient windows created and
+// destroyed within a single lifecycle callback.
+thread_local std::vector<std::wstring>* g_cbtTitles = nullptr;
+
+LRESULT CALLBACK CbtCreateHookProc(int code, WPARAM wp, LPARAM lp) {
+    if (code == HCBT_CREATEWND && g_cbtTitles != nullptr) {
+        auto* cw = reinterpret_cast<CBT_CREATEWNDW*>(lp);
+        if (cw && cw->lpcs && cw->lpcs->lpszName && !IS_INTRESOURCE(cw->lpcs->lpszName)) {
+            g_cbtTitles->emplace_back(cw->lpcs->lpszName);
+        } else {
+            g_cbtTitles->emplace_back(L"");
+        }
+    }
+    return CallNextHookEx(nullptr, code, wp, lp);
+}
+
+struct CbtCreateRecorder {
+    std::vector<std::wstring> titles;
+    HHOOK hook = nullptr;
+
+    CbtCreateRecorder() {
+        g_cbtTitles = &titles;
+        hook = SetWindowsHookExW(WH_CBT, CbtCreateHookProc, nullptr, GetCurrentThreadId());
+    }
+    ~CbtCreateRecorder() {
+        if (hook) UnhookWindowsHookEx(hook);
+        g_cbtTitles = nullptr;
+    }
+};
 
 bool HasSplashOrDonateTitle(const std::vector<std::wstring>& titles) {
     for (const auto& t : titles) {
@@ -179,7 +197,7 @@ TEST_CASE("Application enforces minimum Windows version boundary before construc
         };
         hooks.constructMainWindow = [&](const rui::fw::ToolDescriptor&, const rui::fw::AppPaths&) -> HWND {
             mainWindowConstructed = true;
-            return nullptr;
+            return MakeDummyHandle();
         };
 
         rui::fw::Application app(MakeValidDescriptor(), std::move(hooks));
@@ -201,7 +219,7 @@ TEST_CASE("Application enforces minimum Windows version boundary before construc
         };
         hooks.constructMainWindow = [&](const rui::fw::ToolDescriptor&, const rui::fw::AppPaths&) -> HWND {
             mainWindowConstructed = true;
-            return reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
+            return MakeDummyHandle();
         };
         hooks.runMessageLoop = [](HWND) { return 0; };
 
@@ -217,26 +235,14 @@ TEST_CASE("Application runs exact startup and shutdown order with no splash, Don
     STATIC_REQUIRE(rui::fw::StartupContract::kShowSplashScreen == false);
     STATIC_REQUIRE(rui::fw::StartupContract::kShowDonateOnClose == false);
 
-    TempDirGuard tmp(L"donate-check");
-    const auto freshIni = tmp.dir / L"fresh.ini";
-    const auto legacyIni = tmp.dir / L"legacy.ini";
-    const std::string legacyDonateContent = "[Donate]\r\nDonateName=WORKSTATION\r\nDonateBuild=6400\r\n";
-    {
-        std::ofstream out(legacyIni, std::ios::binary);
-        out << legacyDonateContent;
-    }
+    CbtCreateRecorder cbt;
+    REQUIRE(cbt.hook != nullptr);
 
     std::vector<rui::fw::LifecycleStep> observed;
-    bool sawSplashOrDonate = false;
     HWND createdHwnd = nullptr;
 
     rui::fw::AppHooks hooks;
-    hooks.onStep = [&](rui::fw::LifecycleStep step) {
-        observed.push_back(step);
-        if (HasSplashOrDonateTitle(CollectThreadWindowTitles())) {
-            sawSplashOrDonate = true;
-        }
-    };
+    hooks.onStep = [&](rui::fw::LifecycleStep step) { observed.push_back(step); };
     hooks.constructMainWindow = [&](const rui::fw::ToolDescriptor& desc, const rui::fw::AppPaths&) -> HWND {
         createdHwnd = CreateWindowExW(0, L"STATIC", desc.displayName.c_str(), 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr,
                                       GetModuleHandleW(nullptr), nullptr);
@@ -251,12 +257,6 @@ TEST_CASE("Application runs exact startup and shutdown order with no splash, Don
             DispatchMessageW(&msg);
         }
         return static_cast<int>(msg.wParam);
-    };
-    hooks.persistConfiguration = [&](rui::fw::ShutdownReason reason) -> rui::fw::PersistResult {
-        REQUIRE(reason == rui::fw::ShutdownReason::Normal);
-        std::ofstream out(freshIni, std::ios::binary);
-        out << "[Settings]\r\nLoggingEnabled=1\r\n";
-        return {rui::fw::PersistStatus::Ok, {}};
     };
     hooks.releaseResources = [&](rui::fw::ShutdownReason) {
         if (createdHwnd) {
@@ -275,13 +275,10 @@ TEST_CASE("Application runs exact startup and shutdown order with no splash, Don
     REQUIRE(elapsedMs < 500);
     REQUIRE(app.IsShutDown());
     REQUIRE(app.LastShutdownReason() == rui::fw::ShutdownReason::Normal);
-    REQUIRE_FALSE(sawSplashOrDonate);
-
-    // Fresh settings contain no [Donate] section or computer name; pre-existing [Donate] survives untouched.
-    const std::string freshText = ReadFileUtf8(freshIni);
-    REQUIRE(freshText.find("[Donate]") == std::string::npos);
-    REQUIRE(freshText.find("DonateName") == std::string::npos);
-    REQUIRE(ReadFileUtf8(legacyIni) == legacyDonateContent);
+    REQUIRE_FALSE(HasSplashOrDonateTitle(cbt.titles));
+    // Exactly one window created on the thread during Run(): the tool's own main window.
+    REQUIRE(cbt.titles.size() == 1);
+    REQUIRE(cbt.titles[0] == L"Complete Internet Repair");
 
     const std::vector<rui::fw::LifecycleStep> expected = {
         rui::fw::LifecycleStep::CheckWindowsVersion,
@@ -301,6 +298,34 @@ TEST_CASE("Application runs exact startup and shutdown order with no splash, Don
 
 TEST_CASE("Application handles close save failures with Retry, Cancel, CloseAnyway, and WM_ENDSESSION rules",
           "[framework]") {
+    auto dummyWindow = [](const rui::fw::ToolDescriptor&, const rui::fw::AppPaths&) -> HWND {
+        return MakeDummyHandle();
+    };
+
+    SECTION("WriteRefused with unset onCloseSaveFailed fails closed and does not discard changes") {
+        rui::fw::Application* appPtr = nullptr;
+        bool closeAllowed = true;
+        bool stillOpen = false;
+
+        rui::fw::AppHooks hooks;
+        hooks.constructMainWindow = dummyWindow;
+        hooks.persistConfiguration = [](rui::fw::ShutdownReason) -> rui::fw::PersistResult {
+            return {rui::fw::PersistStatus::WriteRefused, L"disk full"};
+        };
+        hooks.runMessageLoop = [&](HWND) -> int {
+            closeAllowed = appPtr->RequestNormalClose();
+            stillOpen = !appPtr->IsShutDown();
+            return 0;
+        };
+
+        rui::fw::Application app(MakeValidDescriptor(), std::move(hooks));
+        appPtr = &app;
+        // Message loop returned 0 after failed close with no CloseAnyway consent -> Run() returns 4.
+        REQUIRE(app.Run() == 4);
+        REQUIRE_FALSE(closeAllowed);
+        REQUIRE(stillOpen);
+    }
+
     SECTION("WriteRefused then Retry saves and closes cleanly") {
         int persistAttempts = 0;
         int prompts = 0;
@@ -309,6 +334,7 @@ TEST_CASE("Application handles close save failures with Retry, Cancel, CloseAnyw
         bool closeAllowed = false;
 
         rui::fw::AppHooks hooks;
+        hooks.constructMainWindow = dummyWindow;
         hooks.persistConfiguration = [&](rui::fw::ShutdownReason) -> rui::fw::PersistResult {
             ++persistAttempts;
             if (persistAttempts == 1) {
@@ -336,6 +362,32 @@ TEST_CASE("Application handles close save failures with Retry, Cancel, CloseAnyw
         REQUIRE(app.IsShutDown());
     }
 
+    SECTION("normal loop exit still routes save failures through onCloseSaveFailed") {
+        int persistAttempts = 0;
+        int prompts = 0;
+
+        rui::fw::AppHooks hooks;
+        hooks.constructMainWindow = dummyWindow;
+        hooks.persistConfiguration = [&](rui::fw::ShutdownReason) -> rui::fw::PersistResult {
+            ++persistAttempts;
+            if (persistAttempts == 1) {
+                return {rui::fw::PersistStatus::ReadBackFailed, L"stale bytes"};
+            }
+            return {rui::fw::PersistStatus::Ok, {}};
+        };
+        hooks.onCloseSaveFailed = [&](const rui::fw::PersistResult& res) {
+            ++prompts;
+            REQUIRE(res.status == rui::fw::PersistStatus::ReadBackFailed);
+            return rui::fw::CloseFailureAction::Retry;
+        };
+        hooks.runMessageLoop = [](HWND) -> int { return 0; };
+
+        rui::fw::Application app(MakeValidDescriptor(), std::move(hooks));
+        REQUIRE(app.Run() == 0);
+        REQUIRE(prompts == 1);
+        REQUIRE(persistAttempts == 2);
+    }
+
     SECTION("ReadBackFailed then Cancel keeps window open and usable") {
         int persistAttempts = 0;
         rui::fw::PersistStatus seenStatus = rui::fw::PersistStatus::Ok;
@@ -345,6 +397,7 @@ TEST_CASE("Application handles close save failures with Retry, Cancel, CloseAnyw
         bool secondCloseAllowed = false;
 
         rui::fw::AppHooks hooks;
+        hooks.constructMainWindow = dummyWindow;
         hooks.persistConfiguration = [&](rui::fw::ShutdownReason) -> rui::fw::PersistResult {
             ++persistAttempts;
             if (persistAttempts == 1) {
@@ -373,12 +426,44 @@ TEST_CASE("Application handles close save failures with Retry, Cancel, CloseAnyw
         REQUIRE(persistAttempts == 2);
     }
 
+    SECTION("WM_ENDSESSION during onCloseSaveFailed stops retry and completes shutdown") {
+        int persistAttempts = 0;
+        bool closeResult = false;
+        rui::fw::Application* appPtr = nullptr;
+
+        rui::fw::AppHooks hooks;
+        hooks.constructMainWindow = dummyWindow;
+        hooks.persistConfiguration = [&](rui::fw::ShutdownReason) -> rui::fw::PersistResult {
+            ++persistAttempts;
+            return {rui::fw::PersistStatus::WriteRefused, L"locked"};
+        };
+        hooks.onCloseSaveFailed = [&](const rui::fw::PersistResult&) {
+            // Simulate WM_ENDSESSION arriving while the save-failure dialog pumps messages.
+            appPtr->HandleEndSession(true);
+            return rui::fw::CloseFailureAction::Retry;
+        };
+        hooks.runMessageLoop = [&](HWND) -> int {
+            closeResult = appPtr->RequestNormalClose();
+            return 0;
+        };
+
+        rui::fw::Application app(MakeValidDescriptor(), std::move(hooks));
+        appPtr = &app;
+        REQUIRE(app.Run() == 0);
+        REQUIRE(closeResult);
+        REQUIRE(app.IsShutDown());
+        REQUIRE(app.LastShutdownReason() == rui::fw::ShutdownReason::EndSession);
+        // 1 initial attempt + 1 EndSession attempt; never retried after teardown.
+        REQUIRE(persistAttempts == 2);
+    }
+
     SECTION("WriteRefused then CloseAnyway exits without another write attempt") {
         int persistAttempts = 0;
         rui::fw::Application* appPtr = nullptr;
         bool closeAllowed = false;
 
         rui::fw::AppHooks hooks;
+        hooks.constructMainWindow = dummyWindow;
         hooks.persistConfiguration = [&](rui::fw::ShutdownReason) -> rui::fw::PersistResult {
             ++persistAttempts;
             return {rui::fw::PersistStatus::WriteRefused, L"access denied"};
@@ -406,6 +491,7 @@ TEST_CASE("Application handles close save failures with Retry, Cancel, CloseAnyw
         rui::fw::Application* appPtr = nullptr;
 
         rui::fw::AppHooks hooks;
+        hooks.constructMainWindow = dummyWindow;
         hooks.persistConfiguration = [&](rui::fw::ShutdownReason) -> rui::fw::PersistResult {
             ++persistAttempts;
             return {rui::fw::PersistStatus::WriteRefused, L"session ending lock"};
@@ -503,13 +589,20 @@ TEST_CASE("WM_ENDSESSION through real WndProc persists changed setting and final
     REQUIRE(savedLog.find(pendingLogLine) != std::string::npos);
 }
 
-TEST_CASE("Application aborts startup cleanly on invalid descriptor or mid-startup failure", "[framework]") {
+TEST_CASE("Application aborts startup cleanly on invalid descriptor, missing window hook, or mid-startup failure",
+          "[framework]") {
     SECTION("invalid descriptor returns 2 without running startup steps") {
         auto bad = MakeValidDescriptor();
         bad.displayName.clear();
         rui::fw::Application app(bad);
         REQUIRE(app.Run() == 2);
         REQUIRE(app.ExecutedSteps().empty());
+    }
+
+    SECTION("unset constructMainWindow fails startup instead of silently succeeding") {
+        rui::fw::Application app(MakeValidDescriptor());
+        REQUIRE(app.Run() == 1);
+        REQUIRE(app.IsShutDown());
     }
 
     SECTION("failure in InitLogging stops before ResolveLanguage and still releases resources") {

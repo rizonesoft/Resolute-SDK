@@ -1415,23 +1415,42 @@ FRAMEWORK_PRIVATE_CONCERN_RES = (
     ("private splash screen", re.compile(r"\b(?:ShowSplash|SplashWindow|SplashScreen)\b")),
     ("private Donate surface", re.compile(r"\b(?:ShowDonate|DonateDialog|DonateWindow)\b")),
     ("private DPI awareness setup", re.compile(r"\b(?:SetProcessDpiAwarenessContext|SetProcessDPIAware)\s*\(")),
+    (
+        "private settings I/O",
+        re.compile(r"\b(?:WritePrivateProfileString[AW]?|GetPrivateProfileString[AW]?|GetPrivateProfileInt[AW]?)\s*\("),
+    ),
+    ("private logger definition", re.compile(r"\bclass\s+Logger\b|\bvoid\s+(?:WriteLog|InitLog|OpenLogFile)\s*\(")),
+    ("private localization loader", re.compile(r"\bclass\s+Localization\b|\b(?:LoadLanguagePack|ParseLngFile)\s*\(")),
+    ("private updater implementation", re.compile(r"\bclass\s+Updater\b|\b(?:CheckForUpdates|DownloadUpdateManifest)\s*\(")),
+    ("private Preferences/About dialog", re.compile(r"\b(?:ShowPreferencesDialog|PreferencesDialog|ShowAboutDialog|AboutDialog)\s*\(")),
+    ("private theme definition", re.compile(r"\bclass\s+Theme\b|\bstruct\s+ColorPalette\b")),
 )
+
+_CPP_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_CPP_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
+
+
+def _strip_cpp_comments_preserve_lines(text: str) -> str:
+    """Strip C/C++ comments while preserving newline count so line numbers remain exact."""
+    without_block = _CPP_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
+    return _CPP_LINE_COMMENT_RE.sub("", without_block)
 
 
 def eval_framework_shell(root: Path, tool, spec, ctx):
     """C01: tool contains no private implementation of framework-owned concerns
-    (startup splash, Donate surface, or private DPI awareness setup)."""
+    (startup, settings, logging, localization, update, preferences, About, DPI, or theme)."""
     hits = []
     src = root / spec["source_dir"]
     if not src.is_dir():
         return ("FAIL", f"declared source_dir {spec['source_dir']!r} is missing")
     for f in sorted(p for p in src.rglob("*") if p.is_file()):
         rel_parts = f.relative_to(root).parts
-        if "build" in rel_parts or any(p in ("sdk", "framework", "shared") for p in rel_parts):
+        if "build" in rel_parts or (rel_parts and rel_parts[0] == "sdk"):
             continue
         if f.suffix.lower() not in SOURCE_SUFFIXES:
             continue
-        for lineno, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
+        cleaned = _strip_cpp_comments_preserve_lines(f.read_text(errors="replace"))
+        for lineno, line in enumerate(cleaned.splitlines(), 1):
             for label, rx in FRAMEWORK_PRIVATE_CONCERN_RES:
                 if rx.search(line):
                     hits.append(f"{label} at {f.relative_to(root).as_posix()}:{lineno}")
@@ -2669,15 +2688,24 @@ def self_test() -> int:
         tmp = mkdtemp()
         tool_src = tmp / "extensions" / "SampleTool" / "src"
         tool_src.mkdir(parents=True)
-        (tool_src / "main.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+        (tool_src / "main.cpp").write_text(
+            "// ShowDonate was removed in D01 T03 s7; /* WritePrivateProfileStringW */\nint main() { return 0; }\n",
+            encoding="utf-8",
+        )
         spec = {"source_dir": "extensions/SampleTool"}
         verdict, detail = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert verdict == "PASS", (verdict, detail)
-        (tool_src / "legacy.cpp").write_text("void ShowDonate() {}\n", encoding="utf-8")
+        # Tool-owned framework/ subdir must still be scanned and private settings I/O rejected.
+        tool_fw = tmp / "extensions" / "SampleTool" / "framework"
+        tool_fw.mkdir(parents=True)
+        (tool_fw / "legacy.cpp").write_text(
+            "void Save() { WritePrivateProfileStringW(L\"S\", L\"K\", L\"V\", L\"a.ini\"); }\n",
+            encoding="utf-8",
+        )
         verdict2, detail2 = eval_framework_shell(tmp, "SampleTool", spec, {})
-        assert verdict2 == "FAIL" and "private Donate surface" in detail2, (verdict2, detail2)
+        assert verdict2 == "FAIL" and "private settings I/O" in detail2 and "legacy.cpp:1" in detail2, (verdict2, detail2)
 
-    case("C01 evaluator passes clean tool and rejects private Donate/splash/DPI", c01_framework_shell_evaluator)
+    case("C01 evaluator ignores comments, scans tool subdirs, and rejects private concerns", c01_framework_shell_evaluator)
 
     for d in scratch:
         shutil.rmtree(d, ignore_errors=True)

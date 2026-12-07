@@ -196,12 +196,14 @@ int Application::Run() {
 
     // 5. Construct main window directly (never a splash window).
     RecordStep(LifecycleStep::ConstructMainWindow);
-    if (m_hooks.constructMainWindow) {
-        m_mainWindow = m_hooks.constructMainWindow(m_descriptor, m_paths);
-        if (!m_mainWindow) {
-            PerformShutdown(ShutdownReason::ForcedClose);
-            return 1;
-        }
+    if (!m_hooks.constructMainWindow) {
+        PerformShutdown(ShutdownReason::ForcedClose);
+        return 1;
+    }
+    m_mainWindow = m_hooks.constructMainWindow(m_descriptor, m_paths);
+    if (!m_mainWindow) {
+        PerformShutdown(ShutdownReason::ForcedClose);
+        return 1;
     }
 
     // 6. Run message loop.
@@ -210,9 +212,16 @@ int Application::Run() {
                              ? m_hooks.runMessageLoop(m_mainWindow)
                              : DefaultRunMessageLoop(m_mainWindow);
 
-    // 7-9. Shutdown: persist configuration, flush log, release resources.
-    // Never opens a Donate dialog (StartupContract::kShowDonateOnClose == false).
-    PerformShutdown(ShutdownReason::Normal);
+    // 7-9. Shutdown: persist configuration through the close save-failure path,
+    // flush log, release resources. Never opens a Donate dialog.
+    if (!m_shutDown) {
+        if (!RequestNormalClose()) {
+            // The message loop has already exited and the save was not confirmed
+            // or consented to via CloseAnyway: release resources and report failure.
+            FinishShutdown(ShutdownReason::Normal);
+            return (exitCode != 0) ? exitCode : 4;
+        }
+    }
     return exitCode;
 }
 
@@ -221,6 +230,7 @@ bool Application::RequestNormalClose() {
 
     if (m_configLoaded && m_hooks.persistConfiguration) {
         for (;;) {
+            if (m_shutDown) return true;
             RecordStep(LifecycleStep::PersistConfiguration);
             const PersistResult res = m_hooks.persistConfiguration(ShutdownReason::Normal);
             if (res.Ok()) {
@@ -233,9 +243,12 @@ bool Application::RequestNormalClose() {
                 m_hooks.logCloseFailure(prefix + res.detail);
             }
             if (!m_hooks.onCloseSaveFailed) {
-                break;
+                // Fail closed: never discard unsaved changes without explicit CloseAnyway consent.
+                return false;
             }
             const CloseFailureAction action = m_hooks.onCloseSaveFailed(res);
+            // Session end may have completed shutdown while the failure dialog pumped messages.
+            if (m_shutDown) return true;
             if (action == CloseFailureAction::Retry) {
                 continue;
             }
