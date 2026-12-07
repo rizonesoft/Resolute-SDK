@@ -1430,22 +1430,53 @@ _STR_PREFIXES = ("u8R", "uR", "UR", "LR", "R")
 _LIT_PREFIXES = ("u8", "u", "U", "L")
 
 
-def _strip_cpp_noncode_tokens_preserve_lines(text: str) -> str:
-    """ISO C++ [lex.pptoken] maximal-munch tokenizer that blanks comments and
-    character/string literals while preserving newlines and consuming identifiers
-    and pp-numbers (including C++14 digit separators) as atomic tokens."""
+def _splice_cpp_lines(text: str) -> tuple[str, list[int]]:
+    """ISO C++ translation phase 2: splice backslash-newline sequences while mapping
+    each logical character index back to its 1-based physical line number."""
+    chars: list[str] = []
+    lines: list[int] = []
+    line = 1
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "\\":
+            if i + 1 < n and text[i + 1] == "\n":
+                line += 1
+                i += 2
+                continue
+            if i + 2 < n and text[i + 1] == "\r" and text[i + 2] == "\n":
+                line += 1
+                i += 3
+                continue
+        chars.append(text[i])
+        lines.append(line)
+        if text[i] == "\n":
+            line += 1
+        i += 1
+    return "".join(chars), lines
+
+
+def _strip_cpp_noncode_tokens(text: str, line_map: list[int]) -> tuple[str, list[int]]:
+    """ISO C++ [lex.pptoken] maximal-munch tokenizer over phase-2 spliced source
+    that blanks comments and character/string literals while preserving exact
+    1-based physical line numbers and consuming identifiers and pp-numbers
+    (including C++14 digit separators) as atomic tokens."""
     out: list[str] = []
+    out_lines: list[int] = []
     i = 0
     n = len(text)
     while i < n:
         ch = text[i]
         nxt = text[i + 1] if i + 1 < n else ""
+        cur_line = line_map[i]
 
         # 1. Line comment: // ...
         if ch == "/" and nxt == "/":
             i += 2
             while i < n and text[i] != "\n":
                 i += 1
+            out.append(" ")
+            out_lines.append(cur_line)
             continue
 
         # 2. Block comment: /* ... */
@@ -1455,10 +1486,9 @@ def _strip_cpp_noncode_tokens_preserve_lines(text: str) -> str:
                 if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
                     i += 2
                     break
-                if text[i] == "\n":
-                    out.append("\n")
                 i += 1
             out.append(" ")
+            out_lines.append(cur_line)
             continue
 
         # 3. Raw string literal: (u8|u|U|L)?R"delim(...)delim"
@@ -1474,8 +1504,8 @@ def _strip_cpp_noncode_tokens_preserve_lines(text: str) -> str:
                     end_seq = ")" + delim + '"'
                     end_pos = text.find(end_seq, j + 1)
                     if end_pos != -1:
-                        chunk = text[i : end_pos + len(end_seq)]
-                        out.append("\n" * chunk.count("\n") + " ")
+                        out.append(" ")
+                        out_lines.append(cur_line)
                         i = end_pos + len(end_seq)
                         raw_matched = True
                         break
@@ -1495,16 +1525,16 @@ def _strip_cpp_noncode_tokens_preserve_lines(text: str) -> str:
         if quote_pos != -1:
             quote = text[quote_pos]
             out.append(" ")
+            out_lines.append(cur_line)
             i = quote_pos + 1
             while i < n:
                 c = text[i]
                 if c == "\\" and i + 1 < n:
-                    if text[i + 1] == "\n":
-                        out.append("\n")
                     i += 2
                     continue
                 if c == "\n":
                     out.append("\n")
+                    out_lines.append(line_map[i])
                     i += 1
                     break
                 i += 1
@@ -1528,7 +1558,9 @@ def _strip_cpp_noncode_tokens_preserve_lines(text: str) -> str:
                     i += 1
                     continue
                 break
-            out.append(text[start:i])
+            for k in range(start, i):
+                out.append(text[k])
+                out_lines.append(line_map[k])
             continue
 
         # 6. Identifier: [A-Za-z_][A-Za-z0-9_]* consumed atomically.
@@ -1537,12 +1569,15 @@ def _strip_cpp_noncode_tokens_preserve_lines(text: str) -> str:
             i += 1
             while i < n and (text[i].isalnum() or text[i] == "_"):
                 i += 1
-            out.append(text[start:i])
+            for k in range(start, i):
+                out.append(text[k])
+                out_lines.append(line_map[k])
             continue
 
         out.append(ch)
+        out_lines.append(cur_line)
         i += 1
-    return "".join(out)
+    return "".join(out), out_lines
 
 
 def eval_framework_shell(root: Path, tool, spec, ctx):
@@ -1558,11 +1593,12 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
             continue
         if f.suffix.lower() not in SOURCE_SUFFIXES:
             continue
-        cleaned = _strip_cpp_noncode_tokens_preserve_lines(f.read_text(errors="replace"))
+        spliced, line_map = _splice_cpp_lines(f.read_text(errors="replace"))
+        cleaned, cleaned_lines = _strip_cpp_noncode_tokens(spliced, line_map)
         rel_posix = f.relative_to(root).as_posix()
         for label, rx in FRAMEWORK_PRIVATE_CONCERN_RES:
             for m in rx.finditer(cleaned):
-                lineno = cleaned.count("\n", 0, m.start()) + 1
+                lineno = cleaned_lines[m.start()] if m.start() < len(cleaned_lines) else 1
                 hits.append(f"{label} at {rel_posix}:{lineno}")
     if hits:
         return "FAIL", "; ".join(hits[:6])
@@ -2855,6 +2891,14 @@ def self_test() -> int:
             d_single,
         )
         (tool_fw / "single.cpp").unlink()
+        (tool_fw / "macro_splice.cpp").write_text(
+            '#define SAVE_CFG() WritePrivateProfileStringW \\\n'
+            '    (L"S", L"K", L"V", L"a.ini")\n',
+            encoding="utf-8",
+        )
+        v_mac, d_mac = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_mac == "FAIL" and "private settings I/O" in d_mac and "macro_splice.cpp:1" in d_mac, (v_mac, d_mac)
+        (tool_fw / "macro_splice.cpp").unlink()
         (tool_fw / "legacy.cpp").write_text(
             'void Save() {\n'
             '    WritePrivateProfileStringW\n'
