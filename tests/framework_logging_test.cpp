@@ -1673,6 +1673,7 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         ScopedTempDir tmp;
         std::atomic<bool> releaseFlush{false};
         std::atomic<bool> inDelayedFlush{false};
+        std::atomic<bool> flushTimedOut{false};
         std::atomic<bool> clearFinished{false};
         rui::fw::ClearLogResult asyncResult{};
 
@@ -1686,7 +1687,12 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         hooks.logIoHooks.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
             if (armDelay.exchange(false, std::memory_order_acq_rel)) {
                 inDelayedFlush.store(true, std::memory_order_release);
+                const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
                 while (!releaseFlush.load(std::memory_order_acquire)) {
+                    if (std::chrono::steady_clock::now() >= waitDeadline) {
+                        flushTimedOut.store(true, std::memory_order_release);
+                        break;
+                    }
                     Sleep(5);
                 }
             }
@@ -1747,6 +1753,7 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         } releaseGuard{releaseFlush};
         appPtr = &app;
         REQUIRE(app.Run() == 0);
+        REQUIRE_FALSE(flushTimedOut.load(std::memory_order_acquire));
         REQUIRE(uiMessagesProcessedWhileBlocked == 5);
         REQUIRE(clearFinished.load(std::memory_order_acquire));
         REQUIRE(asyncResult.status == rui::fw::ClearLogStatus::Cleared);
@@ -1759,6 +1766,7 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         ScopedTempDir tmp;
         std::atomic<bool> releaseFlush{false};
         std::atomic<bool> inDelayedFlush{false};
+        std::atomic<bool> flushTimedOut{false};
         std::atomic<bool> reconfFinished{false};
 
         rui::fw::AppHooks hooks;
@@ -1771,7 +1779,12 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         hooks.logIoHooks.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
             if (armDelay.exchange(false, std::memory_order_acq_rel)) {
                 inDelayedFlush.store(true, std::memory_order_release);
+                const auto waitDeadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
                 while (!releaseFlush.load(std::memory_order_acquire)) {
+                    if (std::chrono::steady_clock::now() >= waitDeadline) {
+                        flushTimedOut.store(true, std::memory_order_release);
+                        break;
+                    }
                     Sleep(5);
                 }
             }
@@ -1829,6 +1842,7 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         } releaseGuard{releaseFlush};
         appPtr = &app;
         REQUIRE(app.Run() == 0);
+        REQUIRE_FALSE(flushTimedOut.load(std::memory_order_acquire));
         REQUIRE(uiMessagesProcessedWhileBlocked == 5);
         REQUIRE(reconfFinished.load(std::memory_order_acquire));
         REQUIRE_FALSE(app.AppLogger()->IsEnabled());
