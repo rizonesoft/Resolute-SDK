@@ -6,6 +6,7 @@
 #include <resolute/animation.h>
 #include <resolute/controls/listview.h>
 #include <resolute/controls/sidebar.h>
+#include <resolute/controls/statusbar.h>
 #include <resolute/controls/toolbar.h>
 #include <resolute/dpi.h>
 #include <resolute/render.h>
@@ -105,14 +106,14 @@ struct ScopedInteractionEnv {
     ScopedInteractionEnv() {
         rui::Theme::Init();
         rui::Theme::ApplySystemAccent(std::nullopt);
-        rui::AnimationManager::SetReducedMotionQueryHook(nullptr);
-        rui::Sidebar::SetReducedMotionQueryHook(nullptr);
+        rui::AnimationManager::SetReducedMotionQueryHook([]() { return false; });
+        rui::Sidebar::SetReducedMotionQueryHook([]() { return false; });
         rui::Toolbar::SetModalChoiceHookForTest(nullptr);
         rui::ListView::SetIconConvertTestHooks(nullptr);
     }
     ~ScopedInteractionEnv() {
-        rui::AnimationManager::SetReducedMotionQueryHook(nullptr);
-        rui::Sidebar::SetReducedMotionQueryHook(nullptr);
+        rui::AnimationManager::SetReducedMotionQueryHook([]() { return false; });
+        rui::Sidebar::SetReducedMotionQueryHook([]() { return false; });
         rui::Toolbar::SetModalChoiceHookForTest(nullptr);
         rui::ListView::SetIconConvertTestHooks(nullptr);
         rui::AnimationManager::Instance().CancelAll();
@@ -836,6 +837,18 @@ TEST_CASE("Audit #17: AnimationManager reduced motion completes synchronously an
     SendMessageW(lv.Handle(), WM_KEYDOWN, VK_RETURN, 0);
     REQUIRE_FALSE(lv.IsEditing());
     REQUIRE(lv.LastEditedText() == L"Alpha2");
+
+    // StatusBar indeterminate progress and spinner icon under reduced motion must NOT stack-overflow.
+    rui::StatusBar sb;
+    sb.Create(host.hwnd, GetModuleHandleW(nullptr), 6016);
+    sb.UpdateDpi(96);
+    sb.Resize(0, 0, 400, sb.ScaledHeight());
+    sb.StartProgress();
+    sb.AddNotifyIcon(1, rui::NotifyIconKind::Spinner);
+    REQUIRE(mgr.Count() == 0);
+    (void)RenderControlToImg(sb, 400, static_cast<UINT>(sb.ScaledHeight()));
+    sb.StopProgress();
+    sb.ClearNotifyIcons();
 
     // Restoring reduced motion to false restores normal queued animation timing.
     g_rm = false;

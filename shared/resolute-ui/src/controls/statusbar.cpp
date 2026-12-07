@@ -220,8 +220,20 @@ void StatusBar::StartProgress() { SetProgress(-1.0f); }
 void StatusBar::StopProgress()  { HideProgress(); }
 
 void StatusBar::StartIndeterminateLoop() {
+    if (AnimationManager::IsReducedMotion()) {
+        m_progressAnimId = 0;
+        m_progressPhase = 0.5f;
+        Repaint();
+        return;
+    }
     struct LoopHelper {
         static void Start(StatusBar* sb) {
+            if (AnimationManager::IsReducedMotion()) {
+                sb->m_progressAnimId = 0;
+                sb->m_progressPhase = 0.5f;
+                sb->Repaint();
+                return;
+            }
             sb->m_progressAnimId = AnimationManager::Instance().AnimateFor(sb, 
                 0.0f, 1.0f, 1200.0f, ease::InOutCubic,
                 [sb](float v, const Animation&) {
@@ -230,7 +242,8 @@ void StatusBar::StartIndeterminateLoop() {
                 },
                 [sb]() {
                     sb->m_progressAnimId = 0;
-                    if (sb->m_progressVisible && sb->m_progressValue < 0.0f)
+                    if (sb->m_progressVisible && sb->m_progressValue < 0.0f &&
+                        !AnimationManager::IsReducedMotion())
                         LoopHelper::Start(sb);
                 }
             );
@@ -250,9 +263,17 @@ void StatusBar::AddNotifyIcon(int id, NotifyIconKind kind) {
     ni.alpha = 1.0f;
 
     if (kind == NotifyIconKind::Spinner) {
+        if (AnimationManager::IsReducedMotion()) {
+            ni.angle = 0.0f;
+            ni.spinAnim = 0;
+            m_notifyIcons.push_back(ni);
+            Repaint();
+            return;
+        }
         // Continuous rotation
         struct SpinLoop {
             static void Start(StatusBar* sb, int iconId) {
+                if (AnimationManager::IsReducedMotion()) return;
                 // Find the icon by id
                 for (auto& icon : sb->m_notifyIcons) {
                     if (icon.id == iconId) {
@@ -271,7 +292,8 @@ void StatusBar::AddNotifyIcon(int id, NotifyIconKind kind) {
                                 for (auto& ic : sb->m_notifyIcons) {
                                     if (ic.id == iconId) {
                                         ic.spinAnim = 0;
-                                        if (ic.kind == NotifyIconKind::Spinner)
+                                        if (ic.kind == NotifyIconKind::Spinner &&
+                                            !AnimationManager::IsReducedMotion())
                                             SpinLoop::Start(sb, iconId);
                                         break;
                                     }
