@@ -2995,17 +2995,19 @@ _C07_SURFACE_TEXT_SINKS = {
 }
 
 
-def _split_top_level_call_args(tokens: list[tuple[str, str, int]], open_paren_idx: int) -> list[list[tuple[str, str, int]]]:
+def _split_top_level_args(
+    tokens: list[tuple[str, str, int]], open_idx: int, open_tok: str = "l_paren", close_tok: str = "r_paren"
+) -> list[list[tuple[str, str, int]]]:
     args: list[list[tuple[str, str, int]]] = []
     cur: list[tuple[str, str, int]] = []
     depth = 0
-    for j in range(open_paren_idx, len(tokens)):
+    for j in range(open_idx, len(tokens)):
         tk, tx, ln = tokens[j]
-        if tk == "l_paren":
+        if tk == open_tok:
             depth += 1
             if depth == 1:
                 continue
-        elif tk == "r_paren":
+        elif tk == close_tok:
             depth -= 1
             if depth == 0:
                 if cur:
@@ -3018,6 +3020,10 @@ def _split_top_level_call_args(tokens: list[tuple[str, str, int]], open_paren_id
         if depth >= 1:
             cur.append((tk, tx, ln))
     return args
+
+
+def _split_top_level_call_args(tokens: list[tuple[str, str, int]], open_paren_idx: int) -> list[list[tuple[str, str, int]]]:
+    return _split_top_level_args(tokens, open_paren_idx, "l_paren", "r_paren")
 
 
 def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
@@ -3109,13 +3115,15 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                             findings.append(f"{rel_posix}:{lineno} defines private localization loader '{text}()'")
             if text in _C06_PACK_OPEN_IDENTIFIERS:
                 arg_toks: list[tuple[str, str, int]] = []
-                if nxt_k == "l_paren":
-                    for a in _split_top_level_call_args(tokens, idx + 1):
+                if nxt_k in ("l_paren", "l_brace"):
+                    close_k = "r_paren" if nxt_k == "l_paren" else "r_brace"
+                    for a in _split_top_level_args(tokens, idx + 1, nxt_k, close_k):
                         arg_toks.extend(a)
                 elif text in ("ifstream", "wifstream", "fstream", "wfstream") and nxt_k == "raw_identifier":
                     k2 = tokens[idx + 2][0] if idx + 2 < len(tokens) else ""
-                    if k2 == "l_paren":
-                        for a in _split_top_level_call_args(tokens, idx + 2):
+                    if k2 in ("l_paren", "l_brace"):
+                        close_k2 = "r_paren" if k2 == "l_paren" else "r_brace"
+                        for a in _split_top_level_args(tokens, idx + 2, k2, close_k2):
                             arg_toks.extend(a)
                 if any(_is_lng_literal(ak, ax) or (ak == "raw_identifier" and ax in lng_vars) for ak, ax, _ in arg_toks):
                     findings.append(f"{rel_posix}:{lineno} opens .lng pack directly via {text}")
@@ -3153,6 +3161,63 @@ def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
         tokens = _tokenize_cpp_with_clang(f, clang_exe, keep_strings=True)
         rel_posix = f.relative_to(root).as_posix()
 
+        _l10n_lookup_names = {"Get", "Format", "Translate", "Tr", "Localized"}
+
+        def _is_user_text_literal(tk: str, tx: str) -> bool:
+            if not tk.endswith("string_literal"):
+                return False
+            q = tx.find('"')
+            inner = tx[q + 1 : -1] if q != -1 and tx.endswith('"') else ""
+            return any(ch.isalpha() for ch in inner)
+
+        def _find_unlocalized_literal(expr_tokens: list[tuple[str, str, int]]) -> tuple[str, int] | None:
+            # Walk expression tokens, skipping arguments inside localization lookup calls
+            # (e.g. loc.Get(L"Main", L"Title") or loc.Format(L"Main", L"Body", ...)),
+            # while catching both top-level literals and literals inside non-l10n formatting calls.
+            skip_depths: list[int] = []
+            depth = 0
+            for j, (ak, ax, aln) in enumerate(expr_tokens):
+                if ak == "l_paren":
+                    depth += 1
+                    prev_k = expr_tokens[j - 1][0] if j > 0 else ""
+                    prev_x = expr_tokens[j - 1][1] if j > 0 else ""
+                    if prev_k == "raw_identifier" and prev_x in _l10n_lookup_names:
+                        skip_depths.append(depth)
+                elif ak == "r_paren":
+                    if skip_depths and skip_depths[-1] == depth:
+                        skip_depths.pop()
+                    depth = max(0, depth - 1)
+                elif not skip_depths and _is_user_text_literal(ak, ax):
+                    return (ax, aln)
+            return None
+
+        # Collect variables initialized or assigned from raw user-visible string literals.
+        raw_text_vars: dict[str, str] = {}
+        for idx, (kind, text, _) in enumerate(tokens):
+            if kind != "raw_identifier" or text in _l10n_lookup_names or text in _C07_SURFACE_TEXT_SINKS:
+                continue
+            prev_k = tokens[idx - 1][0] if idx > 0 else ""
+            if prev_k in ("period", "arrow", "coloncolon"):
+                continue
+            nxt_k = tokens[idx + 1][0] if idx + 1 < len(tokens) else ""
+            if nxt_k == "equal":
+                rhs: list[tuple[str, str, int]] = []
+                j = idx + 2
+                while j < len(tokens) and tokens[j][0] != "semi":
+                    rhs.append(tokens[j])
+                    j += 1
+                hit = _find_unlocalized_literal(rhs)
+                if hit is not None:
+                    raw_text_vars[text] = hit[0]
+            elif nxt_k in ("l_paren", "l_brace"):
+                close_k = "r_paren" if nxt_k == "l_paren" else "r_brace"
+                init_toks: list[tuple[str, str, int]] = []
+                for a in _split_top_level_args(tokens, idx + 1, nxt_k, close_k):
+                    init_toks.extend(a)
+                hit = _find_unlocalized_literal(init_toks)
+                if hit is not None:
+                    raw_text_vars[text] = hit[0]
+
         for idx, (kind, text, lineno) in enumerate(tokens):
             if kind != "raw_identifier" or text not in _C07_SURFACE_TEXT_SINKS:
                 continue
@@ -3160,21 +3225,17 @@ def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
                 continue
             args = _split_top_level_call_args(tokens, idx + 1)
             for arg in args:
-                # Only inspect top-level tokens of the argument (not arguments inside nested calls
-                # like loc.Get(L"Section", L"Key")).
-                nested = 0
+                hit = _find_unlocalized_literal(arg)
+                if hit is not None:
+                    findings.append(f"{rel_posix}:{hit[1]} passes raw literal {hit[0]} to {text}()")
+                    break
+                # Also catch variable-bound raw text passed into the sink (e.g. SetWindowTextW(hwnd, title)).
                 for ak, ax, aln in arg:
-                    if ak == "l_paren":
-                        nested += 1
-                    elif ak == "r_paren":
-                        nested -= 1
-                    elif nested == 0 and ak.endswith("string_literal"):
-                        # Strip prefix (L, u8, u, U) and outer quotes.
-                        q = ax.find('"')
-                        inner = ax[q + 1 : -1] if q != -1 and ax.endswith('"') else ""
-                        if any(ch.isalpha() for ch in inner):
-                            findings.append(f"{rel_posix}:{aln} passes raw literal {ax} to {text}()")
-                            break
+                    if ak == "raw_identifier" and ax in raw_text_vars:
+                        findings.append(
+                            f"{rel_posix}:{aln} passes raw-literal variable '{ax}' ({raw_text_vars[ax]}) to {text}()"
+                        )
+                        break
 
     if not scanned:
         return ("FAIL", f"no C/C++ source files found under {src_rel}")
@@ -5533,9 +5594,8 @@ def self_test() -> int:
             bad6_dir.mkdir(parents=True)
             (bad6_dir / "loader.cpp").write_text(
                 '#include <fstream>\n'
-                'void run() {\n'
-                '    const char* p = "Language/de.lng";\n'
-                '    std::ifstream in(p);\n'
+                'void ReadTranslations() {\n'
+                '    std::ifstream in{"Language/de.lng"};\n'
                 '}\n',
                 encoding="utf-8",
             )
@@ -5547,12 +5607,13 @@ def self_test() -> int:
             (bad7_dir / "ui.cpp").write_text(
                 '#include <windows.h>\n'
                 'void show(HWND hwnd) {\n'
-                '    SetWindowTextW(hwnd, L"Hardcoded English Title");\n'
+                '    const wchar_t* title = L"Settings";\n'
+                '    SetWindowTextW(hwnd, title);\n'
                 '}\n',
                 encoding="utf-8",
             )
             v7_bad, d7_bad = eval_l10n_surface_strings(tmp_l10n, "BadC07", {"source_dir": "extensions/BadC07"}, {})
-            assert v7_bad == "FAIL" and "Hardcoded English Title" in d7_bad, (v7_bad, d7_bad)
+            assert v7_bad == "FAIL" and "Settings" in d7_bad, (v7_bad, d7_bad)
         finally:
             shutil.rmtree(tmp_l10n, ignore_errors=True)
     except Exception as exc:

@@ -94,6 +94,7 @@ struct LocalizationIoHooks {
 };
 
 [[nodiscard]] bool IsRtlLanguageCode(std::wstring_view code) noexcept;
+[[nodiscard]] bool IsSafeLanguageCode(std::wstring_view code) noexcept;
 [[nodiscard]] std::wstring FormatPackErrorReason(const ParsedLanguagePack& pack);
 [[nodiscard]] ParsedLanguagePack ParseLanguagePackBytes(
     std::string_view bytes, const std::filesystem::path& path);
@@ -137,6 +138,8 @@ public:
     // Three-tier lookup: active tool pack -> active common pack -> built-in English -> "[sec.key]".
     // Logs each missing (code, section, key) at most once.
     [[nodiscard]] std::wstring Get(std::wstring_view section, std::wstring_view key) const;
+    // Quiet three-tier lookup that never emits a diagnostic write (safe to call from Logger callbacks).
+    [[nodiscard]] std::wstring GetQuiet(std::wstring_view section, std::wstring_view key) const;
 
     // Formats Get(section, key) replacing %{Program.Name} and positional %1..%N placeholders.
     [[nodiscard]] std::wstring Format(
@@ -163,8 +166,8 @@ public:
     [[nodiscard]] std::vector<std::wstring> ReportedMissingKeys() const;
 
 private:
-    void LogDiagnosticLocked(std::wstring_view msg) const;
-    void RecordMissingKeyLocked(std::wstring_view code, std::wstring_view sec, std::wstring_view key) const;
+    void LogDiagnostic(std::wstring_view msg) const;
+    std::wstring RecordMissingKeyLocked(std::wstring_view code, std::wstring_view sec, std::wstring_view key) const;
     [[nodiscard]] const std::wstring* LookupInTable(
         const StringTable& table, const std::wstring& lowerSec, const std::wstring& lowerKey) const;
     [[nodiscard]] size_t CountTranslatedKeys(

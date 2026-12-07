@@ -136,8 +136,9 @@ TEST_CASE("Framework l10n: UTF-16 LE BOM, UTF-8, non-Latin text, and 35-pack Fir
     REQUIRE_FALSE(loc.IsRtl());
     REQUIRE(loc.Format(L"About", L"Window_Title") == L"\x5173\x4E8E Sample Tool");
 
-    // Verify all 35 unchanged Firemin packs when Resolute-Classic is present beside the SDK.
-    const fs::path fireminCorpus = fs::path(L"D:\\GitHub\\Resolute-Classic\\Resolute\\Language\\Firemin");
+    // Verify all 35 unchanged Firemin packs when Resolute-Classic is checked out beside the SDK.
+    const fs::path fireminCorpus =
+        fs::path(RESOLUTE_SOURCE_ROOT).parent_path() / L"Resolute-Classic" / L"Resolute" / L"Language" / L"Firemin";
     std::error_code ec;
     if (fs::is_directory(fireminCorpus, ec) && !ec) {
         size_t loadedCount = 0;
@@ -229,6 +230,23 @@ TEST_CASE("Framework l10n: whole-pack rejection on every malformed-pack class re
     expectRejected(L"no_lang", rui::fw::PackErrorKind::MissingLanguageSection);
     expectRejected(L"empty_name", rui::fw::PackErrorKind::MissingLanguageSection);
     expectRejected(L"missing_pack", rui::fw::PackErrorKind::Missing);
+
+    // Path traversal / rooted language codes MUST be rejected before touching the filesystem.
+    WriteUtf8File(tmp.Path() / L"Other" / L"de.lng", "[Language]\nName = Escaped\nCode = de\n");
+    expectRejected(L"..\\Other\\de", rui::fw::PackErrorKind::Unreadable);
+    expectRejected(L"\\\\server\\share\\de", rui::fw::PackErrorKind::Unreadable);
+
+    // Oversized pack (> 4 MiB) MUST fail closed before allocation.
+    const auto hugePath = langDir / L"huge.lng";
+    {
+        std::ofstream hugeOut(hugePath, std::ios::binary | std::ios::trunc);
+        std::string chunk(1024 * 1024, 'A');
+        for (int i = 0; i < 5; ++i) hugeOut.write(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+    }
+    const auto hugeParsed = rui::fw::ParseLanguagePackFile(hugePath);
+    REQUIRE_FALSE(hugeParsed.ok);
+    REQUIRE(hugeParsed.errorKind == rui::fw::PackErrorKind::Unreadable);
+    REQUIRE(hugeParsed.winError == ERROR_FILE_TOO_LARGE);
 
     // Duplicate key must report exact key and both line numbers (5 and 7).
     const auto dupParsed = rui::fw::ParseLanguagePackFile(langDir / L"dup.lng");
@@ -487,9 +505,55 @@ TEST_CASE("Framework l10n: Application default startup resolves Settings.Languag
         REQUIRE(app.AppLocalization() != nullptr);
         REQUIRE(app.AppLocalization()->ActiveLanguageCode() == L"de");
         REQUIRE(app.AppLocalization()->Get(L"Custom", L"Hello") == L"Hallo");
+        // Request an English-only key through the production Application wiring (where
+        // AppLogger()->SetPrefixLookup(AppLocalization()->MakeLogPrefixLookup()) is active):
+        // MUST NOT deadlock when emitting the missing-key warning!
+        REQUIRE(app.AppLocalization()->Get(L"Messages", L"Button_OK") == L"OK");
+        REQUIRE(app.AppLocalization()->ReportedMissingKeys().size() == 1);
     }
 
-    // 2. Empty Settings.Language -> ordered Windows display languages (regional, iw, no, fallback en).
+    // 2. Empty Settings.Language -> ordered Windows display languages (regional, iw, no, fallback en),
+    // parsing ONLY the matched pack rather than all packs in the folder.
+    {
+        ScopedTempDir tmp;
+        for (const auto& c : {std::wstring(L"de"), std::wstring(L"fr"), std::wstring(L"es"), std::wstring(L"it")}) {
+            WriteUtf8File(
+                tmp.Path() / L"Language" / (c + L".lng"),
+                "[Language]\nName = Pack\nCode = " + std::string(c.begin(), c.end()) + "\n");
+        }
+        int packReadCount = 0;
+        rui::fw::AppHooks hooks;
+        hooks.settingsEnv = {
+            .executableDir = tmp.Path(),
+            .localAppDataDir = tmp.Path(),
+            .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
+        };
+        hooks.localizationIoHooks.queryWindowsPreferredLanguages = []() {
+            return std::vector<std::wstring>{L"de-AT"};
+        };
+        hooks.localizationIoHooks.readFileBytes = [&](const fs::path& p, std::string& out, DWORD& err) -> bool {
+            ++packReadCount;
+            std::ifstream in(p, std::ios::binary);
+            if (!in.is_open()) {
+                err = ERROR_FILE_NOT_FOUND;
+                return false;
+            }
+            out.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+            err = ERROR_SUCCESS;
+            return true;
+        };
+        hooks.constructMainWindow = [](const rui::fw::ToolDescriptor&, const rui::fw::AppPaths&) -> HWND {
+            return reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
+        };
+        hooks.runMessageLoop = [](HWND) -> int { return 0; };
+        hooks.releaseResources = [](rui::fw::ShutdownReason) {};
+
+        rui::fw::Application app(MakeTool(), std::move(hooks));
+        REQUIRE(app.Run() == 0);
+        REQUIRE(app.AppLocalization()->ActiveLanguageCode() == L"de");
+        REQUIRE(packReadCount == 1);
+    }
+
     auto runWithWindowsLangs = [](const std::vector<std::wstring>& winLangs,
                                   const std::vector<std::wstring>& packCodes) -> std::wstring {
         ScopedTempDir tmp;

@@ -71,6 +71,8 @@ std::wstring FormatWin32Error(DWORD err) {
     return msg;
 }
 
+constexpr uint64_t kMaxPackFileBytes = 4ULL * 1024ULL * 1024ULL;  // 4 MiB ceiling for .lng packs
+
 bool DefaultReadFileBytes(const std::filesystem::path& path, std::string& outBytes, DWORD& winErr) {
     winErr = ERROR_SUCCESS;
     outBytes.clear();
@@ -92,6 +94,11 @@ bool DefaultReadFileBytes(const std::filesystem::path& path, std::string& outByt
         CloseHandle(h);
         return false;
     }
+    if (static_cast<uint64_t>(sz.QuadPart) > kMaxPackFileBytes) {
+        winErr = ERROR_FILE_TOO_LARGE;
+        CloseHandle(h);
+        return false;
+    }
     const size_t total = static_cast<size_t>(sz.QuadPart);
     outBytes.resize(total);
     size_t readTotal = 0;
@@ -105,11 +112,14 @@ bool DefaultReadFileBytes(const std::filesystem::path& path, std::string& outByt
             return false;
         }
         if (got == 0) {
-            break;
+            // Premature EOF (file truncated mid-read): fail closed instead of accepting a partial prefix.
+            winErr = ERROR_HANDLE_EOF;
+            CloseHandle(h);
+            outBytes.clear();
+            return false;
         }
         readTotal += got;
     }
-    outBytes.resize(readTotal);
     CloseHandle(h);
     return true;
 }
@@ -251,6 +261,16 @@ std::wstring PrimarySubtag(std::wstring_view normTag) {
 }
 
 }  // namespace
+
+bool IsSafeLanguageCode(std::wstring_view code) noexcept {
+    if (code.empty() || code.size() > 32) return false;
+    for (wchar_t ch : code) {
+        const bool ok = (ch >= L'a' && ch <= L'z') || (ch >= L'A' && ch <= L'Z') ||
+                        (ch >= L'0' && ch <= L'9') || ch == L'-' || ch == L'_';
+        if (!ok) return false;
+    }
+    return true;
+}
 
 bool IsRtlLanguageCode(std::wstring_view code) noexcept {
     if (code.empty()) return false;
@@ -461,6 +481,8 @@ ParsedLanguagePack ParseLanguagePackFile(
         pack.winError = err;
         if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
             pack.errorKind = PackErrorKind::Missing;
+        } else if (err == ERROR_HANDLE_EOF) {
+            pack.errorKind = PackErrorKind::Truncated;
         } else {
             pack.errorKind = PackErrorKind::Unreadable;
             pack.errorDetail = FormatWin32Error(err);
@@ -610,21 +632,23 @@ Localization::Localization(
     m_totalBuiltinKeyCount = CountKeysInTable(m_builtinEnglish);
 }
 
-void Localization::LogDiagnosticLocked(std::wstring_view msg) const {
+void Localization::LogDiagnostic(std::wstring_view msg) const {
+    // Must ALWAYS be called WITHOUT holding m_mutex, because m_logger->Write() invokes
+    // m_prefixLookup (which calls Localization::Get() and re-acquires m_mutex).
     if (m_logger && !msg.empty()) {
         (void)m_logger->Write(LogLevel::Warning, msg);
     }
 }
 
-void Localization::RecordMissingKeyLocked(
+std::wstring Localization::RecordMissingKeyLocked(
     std::wstring_view code, std::wstring_view sec, std::wstring_view key) const {
     const std::wstring token =
         ToLowerAscii(code) + L":" + ToLowerAscii(sec) + L"." + ToLowerAscii(key);
     if (m_reportedMissingKeys.insert(token).second) {
-        LogDiagnosticLocked(
-            L"Missing localization key [" + std::wstring(sec) + L"] " + std::wstring(key) +
-            L" for language '" + std::wstring(code) + L"'; using fallback.");
+        return L"Missing localization key [" + std::wstring(sec) + L"] " + std::wstring(key) +
+               L" for language '" + std::wstring(code) + L"'; using fallback.";
     }
+    return {};
 }
 
 const std::wstring* Localization::LookupInTable(
@@ -661,91 +685,107 @@ bool Localization::LoadLanguage(
     if (outReason) outReason->clear();
 
     const bool isEnglish = targetCode.empty() || EqualsIgnoreCaseAscii(targetCode, L"en");
+    if (!isEnglish && !IsSafeLanguageCode(targetCode)) {
+        const std::wstring reason = L"invalid language code (must contain only ASCII letters, digits, '-' or '_')";
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            m_lastLoadError = PackErrorKind::Unreadable;
+            m_lastLoadReason = reason;
+            m_lastLoadFile = targetCode;
+        }
+        if (outError) *outError = PackErrorKind::Unreadable;
+        if (outReason) *outReason = reason;
+        LogDiagnostic(L"Rejected unsafe language code '" + targetCode + L"': " + reason);
+        return false;
+    }
+
     const std::wstring fileCode = isEnglish ? L"en" : targetCode;
     const std::filesystem::path toolPackPath = m_toolLangDir / (fileCode + L".lng");
     ParsedLanguagePack parsedTool = ParseLanguagePackFile(toolPackPath, m_ioHooks);
 
     ParsedLanguagePack parsedCommon;
     bool hasCommon = false;
+    std::wstring commonDiag;
     if (!m_commonLangDir.empty()) {
         const std::filesystem::path commonPath = m_commonLangDir / (fileCode + L".lng");
         parsedCommon = ParseLanguagePackFile(commonPath, m_ioHooks);
         if (parsedCommon.ok) {
             hasCommon = true;
         } else if (parsedCommon.errorKind != PackErrorKind::Missing) {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            LogDiagnosticLocked(
-                L"Common language pack '" + parsedCommon.fileName + L"' cannot be used: " +
-                parsedCommon.errorDetail);
+            commonDiag = L"Common language pack '" + parsedCommon.fileName + L"' cannot be used: " +
+                         parsedCommon.errorDetail;
         }
     }
 
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (isEnglish) {
-        m_activeCode = L"en";
-        m_activeRtl = false;
-        if (parsedTool.ok) {
-            m_activeName = parsedTool.name;
-            m_activeToolPack = std::move(parsedTool);
-            m_hasActiveToolPack = true;
-            m_lastLoadError = PackErrorKind::None;
-            m_lastLoadReason.clear();
-            m_lastLoadFile.clear();
-        } else {
-            m_activeName = L"English";
-            m_activeToolPack = ParsedLanguagePack{};
-            m_hasActiveToolPack = false;
-            if (parsedTool.errorKind != PackErrorKind::Missing) {
-                m_lastLoadError = parsedTool.errorKind;
-                m_lastLoadReason = parsedTool.errorDetail;
-                m_lastLoadFile = parsedTool.fileName;
-                LogDiagnosticLocked(
-                    L"Language pack '" + parsedTool.fileName + L"' cannot be used: " +
-                    parsedTool.errorDetail + L". Using built-in English.");
-            } else {
+    std::wstring toolDiag;
+    bool result = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (isEnglish) {
+            m_activeCode = L"en";
+            m_activeRtl = false;
+            if (parsedTool.ok) {
+                m_activeName = parsedTool.name;
+                m_activeToolPack = std::move(parsedTool);
+                m_hasActiveToolPack = true;
                 m_lastLoadError = PackErrorKind::None;
                 m_lastLoadReason.clear();
                 m_lastLoadFile.clear();
+            } else {
+                m_activeName = L"English";
+                m_activeToolPack = ParsedLanguagePack{};
+                m_hasActiveToolPack = false;
+                if (parsedTool.errorKind != PackErrorKind::Missing) {
+                    m_lastLoadError = parsedTool.errorKind;
+                    m_lastLoadReason = parsedTool.errorDetail;
+                    m_lastLoadFile = parsedTool.fileName;
+                    toolDiag = L"Language pack '" + parsedTool.fileName + L"' cannot be used: " +
+                               parsedTool.errorDetail + L". Using built-in English.";
+                } else {
+                    m_lastLoadError = PackErrorKind::None;
+                    m_lastLoadReason.clear();
+                    m_lastLoadFile.clear();
+                }
             }
-        }
-        if (hasCommon) {
-            m_activeCommonPack = std::move(parsedCommon);
-            m_hasActiveCommonPack = true;
+            if (hasCommon) {
+                m_activeCommonPack = std::move(parsedCommon);
+                m_hasActiveCommonPack = true;
+            } else {
+                m_activeCommonPack = ParsedLanguagePack{};
+                m_hasActiveCommonPack = false;
+            }
+            result = true;
+        } else if (!parsedTool.ok) {
+            // Whole-pack rejection: do NOT swap or mutate active language state.
+            m_lastLoadError = parsedTool.errorKind;
+            m_lastLoadReason = parsedTool.errorDetail;
+            m_lastLoadFile = parsedTool.fileName;
+            if (outError) *outError = parsedTool.errorKind;
+            if (outReason) *outReason = parsedTool.errorDetail;
+            toolDiag = L"Language pack '" + parsedTool.fileName + L"' cannot be used: " + parsedTool.errorDetail;
+            result = false;
         } else {
-            m_activeCommonPack = ParsedLanguagePack{};
-            m_hasActiveCommonPack = false;
+            m_activeCode = parsedTool.code;
+            m_activeName = parsedTool.name;
+            m_activeRtl = parsedTool.isRtl;
+            m_activeToolPack = std::move(parsedTool);
+            m_hasActiveToolPack = true;
+            if (hasCommon) {
+                m_activeCommonPack = std::move(parsedCommon);
+                m_hasActiveCommonPack = true;
+            } else {
+                m_activeCommonPack = ParsedLanguagePack{};
+                m_hasActiveCommonPack = false;
+            }
+            m_lastLoadError = PackErrorKind::None;
+            m_lastLoadReason.clear();
+            m_lastLoadFile.clear();
+            result = true;
         }
-        return true;
     }
-
-    if (!parsedTool.ok) {
-        // Whole-pack rejection: do NOT swap or mutate active language state.
-        m_lastLoadError = parsedTool.errorKind;
-        m_lastLoadReason = parsedTool.errorDetail;
-        m_lastLoadFile = parsedTool.fileName;
-        if (outError) *outError = parsedTool.errorKind;
-        if (outReason) *outReason = parsedTool.errorDetail;
-        LogDiagnosticLocked(
-            L"Language pack '" + parsedTool.fileName + L"' cannot be used: " + parsedTool.errorDetail);
-        return false;
-    }
-
-    m_activeCode = parsedTool.code;
-    m_activeName = parsedTool.name;
-    m_activeRtl = parsedTool.isRtl;
-    m_activeToolPack = std::move(parsedTool);
-    m_hasActiveToolPack = true;
-    if (hasCommon) {
-        m_activeCommonPack = std::move(parsedCommon);
-        m_hasActiveCommonPack = true;
-    } else {
-        m_activeCommonPack = ParsedLanguagePack{};
-        m_hasActiveCommonPack = false;
-    }
-    m_lastLoadError = PackErrorKind::None;
-    m_lastLoadReason.clear();
-    m_lastLoadFile.clear();
-    return true;
+    if (!commonDiag.empty()) LogDiagnostic(commonDiag);
+    if (!toolDiag.empty()) LogDiagnostic(toolDiag);
+    return result;
 }
 
 bool Localization::LoadFromSettings(std::wstring_view savedLanguageCode) {
@@ -763,7 +803,7 @@ bool Localization::LoadFromSettings(std::wstring_view savedLanguageCode) {
         }
         // Saved pack could not be loaded: fall back to English while preserving the failure reason
         // and the requested saved code (never overwriting Settings.Language).
-        const std::wstring failedFile = saved + L".lng";
+        const std::wstring failedFile = IsSafeLanguageCode(saved) ? (saved + L".lng") : saved;
         (void)LoadLanguage(L"en");
         std::lock_guard<std::mutex> lock(m_mutex);
         m_requestedCode = saved;
@@ -773,20 +813,53 @@ bool Localization::LoadFromSettings(std::wstring_view savedLanguageCode) {
         return false;
     }
 
-    // Empty saved language -> resolve Windows preferred display languages against usable packs.
-    const PackDiscoveryResult disc = DiscoverLanguagePacks();
-    std::vector<std::wstring> usableCodes;
-    for (const auto& p : disc.packs) {
-        if (p.usable) {
-            usableCodes.push_back(p.code);
+    // Empty saved language -> list available .lng filenames (without parsing all packs) and
+    // try only the matching Windows preferred language candidate(s) in order.
+    std::vector<std::wstring> candidateCodes;
+    if (m_ioHooks.listDir) {
+        std::vector<std::filesystem::path> allFiles;
+        DWORD err = ERROR_SUCCESS;
+        if (m_ioHooks.listDir(m_toolLangDir, allFiles, err)) {
+            for (const auto& f : allFiles) {
+                if (EqualsIgnoreCaseAscii(f.extension().wstring(), L".lng")) {
+                    const std::wstring stem = f.stem().wstring();
+                    if (IsSafeLanguageCode(stem)) candidateCodes.push_back(stem);
+                }
+            }
+        }
+    } else {
+        std::error_code ec;
+        if (std::filesystem::is_directory(m_toolLangDir, ec) && !ec) {
+            std::filesystem::directory_iterator it(m_toolLangDir, ec);
+            for (; !ec && it != std::filesystem::directory_iterator(); it.increment(ec)) {
+                std::error_code regEc;
+                if (!it->is_regular_file(regEc) || regEc) continue;
+                if (EqualsIgnoreCaseAscii(it->path().extension().wstring(), L".lng")) {
+                    const std::wstring stem = it->path().stem().wstring();
+                    if (IsSafeLanguageCode(stem)) candidateCodes.push_back(stem);
+                }
+            }
         }
     }
+
     const std::vector<std::wstring> winLangs =
         m_ioHooks.queryWindowsPreferredLanguages ? m_ioHooks.queryWindowsPreferredLanguages()
                                                  : QueryWindowsDisplayLanguages();
-    const std::wstring matched = MatchWindowsLanguage(winLangs, usableCodes);
-    if (LoadLanguage(matched)) {
-        return true;
+    // Try each matched candidate in order; if a matched pack is damaged, remove it from the
+    // candidate list and try the next Windows preference before falling back to English.
+    while (!candidateCodes.empty()) {
+        const std::wstring matched = MatchWindowsLanguage(winLangs, candidateCodes);
+        if (EqualsIgnoreCaseAscii(matched, L"en")) {
+            break;
+        }
+        if (LoadLanguage(matched)) {
+            return true;
+        }
+        candidateCodes.erase(
+            std::remove_if(
+                candidateCodes.begin(), candidateCodes.end(),
+                [&matched](const std::wstring& c) { return EqualsIgnoreCaseAscii(c, matched); }),
+            candidateCodes.end());
     }
     (void)LoadLanguage(L"en");
     return true;
@@ -806,25 +879,34 @@ std::wstring Localization::Get(std::wstring_view section, std::wstring_view key)
     const std::wstring lowerSec = ToLowerAscii(TrimWs(section));
     const std::wstring lowerKey = ToLowerAscii(TrimWs(key));
 
-    std::lock_guard<std::mutex> lock(m_mutex);
-    if (m_hasActiveToolPack) {
-        if (const auto* val = LookupInTable(m_activeToolPack.sections, lowerSec, lowerKey)) {
-            return *val;
+    std::wstring result;
+    std::wstring pendingDiag;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        if (m_hasActiveToolPack) {
+            if (const auto* val = LookupInTable(m_activeToolPack.sections, lowerSec, lowerKey)) {
+                return *val;
+            }
+        }
+        if (m_hasActiveCommonPack) {
+            if (const auto* val = LookupInTable(m_activeCommonPack.sections, lowerSec, lowerKey)) {
+                return *val;
+            }
+        }
+        if (const auto* val = LookupInTable(m_builtinEnglish, lowerSec, lowerKey)) {
+            result = *val;
+            if (!EqualsIgnoreCaseAscii(m_activeCode, L"en")) {
+                pendingDiag = RecordMissingKeyLocked(m_activeCode, section, key);
+            }
+        } else {
+            result = L"[" + std::wstring(section) + L"." + std::wstring(key) + L"]";
+            pendingDiag = RecordMissingKeyLocked(m_activeCode, section, key);
         }
     }
-    if (m_hasActiveCommonPack) {
-        if (const auto* val = LookupInTable(m_activeCommonPack.sections, lowerSec, lowerKey)) {
-            return *val;
-        }
+    if (!pendingDiag.empty()) {
+        LogDiagnostic(pendingDiag);
     }
-    if (const auto* val = LookupInTable(m_builtinEnglish, lowerSec, lowerKey)) {
-        if (!EqualsIgnoreCaseAscii(m_activeCode, L"en")) {
-            RecordMissingKeyLocked(m_activeCode, section, key);
-        }
-        return *val;
-    }
-    RecordMissingKeyLocked(m_activeCode, section, key);
-    return L"[" + std::wstring(section) + L"." + std::wstring(key) + L"]";
+    return result;
 }
 
 std::wstring Localization::Format(
@@ -866,17 +948,39 @@ std::wstring Localization::Format(
     return text;
 }
 
+std::wstring Localization::GetQuiet(std::wstring_view section, std::wstring_view key) const {
+    const std::wstring lowerSec = ToLowerAscii(TrimWs(section));
+    const std::wstring lowerKey = ToLowerAscii(TrimWs(key));
+
+    std::lock_guard<std::mutex> lock(m_mutex);
+    if (m_hasActiveToolPack) {
+        if (const auto* val = LookupInTable(m_activeToolPack.sections, lowerSec, lowerKey)) {
+            return *val;
+        }
+    }
+    if (m_hasActiveCommonPack) {
+        if (const auto* val = LookupInTable(m_activeCommonPack.sections, lowerSec, lowerKey)) {
+            return *val;
+        }
+    }
+    if (const auto* val = LookupInTable(m_builtinEnglish, lowerSec, lowerKey)) {
+        return *val;
+    }
+    return L"[" + std::wstring(section) + L"." + std::wstring(key) + L"]";
+}
+
 LogPrefixLookup Localization::MakeLogPrefixLookup() const {
     return [this](LogLevel level) -> std::wstring {
+        // Use GetQuiet so formatting a log line inside Logger::m_mutex never re-enters Logger::Write.
         switch (level) {
             case LogLevel::Success:
-                return Get(L"Logging", L"Prefix_Success");
+                return GetQuiet(L"Logging", L"Prefix_Success");
             case LogLevel::Warning:
-                return Get(L"Logging", L"Prefix_Warning");
+                return GetQuiet(L"Logging", L"Prefix_Warning");
             case LogLevel::Error:
-                return Get(L"Logging", L"Prefix_Error");
+                return GetQuiet(L"Logging", L"Prefix_Error");
             case LogLevel::Finished:
-                return Get(L"Logging", L"Prefix_Finished");
+                return GetQuiet(L"Logging", L"Prefix_Finished");
             case LogLevel::Information:
                 return {};
         }
