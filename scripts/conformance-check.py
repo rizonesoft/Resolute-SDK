@@ -2171,12 +2171,34 @@ def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> t
         if rc2 != 0:
             return ("FAIL", f"C03 fresh reader process failed to recover persisted nonce (exit {rc2}): {out2.strip()[:200]}")
 
-        # Negative proof: deleting <Tool>.ini must cause a fresh reader process to fail.
+        # Negative proof: deleting <Tool>.ini must cause a fresh reader process to exit with
+        # the designated clean-refusal status (12), never exit 0, crash, or timeout (-1).
         ini_file.unlink()
-        rc3, _ = _run_c03_child([str(exe_path), "--verify-setting", str(tmp_run), "C03Probe", nonce], tmp_run)
-        if rc3 == 0:
-            return ("FAIL", f"C03 reader process exited 0 even after {tool}.ini was deleted")
-        return ("PASS", f"fresh-process write, on-disk {tool}.ini read-back, and missing-file refusal verified")
+        rc3, out3 = _run_c03_child([str(exe_path), "--verify-setting", str(tmp_run), "C03Probe", nonce], tmp_run)
+        if rc3 != 12:
+            return (
+                "FAIL",
+                f"C03 missing-file probe expected clean refusal exit 12 after {tool}.ini was deleted, got exit {rc3}: {out3.strip()[:200]}",
+            )
+
+        # If structured typed readback evidence is also supplied in result, enforce strict
+        # type+value equality (rejecting e.g. int 1 vs bool True).
+        rec = result.get("settings_readback")
+        if isinstance(rec, dict) and tool in rec and isinstance(rec[tool], dict):
+            rec = rec[tool]
+        if isinstance(rec, dict):
+            written = rec.get("written")
+            read_back = rec.get("read_back")
+            if isinstance(written, dict) and isinstance(read_back, dict):
+                type_mismatches = [
+                    f"{k}: wrote {v!r} ({type(v).__name__}), read {read_back.get(k)!r} ({type(read_back.get(k)).__name__})"
+                    for k, v in written.items()
+                    if k not in read_back or type(read_back[k]) is not type(v) or read_back[k] != v
+                ]
+                if type_mismatches:
+                    return ("FAIL", "typed settings read-back mismatch: " + "; ".join(type_mismatches[:4]))
+
+        return ("PASS", f"fresh-process write, on-disk {tool}.ini read-back, and missing-file refusal (exit 12) verified")
     finally:
         shutil.rmtree(tmp_run, ignore_errors=True)
 
@@ -3873,9 +3895,46 @@ def self_test() -> int:
             '}\n',
         )
         v_ao, d_ao = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(alwaysok_exe)}, {})
-        assert v_ao == "FAIL" and "deleted" in d_ao, (v_ao, d_ao)
+        assert v_ao == "FAIL" and "expected clean refusal exit 12" in d_ao, (v_ao, d_ao)
 
-        # 5. Missing exe -> FAIL.
+        # 5. Consumer that crashes / exits abnormally (e.g. exit 99) when INI is missing -> FAIL (never PASS on crash).
+        crash_missing_exe = _compile_probe(
+            "c03_crash_missing",
+            '#include <filesystem>\n#include <fstream>\n#include <string>\n'
+            'int main(int argc, char** argv) {\n'
+            '  if (argc < 5) return 2;\n'
+            '  std::string mode = argv[1], dir = argv[2], key = argv[3], val = argv[4];\n'
+            '  auto p = std::filesystem::path(dir) / "SampleTool.ini";\n'
+            '  if (mode == "--write-setting") {\n'
+            '    std::ofstream out(p, std::ios::binary | std::ios::trunc);\n'
+            '    out << "[SampleTool]\\r\\n" << key << "=" << val << "\\r\\n";\n'
+            '    return 0;\n'
+            '  }\n'
+            '  if (mode == "--verify-setting") {\n'
+            '    std::ifstream in(p, std::ios::binary);\n'
+            '    if (!in) return 99;\n'
+            '    std::string content((std::istreambuf_iterator<char>(in)), {});\n'
+            '    return content.find(key + "=" + val) != std::string::npos ? 0 : 12;\n'
+            '  }\n'
+            '  return 4;\n'
+            '}\n',
+        )
+        v_cr, d_cr = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(crash_missing_exe)}, {})
+        assert v_cr == "FAIL" and "expected clean refusal exit 12" in d_cr and "got exit 99" in d_cr, (v_cr, d_cr)
+
+        # 6. Typed setting mismatch (int 1 vs bool True) MUST FAIL even when the string nonce survives.
+        typed_bad_res = {
+            "settings_readback": {
+                "SampleTool": {
+                    "written": {"ProcessPriority": 1},
+                    "read_back": {"ProcessPriority": True},
+                }
+            }
+        }
+        v_tb, d_tb = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, typed_bad_res)
+        assert v_tb == "FAIL" and "typed settings read-back mismatch" in d_tb, (v_tb, d_tb)
+
+        # 7. Missing exe -> FAIL.
         v_miss, _ = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, {})
         assert v_miss == "FAIL"
 
