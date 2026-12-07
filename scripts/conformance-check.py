@@ -2558,11 +2558,10 @@ def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tupl
 
 
 _C05_ACTION_LINE_RE = re.compile(
-    r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) : '
+    r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} : '
     r'(?:(?:Success|Warning|Error|Finished): )?'
     r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)"(?: \| .*)?$'
 )
-_C05_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 
 
 def _unescape_c05_field(raw: str) -> str:
@@ -2570,45 +2569,60 @@ def _unescape_c05_field(raw: str) -> str:
 
 
 def _parse_c05_action_counts(
-    log_path: Path, run_started_at: str | None = None
+    log_path: Path, *, fresh_run_dir: bool, pre_run_lines: list[str] | None
 ) -> tuple[dict[tuple[str, str], int] | None, str]:
-    """Read the active log file and any rotated `<stem>.<digits>.log` siblings in the same
-    directory, counting exact `(action, target)` pairs from anchored LogAction lines.
-    When rotated siblings exist, `run_started_at` (`YYYY-MM-DD HH:MM:SS`) is required so
-    entries from prior runs cannot certify an omitted action in the current run."""
+    """Read rotated `<stem>.<digits>.log` siblings (oldest first) followed by the active log file
+    in chronological order. Enforces exact run isolation: either `fresh_run_dir=True` (empty log
+    directory before the driven run) or an exact `pre_run_lines` baseline prefix that is stripped
+    before counting current-run `(action, target)` pairs, closing same-second timestamp collisions."""
     if not log_path.is_file():
         return None, f"log file does not exist: {log_path}"
-    if run_started_at is not None and not _C05_TIMESTAMP_RE.match(run_started_at):
-        return None, f"invalid run_started_at timestamp: {run_started_at!r}"
+    if not fresh_run_dir and pre_run_lines is None:
+        return None, (
+            "logging_actions must declare either fresh_run_dir=true (isolated empty run directory) "
+            "or pre_run_lines (exact pre-run log baseline) to isolate current-run records from prior runs"
+        )
     stem = log_path.stem
-    rotated_re = re.compile(rf"^{re.escape(stem)}\.\d+\.log$", re.IGNORECASE)
-    rotated_siblings: list[Path] = []
+    rotated_re = re.compile(rf"^{re.escape(stem)}\.(\d+)\.log$", re.IGNORECASE)
+    rotated_pairs: list[tuple[int, Path]] = []
     try:
-        for sibling in sorted(log_path.parent.iterdir()):
-            if sibling.is_file() and sibling != log_path and rotated_re.match(sibling.name):
-                rotated_siblings.append(sibling)
+        for sibling in log_path.parent.iterdir():
+            if sibling.is_file() and sibling != log_path:
+                rm = rotated_re.match(sibling.name)
+                if rm:
+                    rotated_pairs.append((int(rm.group(1)), sibling))
     except OSError as exc:
         return None, f"could not list log directory {log_path.parent}: {exc}"
-    if rotated_siblings and run_started_at is None:
-        return None, (
-            f"rotated log sibling(s) present ({rotated_siblings[0].name}) without "
-            "run_started_at boundary to isolate current run from prior runs"
-        )
-    files_to_read: list[Path] = [log_path] + rotated_siblings
-    counts: dict[tuple[str, str], int] = {}
+    # Chronological order: highest-numbered rotated archive (oldest) down to .1.log, then active .log.
+    rotated_pairs.sort(key=lambda pair: pair[0], reverse=True)
+    files_to_read: list[Path] = [p for _, p in rotated_pairs] + [log_path]
+
+    all_lines: list[str] = []
     for fpath in files_to_read:
         try:
             text = fpath.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
             return None, f"could not read log file {fpath}: {exc}"
         for line in text.splitlines():
-            m = _C05_ACTION_LINE_RE.match(line.strip())
-            if m:
-                ts = m.group(1)
-                if run_started_at is not None and ts < run_started_at:
-                    continue
-                pair = (_unescape_c05_field(m.group(2)), _unescape_c05_field(m.group(3)))
-                counts[pair] = counts.get(pair, 0) + 1
+            s = line.strip()
+            if s:
+                all_lines.append(s)
+
+    if not fresh_run_dir:
+        assert pre_run_lines is not None
+        baseline = [ln.strip() for ln in pre_run_lines if ln.strip()]
+        if len(all_lines) < len(baseline) or all_lines[:len(baseline)] != baseline:
+            return None, "post-run chronological log does not start with the declared pre_run_lines baseline"
+        run_lines = all_lines[len(baseline):]
+    else:
+        run_lines = all_lines
+
+    counts: dict[tuple[str, str], int] = {}
+    for line in run_lines:
+        m = _C05_ACTION_LINE_RE.match(line)
+        if m:
+            pair = (_unescape_c05_field(m.group(1)), _unescape_c05_field(m.group(2)))
+            counts[pair] = counts.get(pair, 0) + 1
     return counts, ""
 
 
@@ -2643,11 +2657,15 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         pair = (act, tgt)
         expected[pair] = expected.get(pair, 0) + 1
 
-    run_started_at = rec.get("run_started_at")
-    if run_started_at is not None and not isinstance(run_started_at, str):
-        return ("FAIL", "logging_actions.run_started_at must be a YYYY-MM-DD HH:MM:SS string")
+    fresh_run_dir = rec.get("fresh_run_dir") is True
+    pre_run_lines = rec.get("pre_run_lines")
+    if pre_run_lines is not None:
+        if not isinstance(pre_run_lines, list) or not all(isinstance(x, str) for x in pre_run_lines):
+            return ("FAIL", "logging_actions.pre_run_lines must be a list of strings")
 
-    actual, err = _parse_c05_action_counts(log_path, run_started_at=run_started_at)
+    actual, err = _parse_c05_action_counts(
+        log_path, fresh_run_dir=fresh_run_dir, pre_run_lines=pre_run_lines
+    )
     if actual is None:
         return ("FAIL", err)
 
@@ -4587,6 +4605,7 @@ def self_test() -> int:
             "logging_actions": {
                 "SampleTool": {
                     "log_path": "Logs/SampleTool.log",
+                    "fresh_run_dir": True,
                     "driven_actions": [
                         {"action": "scan", "target": r"C:\Program Files\App"},
                         {"action": "flush-dns", "target": "resolver-cache"},
@@ -4620,6 +4639,7 @@ def self_test() -> int:
             "logging_actions": {
                 "SampleTool": {
                     "log_path": "Logs/SampleTool.log",
+                    "fresh_run_dir": True,
                     "driven_actions": [{"action": "scan", "target": " Report.txt"}],
                 }
             }
@@ -4631,8 +4651,7 @@ def self_test() -> int:
         v5_lead_bad, d5_lead_bad = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, lead_res)
         assert v5_lead_bad == "FAIL", (v5_lead_bad, d5_lead_bad)
 
-        # 5c. C05 rotation-spanning: two actions split across SampleTool.1.log and SampleTool.log pass 1:1
-        # with run_started_at; missing/duplicate on either side, prior-run record, or omitted run_started_at all FAIL.
+        # 5c. C05 rotation-spanning + same-second prior-run isolation via exact pre_run_lines baseline.
         rot_file = tmp / "Logs" / "SampleTool.1.log"
         rot_file.write_text(
             '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | pre-rotate\n',
@@ -4642,15 +4661,11 @@ def self_test() -> int:
             '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" | post-rotate\n',
             encoding="utf-8",
         )
-        # Missing run_started_at when rotated sibling exists -> fail closed.
-        v5_nobnd, d5_nobnd = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
-        assert v5_nobnd == "FAIL" and "run_started_at" in d5_nobnd, (v5_nobnd, d5_nobnd)
-
-        rot_res = {
+        # Missing both fresh_run_dir and pre_run_lines -> fail closed.
+        no_iso_res = {
             "logging_actions": {
                 "SampleTool": {
                     "log_path": "Logs/SampleTool.log",
-                    "run_started_at": "2026-12-07 09:15:00",
                     "driven_actions": [
                         {"action": "scan", "target": r"C:\Program Files\App"},
                         {"action": "flush-dns", "target": "resolver-cache"},
@@ -4658,7 +4673,11 @@ def self_test() -> int:
                 }
             }
         }
-        v5_rot_ok, d5_rot_ok = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, rot_res)
+        v5_nobnd, d5_nobnd = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, no_iso_res)
+        assert v5_nobnd == "FAIL" and "pre_run_lines" in d5_nobnd, (v5_nobnd, d5_nobnd)
+
+        # Fresh isolated run directory split across rotation -> PASS.
+        v5_rot_ok, d5_rot_ok = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
         assert v5_rot_ok == "PASS", (v5_rot_ok, d5_rot_ok)
 
         # Duplicate in rotated file -> FAIL.
@@ -4667,7 +4686,7 @@ def self_test() -> int:
             '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | dup\n',
             encoding="utf-8",
         )
-        v5_rot_dup, d5_rot_dup = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, rot_res)
+        v5_rot_dup, d5_rot_dup = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
         assert v5_rot_dup == "FAIL" and "expected 1, found 2" in d5_rot_dup, (v5_rot_dup, d5_rot_dup)
 
         # Duplicate on active side -> FAIL.
@@ -4680,24 +4699,58 @@ def self_test() -> int:
             '2026-12-07 09:15:04 : Success: ACTION="flush-dns" TARGET="resolver-cache" | dup\n',
             encoding="utf-8",
         )
-        v5_act_dup, d5_act_dup = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, rot_res)
+        v5_act_dup, d5_act_dup = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
         assert v5_act_dup == "FAIL" and "expected 1, found 2" in d5_act_dup, (v5_act_dup, d5_act_dup)
 
-        # Prior-run record in rotated file (< run_started_at) MUST NOT certify an omitted current-run action.
-        rot_file.write_text(
-            '2026-12-07 08:00:00 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | previous run\n',
+        # Missing second action on active side while first action stays in rotated file -> FAIL.
+        log_file.write_text('2026-12-07 09:15:03 : Routine heartbeat without action\n', encoding="utf-8")
+        v5_miss_active, d5_miss_active = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
+        assert v5_miss_active == "FAIL" and "expected 1, found 0" in d5_miss_active, (v5_miss_active, d5_miss_active)
+
+        # Same-second prior-run record in rotated file MUST NOT certify an omitted current-run action.
+        prior_line = '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | run'
+        rot_file.write_text(prior_line + "\n", encoding="utf-8")
+        log_file.write_text(
+            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" | run2\n',
             encoding="utf-8",
         )
+        same_sec_res = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "pre_run_lines": [prior_line],
+                    "driven_actions": [
+                        {"action": "scan", "target": r"C:\Program Files\App"},
+                        {"action": "flush-dns", "target": "resolver-cache"},
+                    ],
+                }
+            }
+        }
+        v5_same_sec_miss, d5_same_sec_miss = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, same_sec_res
+        )
+        assert v5_same_sec_miss == "FAIL" and "expected 1, found 0" in d5_same_sec_miss, (
+            v5_same_sec_miss, d5_same_sec_miss
+        )
+
+        # When current run DOES log its own byte-identical same-second record after the baseline -> PASS.
+        log_file.write_text(
+            prior_line + "\n"
+            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" | run2\n',
+            encoding="utf-8",
+        )
+        v5_same_sec_ok, d5_same_sec_ok = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, same_sec_res
+        )
+        assert v5_same_sec_ok == "PASS", (v5_same_sec_ok, d5_same_sec_ok)
+
+        # Missing first action with active log still present (no rotated sibling) -> FAIL.
+        rot_file.unlink()
         log_file.write_text(
             '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" | current run\n',
             encoding="utf-8",
         )
-        v5_old, d5_old = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, rot_res)
-        assert v5_old == "FAIL" and "expected 1, found 0" in d5_old, (v5_old, d5_old)
-
-        # Missing first action with active log still present (no rotated sibling) -> FAIL.
-        rot_file.unlink()
-        v5_miss_act, d5_miss_act = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, rot_res)
+        v5_miss_act, d5_miss_act = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
         assert v5_miss_act == "FAIL" and "expected 1, found 0" in d5_miss_act, (v5_miss_act, d5_miss_act)
 
         # 6. C05 negative: missing log file -> clean FAIL.
