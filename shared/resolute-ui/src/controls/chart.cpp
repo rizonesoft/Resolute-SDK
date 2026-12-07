@@ -16,6 +16,9 @@ namespace rui {
 
 namespace {
 
+constexpr UINT kMsgFocusSeries = WM_APP + 0x41;
+constexpr UINT kMsgFocusRoot   = WM_APP + 0x42;
+
 constexpr int64_t kEpochDiff100Ns = 116444736000000000LL;  // 1601-01-01 to 1970-01-01 in 100ns
 constexpr int64_t kTicksPerMs     = 10000LL;
 
@@ -184,6 +187,7 @@ public:
         }
         case UIA_IsControlElementPropertyId:
         case UIA_IsContentElementPropertyId:
+        case UIA_IsKeyboardFocusablePropertyId:
             pRetVal->vt      = VT_BOOL;
             pRetVal->boolVal = VARIANT_TRUE;
             break;
@@ -434,7 +438,12 @@ public:
     }
     HRESULT STDMETHODCALLTYPE SetFocus() override {
         if (!m_chart || !m_chart->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
-        ::SetFocus(m_chart->Handle());
+        HWND hwnd = m_chart->Handle();
+        if (hwnd && GetCurrentThreadId() != GetWindowThreadProcessId(hwnd, nullptr)) {
+            SendMessageW(hwnd, kMsgFocusRoot, 0, 0);
+            return S_OK;
+        }
+        ::SetFocus(hwnd);
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override {
@@ -1308,6 +1317,10 @@ void Chart::NotifyUiaValueChanged(int seriesIdx) {
 }
 
 void Chart::FocusSeries(int seriesIndex) {
+    if (m_hwnd && GetCurrentThreadId() != GetWindowThreadProcessId(m_hwnd, nullptr)) {
+        SendMessageW(m_hwnd, kMsgFocusSeries, static_cast<WPARAM>(seriesIndex), 0);
+        return;
+    }
     if (seriesIndex < 0 || seriesIndex >= static_cast<int>(m_series.size())) {
         return;
     }
@@ -1332,6 +1345,12 @@ void Chart::FocusSeries(int seriesIndex) {
     }
     Repaint();
     NotifyUiaValueChanged(seriesIndex);
+    if (m_uiaProvider && UiaClientsAreListening()) {
+        if (auto* child = m_uiaProvider->GetOrCreateChild(seriesIndex)) {
+            UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(child),
+                                    UIA_AutomationFocusChangedEventId);
+        }
+    }
 }
 
 // ── Interaction (Always Over Original Unreduced Visible Samples) ─
@@ -2298,6 +2317,12 @@ LRESULT CALLBACK Chart::ChartProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_GETDLGCODE:
         return DLGC_WANTARROWS;
+    case kMsgFocusSeries:
+        self->FocusSeries(static_cast<int>(wp));
+        return 0;
+    case kMsgFocusRoot:
+        ::SetFocus(hwnd);
+        return 0;
     case WM_GETOBJECT:
         if (static_cast<long>(lp) == UiaRootObjectId) {
             if (!self->m_uiaProvider) {
