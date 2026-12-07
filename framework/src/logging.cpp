@@ -468,7 +468,12 @@ bool Logger::ClearPendingTruncateMarkerLocked(DWORD* outErr) {
         if (outErr) *outErr = (err != ERROR_SUCCESS) ? err : ERROR_WRITE_FAULT;
         return false;
     }
-    (void)FlushFileBuffers(m_fileLockHandle);
+    DWORD flushErr = ERROR_SUCCESS;
+    if (m_ioHooks.flushSidecar) {
+        (void)m_ioHooks.flushSidecar(m_fileLockHandle, flushErr);
+    } else {
+        (void)DefaultFlushHandle(m_fileLockHandle, flushErr);
+    }
     return true;
 }
 
@@ -720,6 +725,13 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
 }
 
 bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
+    // Never archive an unrepaired active log containing a pending write-ahead marker or
+    // unterminated partial tail into .1.log.
+    DWORD repairErr = ERROR_SUCCESS;
+    if (!VerifyAndRepairTailLocked(&repairErr)) {
+        RecordWriteFailureLocked(repairErr != ERROR_SUCCESS ? repairErr : ERROR_WRITE_FAULT, outEvents);
+        return false;
+    }
     CloseLocked();
     const std::filesystem::path rotatedPath = m_resolution.logDir / (m_descriptor.shortName + L".1.log");
     std::error_code ec;
@@ -1090,8 +1102,11 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
                 CloseLocked();
             } else if (m_handle != INVALID_HANDLE_VALUE) {
                 FileLockGuard fileLock(*this);
+                DWORD repairErr = ERROR_SUCCESS;
                 if (!fileLock.Acquired()) {
                     RecordWriteFailureLocked(fileLock.Error(), events);
+                } else if (!VerifyAndRepairTailLocked(&repairErr)) {
+                    RecordWriteFailureLocked(repairErr != ERROR_SUCCESS ? repairErr : ERROR_WRITE_FAULT, events);
                 } else if (QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
                     (void)ForceRotateLocked(events);
                 }
@@ -1118,8 +1133,11 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
             m_enabled = enabled;
             if (m_enabled) {
                 FileLockGuard fileLock(*this);
+                DWORD repairErr = ERROR_SUCCESS;
                 if (!fileLock.Acquired()) {
                     RecordWriteFailureLocked(fileLock.Error(), events);
+                } else if (!VerifyAndRepairTailLocked(&repairErr)) {
+                    RecordWriteFailureLocked(repairErr != ERROR_SUCCESS ? repairErr : ERROR_WRITE_FAULT, events);
                 } else if (QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
                     (void)ForceRotateLocked(events);
                 }

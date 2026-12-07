@@ -969,6 +969,78 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         // After commit, the WAL marker is cleared back to 0 bytes.
         REQUIRE(fs::file_size(walLock) == 0);
         walA.Close();
+
+        // 2m. Live storage-limit lowering after a blocked flush+rollback MUST repair the active
+        // log via the WAL marker before rotating into .1.log, so the rotated archive NEVER
+        // contains the rejected row.
+        ScopedTempDir rotTmp;
+        rui::fw::SettingsResolution rotRes;
+        rotRes.ok = true;
+        rotRes.mode = rui::fw::SettingsMode::Portable;
+        rotRes.dataDir = rotTmp.Path();
+        const auto rotLog = rotTmp.Path() / L"Logs" / L"SampleTool.log";
+        const auto rotArchive = rotTmp.Path() / L"Logs" / L"SampleTool.1.log";
+        bool failRotFlush = false;
+        bool rotReadOnlySet = false;
+        rui::fw::LogIoHooks rotHooks;
+        rotHooks.nowLocalTime = []() { return FixedTime(15); };
+        rotHooks.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
+            if (failRotFlush) {
+                failRotFlush = false;
+                rotReadOnlySet = (SetFileAttributesW(rotLog.c_str(), FILE_ATTRIBUTE_READONLY) != FALSE);
+                err = ERROR_DISK_FULL;
+                return false;
+            }
+            if (!FlushFileBuffers(h)) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+        rui::fw::Logger rotLogger(MakeTool(), rotRes, std::move(rotHooks));
+        REQUIRE(rotLogger.Open());
+        REQUIRE(rotLogger.Write(rui::fw::LogLevel::Information, L"Clean baseline before rotate"));
+        const uint64_t rotCleanSize = fs::file_size(rotLog);
+        failRotFlush = true;
+        REQUIRE_FALSE(rotLogger.Write(rui::fw::LogLevel::Error, L"Rejected row must not enter archive"));
+        REQUIRE(rotLogger.IsWriteFailed());
+        REQUIRE(rotReadOnlySet);
+        REQUIRE(fs::file_size(rotLog) > rotCleanSize);
+        REQUIRE(SetFileAttributesW(rotLog.c_str(), FILE_ATTRIBUTE_NORMAL));
+        // Lower live storage limit below rotCleanSize so Reconfigure rotates immediately.
+        rotLogger.Reconfigure(true, 16);
+        REQUIRE(fs::exists(rotArchive));
+        const auto archiveLines = ReadLines(rotArchive);
+        REQUIRE(archiveLines.size() == 1);
+        REQUIRE(archiveLines[0] == "2026-12-07 09:15:15 : Clean baseline before rotate");
+        rotLogger.Close();
+
+        // 2n. Deciding branch in ClearPendingTruncateMarkerLocked: if FlushFileBuffers on the
+        // write-through sidecar fails AFTER SetEndOfFile(0) already succeeded (and after the
+        // active log was already OS-flushed), Write() MUST still commit cleanly rather than
+        // returning failure with a 0-byte sidecar.
+        ScopedTempDir sidecarFlushTmp;
+        rui::fw::SettingsResolution sidecarFlushRes;
+        sidecarFlushRes.ok = true;
+        sidecarFlushRes.mode = rui::fw::SettingsMode::Portable;
+        sidecarFlushRes.dataDir = sidecarFlushTmp.Path();
+        const auto sidecarFlushLock = sidecarFlushTmp.Path() / L"Logs" / L"SampleTool.log.lock";
+        int sidecarFlushCalls = 0;
+        rui::fw::LogIoHooks sidecarFlushHooks;
+        sidecarFlushHooks.nowLocalTime = []() { return FixedTime(16); };
+        sidecarFlushHooks.flushSidecar = [&](HANDLE, DWORD& err) -> bool {
+            ++sidecarFlushCalls;
+            err = ERROR_WRITE_FAULT;
+            return false;
+        };
+        rui::fw::Logger sidecarFlushLogger(MakeTool(), sidecarFlushRes, std::move(sidecarFlushHooks));
+        REQUIRE(sidecarFlushLogger.Open());
+        REQUIRE(sidecarFlushLogger.Write(rui::fw::LogLevel::Success, L"Committed despite sidecar post-trunc flush error"));
+        REQUIRE(sidecarFlushCalls == 1);
+        REQUIRE_FALSE(sidecarFlushLogger.IsWriteFailed());
+        REQUIRE(sidecarFlushLogger.Entries().size() == 1);
+        REQUIRE(fs::file_size(sidecarFlushLock) == 0);
+        sidecarFlushLogger.Close();
     }
 
     // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.
