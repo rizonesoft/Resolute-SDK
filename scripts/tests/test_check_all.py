@@ -33,6 +33,9 @@ EXPECTED_GATES = [
     "agent tiers",
     "profile self-test",
     "conformance self-test",
+    "refdata verify self-test",
+    "refdata embed self-test",
+    "refdata server self-test",
     "smoke self-test",
     "elevated-smoke self-test",
     "scripts unit tests",
@@ -196,6 +199,13 @@ class CheckAllTests(unittest.TestCase):
         self.assertIn("--self-test", by_name["profile self-test"]["Args"])
         self.assertTrue(any("conformance-check.py" in a for a in by_name["conformance self-test"]["Args"]))
         self.assertIn("--self-test", by_name["conformance self-test"]["Args"])
+        self.assertTrue(any("refdata-verify.py" in a for a in by_name["refdata verify self-test"]["Args"]))
+        self.assertIn("--self-test", by_name["refdata verify self-test"]["Args"])
+        self.assertTrue(any("refdata-embed.py" in a for a in by_name["refdata embed self-test"]["Args"]))
+        self.assertIn("--self-test", by_name["refdata embed self-test"]["Args"])
+        self.assertEqual(by_name["refdata server self-test"]["Exe"], "pwsh")
+        self.assertTrue(any("server.ps1" in a for a in by_name["refdata server self-test"]["Args"]))
+        self.assertIn("-SelfTest", by_name["refdata server self-test"]["Args"])
         self.assertTrue(any("smoke-run.py" in a for a in by_name["smoke self-test"]["Args"]))
         self.assertIn("--self-test", by_name["smoke self-test"]["Args"])
         self.assertEqual(by_name["elevated-smoke self-test"]["Exe"], "pwsh")
@@ -225,7 +235,7 @@ class CheckAllTests(unittest.TestCase):
             cwd=ROOT / "scripts",
         )
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("check-all: 20 gate(s) ok", proc.stdout)
+        self.assertIn("check-all: 23 gate(s) ok", proc.stdout)
         self.assertTrue((self.log_dir / "gate-results.json").is_file())
         seen = []
         for line in proc.stdout.splitlines():
@@ -251,7 +261,7 @@ class CheckAllTests(unittest.TestCase):
                     "-GateOverridesJson", str(ov),
                 ])
                 self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
-                self.assertIn("check-all: 1 of 20 gate(s) FAILED", proc.stdout)
+                self.assertIn("check-all: 1 of 23 gate(s) FAILED", proc.stdout)
                 self.assertIn(f"--- {gate}: last 25 lines of", proc.stdout)
                 self.assertIn("line-40", proc.stdout)
                 self.assertNotIn("line-1\n", proc.stdout)
@@ -268,7 +278,7 @@ class CheckAllTests(unittest.TestCase):
             "-GateOverridesJson", str(ov),
         ])
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn("check-all: 13 gate(s) ok, 7 skipped (-SkipBuild)", proc.stdout)
+        self.assertIn("check-all: 16 gate(s) ok, 7 skipped (-SkipBuild)", proc.stdout)
         for g in SKIP_BUILD_GATES:
             self.assertRegex(proc.stdout, rf"{re.escape(g)}\s+skipped\s+0\.0s\s+-SkipBuild")
 
@@ -487,7 +497,7 @@ class CheckAllTests(unittest.TestCase):
             "-GateOverridesJson", str(ov),
         ])
         self.assertEqual(good.returncode, 0, good.stdout + good.stderr)
-        self.assertIn("check-all: 13 gate(s) ok, 7 skipped (-SkipBuild)", good.stdout)
+        self.assertIn("check-all: 16 gate(s) ok, 7 skipped (-SkipBuild)", good.stdout)
         self.assertRegex(good.stdout, r"brand assets\s+ok")
 
     def test_brand_check_fails_when_expected_asset_omitted_or_unexpected(self):

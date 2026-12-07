@@ -22,6 +22,7 @@ add_executable(resolute_tests
     parity/parity.cpp
     focus_guard.cpp
     fence.cpp
+    motion_default.cpp
     main.cpp
 )
 

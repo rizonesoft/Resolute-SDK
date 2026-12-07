@@ -9,8 +9,6 @@
 
 #include "focus_guard.h"
 
-#include <resolute/animation.h>
-
 #include <catch2/catch_session.hpp>
 
 #include <windows.h>
@@ -18,10 +16,6 @@
 // The process entry point: external by definition.
 int wmain(int argc, wchar_t* argv[]) {  // NOLINT(misc-use-internal-linkage)
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-    // Keep animation tests deterministic across Windows 11 desktops (animations on)
-    // and headless Windows Server CI runners (SPI_GETCLIENTAREAANIMATION == FALSE).
-    // Dedicated reduced-motion tests override this hook explicitly.
-    rui::AnimationManager::SetReducedMotionQueryHook([]() { return false; });
     focusguard::Start();
     int rc = Catch::Session().run(argc, argv);
     focusguard::Stop();
