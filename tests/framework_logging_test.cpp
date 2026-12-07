@@ -424,6 +424,7 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         truncRes.dataDir = truncTmp.Path();
         const auto truncLogPath = truncTmp.Path() / L"Logs" / L"SampleTool.log";
         bool injectPartialAndBlockTrunc = false;
+        DWORD injectedPrefixBytes = 0;
         rui::fw::LogIoHooks truncHooks;
         truncHooks.nowLocalTime = []() { return FixedTime(2); };
         truncHooks.sessionIdOverride = L"sess-trunc";
@@ -432,7 +433,10 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
                 injectPartialAndBlockTrunc = false;
                 DWORD written = 0;
                 const DWORD half = static_cast<DWORD>(bytes.size() / 2);
-                (void)WriteFile(h, bytes.data(), half, &written, nullptr);
+                const BOOL wroteOk = WriteFile(h, bytes.data(), half, &written, nullptr);
+                if (wroteOk) {
+                    injectedPrefixBytes = written;
+                }
                 // Mark the file read-only so RollbackUnflushedWriteLocked's CreateFileW(FILE_WRITE_DATA)
                 // genuinely fails at the Win32 layer.
                 SetFileAttributesW(truncLogPath.c_str(), FILE_ATTRIBUTE_READONLY);
@@ -452,22 +456,28 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         REQUIRE(truncLogger.Open());
         REQUIRE(truncLogger.Write(rui::fw::LogLevel::Information, L"Committed prefix line"));
         REQUIRE(truncLogger.Entries().size() == 1);
+        const uint64_t cleanSize = fs::file_size(truncLogPath);
 
         injectPartialAndBlockTrunc = true;
         REQUIRE_FALSE(truncLogger.Write(rui::fw::LogLevel::Error, L"Interrupted partial line"));
+        REQUIRE(injectedPrefixBytes > 0);
         REQUIRE(truncLogger.IsWriteFailed());
         REQUIRE(truncLogger.Entries().size() == 1);
+        // Confirm the partial fragment bytes are genuinely present on disk while rollback is blocked.
+        REQUIRE(fs::file_size(truncLogPath) == cleanSize + injectedPrefixBytes);
 
-        // While read-only blocks truncation, TryAgain() MUST fail closed and never publish the fragment.
+        // While read-only blocks truncation, TryAgain() MUST fail closed and leave the fragment unpublished.
         REQUIRE_FALSE(truncLogger.TryAgain());
         REQUIRE(truncLogger.IsWriteFailed());
         REQUIRE(truncLogger.Entries().size() == 1);
+        REQUIRE(fs::file_size(truncLogPath) == cleanSize + injectedPrefixBytes);
 
         // Restore writability -> TryAgain() repairs the exact record boundary and recovers.
         REQUIRE(SetFileAttributesW(truncLogPath.c_str(), FILE_ATTRIBUTE_NORMAL));
         REQUIRE(truncLogger.TryAgain());
         REQUIRE_FALSE(truncLogger.IsWriteFailed());
         REQUIRE(truncLogger.Entries().size() == 1);
+        REQUIRE(fs::file_size(truncLogPath) == cleanSize);
 
         // Next LogAction produces clean SESSION_START + exactly one parseable action line.
         REQUIRE(truncLogger.LogAction(L"after-trunc-recovery", L"Target", rui::fw::LogLevel::Success));
@@ -479,6 +489,28 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         REQUIRE(truncLines[1].find("SESSION_START=\"sess-trunc\"") != std::string::npos);
         REQUIRE(truncLines[2] ==
                 "2026-12-07 09:15:02 : Success: ACTION=\"after-trunc-recovery\" TARGET=\"Target\" SESSION=\"sess-trunc\" LEVEL=\"Success\"");
+
+        // 2b. Relaunch recovery: a brand-new Logger opening a file that ends with an unterminated
+        // partial fragment from a crashed/failed-truncation previous launch MUST truncate that
+        // fragment before appending SESSION_START + the new action on clean lines.
+        {
+            std::ofstream corrupt(truncLogPath, std::ios::binary | std::ios::app);
+            corrupt << "2026-12-07 09:15:03 : Partial crashed frag";
+        }
+        rui::fw::LogIoHooks relaunchHooks;
+        relaunchHooks.nowLocalTime = []() { return FixedTime(4); };
+        relaunchHooks.sessionIdOverride = L"sess-relaunch";
+        rui::fw::Logger relaunchLogger(MakeTool(), truncRes, std::move(relaunchHooks));
+        REQUIRE(relaunchLogger.Open());
+        REQUIRE(relaunchLogger.LogAction(L"post-relaunch", L"Target", rui::fw::LogLevel::Success));
+        relaunchLogger.Close();
+
+        const auto relaunchLines = ReadLines(truncLogPath);
+        REQUIRE(relaunchLines.size() == 5);
+        REQUIRE(relaunchLines[0] == "2026-12-07 09:15:02 : Committed prefix line");
+        REQUIRE(relaunchLines[3].find("SESSION_START=\"sess-relaunch\"") != std::string::npos);
+        REQUIRE(relaunchLines[4] ==
+                "2026-12-07 09:15:04 : Success: ACTION=\"post-relaunch\" TARGET=\"Target\" SESSION=\"sess-relaunch\" LEVEL=\"Success\"");
     }
 
     // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.

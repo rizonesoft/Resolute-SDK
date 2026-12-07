@@ -336,6 +336,63 @@ bool Logger::EnsureOpenLocked() {
     }
     m_handle = h;
     if (!m_sessionDiskStartCaptured) {
+        // Verify the existing active file ends on a clean newline boundary before appending.
+        // If an earlier run left an unterminated partial fragment on disk, truncate back to the
+        // last complete '\n' (or 0 if none) so the new session never joins an old fragment.
+        std::error_code szEc;
+        const bool existsOnDisk = std::filesystem::is_regular_file(m_resolution.activeLogPath, szEc);
+        if (!szEc && existsOnDisk) {
+            std::ifstream scan(m_resolution.activeLogPath, std::ios::binary);
+            if (scan.is_open()) {
+                scan.seekg(0, std::ios::end);
+                const auto endPos = scan.tellg();
+                if (endPos > 0) {
+                    const uint64_t totalBytes = static_cast<uint64_t>(endPos);
+                    scan.seekg(endPos - std::streamoff(1), std::ios::beg);
+                    char lastCh = '\0';
+                    scan.read(&lastCh, 1);
+                    if (scan.gcount() == 1 && lastCh != '\n') {
+                        // Scan backwards for the last '\n' in chunks.
+                        uint64_t cleanEnd = 0;
+                        uint64_t remaining = totalBytes;
+                        constexpr size_t kChunk = 4096;
+                        std::string buf(kChunk, '\0');
+                        while (remaining > 0) {
+                            const size_t step = static_cast<size_t>(std::min<uint64_t>(remaining, kChunk));
+                            remaining -= step;
+                            scan.seekg(static_cast<std::streamoff>(remaining), std::ios::beg);
+                            scan.read(buf.data(), static_cast<std::streamsize>(step));
+                            const size_t got = static_cast<size_t>(scan.gcount());
+                            const size_t nl = buf.rfind('\n', got > 0 ? got - 1 : 0);
+                            if (got > 0 && nl != std::string::npos) {
+                                cleanEnd = remaining + nl + 1;
+                                break;
+                            }
+                        }
+                        scan.close();
+                        DWORD truncErr = ERROR_SUCCESS;
+                        if (!RollbackUnflushedWriteLocked(cleanEnd, &truncErr)) {
+                            m_lastWriteError = (truncErr != ERROR_SUCCESS) ? truncErr : ERROR_WRITE_FAULT;
+                            m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
+                            return false;
+                        }
+                        // Rollback closed/truncated via a separate handle; reopen cleanly for append.
+                        if (m_handle == INVALID_HANDLE_VALUE) {
+                            DWORD reopenErr = ERROR_SUCCESS;
+                            HANDLE rh = m_ioHooks.openForAppend
+                                            ? m_ioHooks.openForAppend(m_resolution.activeLogPath, reopenErr)
+                                            : DefaultOpenForAppend(m_resolution.activeLogPath, reopenErr);
+                            if (rh == INVALID_HANDLE_VALUE) {
+                                m_lastWriteError = reopenErr;
+                                m_lastWriteErrorReason = FormatWindowsError(reopenErr);
+                                return false;
+                            }
+                            m_handle = rh;
+                        }
+                    }
+                }
+            }
+        }
         m_sessionDiskStartOffset = QueryActiveFileSizeLocked();
         m_sessionDiskStartCaptured = true;
     }
@@ -385,8 +442,9 @@ bool Logger::RollbackUnflushedWriteLocked(uint64_t preWriteSize, DWORD* outErr) 
     if (m_handle != INVALID_HANDLE_VALUE) {
         LARGE_INTEGER pos{};
         pos.QuadPart = static_cast<LONGLONG>(preWriteSize);
-        if (SetFilePointerEx(m_handle, pos, nullptr, FILE_BEGIN) && SetEndOfFile(m_handle)) {
-            (void)FlushFileBuffers(m_handle);
+        if (SetFilePointerEx(m_handle, pos, nullptr, FILE_BEGIN) &&
+            SetEndOfFile(m_handle) &&
+            FlushFileBuffers(m_handle)) {
             m_pendingRollbackOffset.reset();
             return true;
         }
