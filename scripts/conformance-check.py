@@ -3027,34 +3027,54 @@ def _split_top_level_call_args(tokens: list[tuple[str, str, int]], open_paren_id
 
 
 def _is_func_body_open_brace(tokens: list[tuple[str, str, int]], brace_idx: int) -> bool:
-    """Return True when tokens[brace_idx] ('{') opens a function/method body (not a control block or initializer)."""
-    j = brace_idx - 1
-    # Skip trailing qualifiers/specifiers between ')' and '{' (const, noexcept, override, final, -> RetType).
-    while j >= 0 and (
-        tokens[j][1] in ("const", "noexcept", "override", "final", "volatile", "mutable")
-        or tokens[j][0] in ("amp", "ampamp")
-    ):
-        j -= 1
-    if j < 0 or tokens[j][0] != "r_paren":
+    """Return True when tokens[brace_idx] ('{') opens a function/method body (including trailing return types, requires clauses, and ctor-initializers)."""
+    if brace_idx <= 0:
         return False
-    # Walk back to matching '('.
-    depth = 0
-    open_p = -1
-    while j >= 0:
-        if tokens[j][0] == "r_paren":
-            depth += 1
-        elif tokens[j][0] == "l_paren":
-            depth -= 1
-            if depth == 0:
-                open_p = j
+    if tokens[brace_idx - 1][0] == "equal":
+        return False
+    # Scan backward to the start of this declaration (previous ';', '{', or '}' at paren depth 0).
+    start = brace_idx - 1
+    p_depth = 0
+    while start >= 0:
+        tk = tokens[start][0]
+        if tk == "r_paren":
+            p_depth += 1
+        elif tk == "l_paren":
+            if p_depth == 0:
                 break
-        j -= 1
-    if open_p <= 0:
+            p_depth -= 1
+        elif p_depth == 0 and tk in ("semi", "l_brace", "r_brace"):
+            break
+        start -= 1
+    header = tokens[start + 1 : brace_idx]
+    if not header:
         return False
-    before_k, before_t, _ = tokens[open_p - 1]
-    if before_k == "raw_identifier" and before_t in ("if", "for", "while", "switch", "catch"):
-        return False
-    return True
+    # Reject container declarations (namespace/class/struct/union/enum/extern "C") and initializer assignments.
+    p_depth = 0
+    a_depth = 0
+    for tk, tx, _ in header:
+        if tk == "l_paren":
+            p_depth += 1
+        elif tk == "r_paren":
+            p_depth = max(0, p_depth - 1)
+        elif tk == "less":
+            a_depth += 1
+        elif tk == "greater":
+            a_depth = max(0, a_depth - 1)
+        elif p_depth == 0 and a_depth == 0:
+            if tk == "equal":
+                return False
+            if tk == "raw_identifier" and tx in ("namespace", "class", "struct", "union", "enum", "extern"):
+                return False
+    # A function/method header has a parameter list '(...)' whose '(' is not a control-statement keyword.
+    for hi, (tk, _, _) in enumerate(header):
+        if tk == "l_paren":
+            before_k = header[hi - 1][0] if hi > 0 else ""
+            before_t = header[hi - 1][1] if hi > 0 else ""
+            if before_k == "raw_identifier" and before_t in ("if", "for", "while", "switch", "catch"):
+                return False
+            return True
+    return False
 
 
 def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
@@ -5820,7 +5840,9 @@ def self_test() -> int:
                 '#include <fstream>\n'
                 '#include <windows.h>\n'
                 'struct Loc { const wchar_t* Get(const wchar_t*, const wchar_t*) { return L""; } };\n'
-                'bool isLngFilter(const std::filesystem::path& path) {\n'
+                'auto isLngFilter(const std::filesystem::path& path) -> bool {\n'
+                '    const wchar_t* title = L"TrailingReturnDebug";\n'
+                '    (void)title;\n'
                 '    return path.extension() == L".lng";\n'
                 '}\n'
                 'void debugOnly() {\n'
