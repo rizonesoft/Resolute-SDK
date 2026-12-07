@@ -296,6 +296,8 @@ Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`d
 
 ## 10. Adjacent-Pixel Inline-Edit Contrast Test
 
+> **Started:** 2026-12-07T00:13:00Z
+
 Filed from `D01 T01 §1` Reconciliation 3 P3 finding (`docs/reviews/01-design/D01-T01-s1.md`): `ListView inline editor keeps >= 3:1 border and caret contrast when system accent matches background` samples a single cell-center interior pixel for all five contrast ratios instead of sampling the pixel directly adjacent to each border edge and the caret.
 
 **Phase:** 2
