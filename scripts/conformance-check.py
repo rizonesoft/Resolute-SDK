@@ -3087,63 +3087,43 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                 j -= 1
             return root_ident
 
-        lng_vars: set[str] = set()
-        for idx, (kind, text, _) in enumerate(tokens):
+        # Single-pass lexical-scope may-taint analysis for .lng paths/handles.
+        lng_scopes: list[dict[str, bool]] = [{}]
+
+        def _is_lng_tainted(name: str) -> bool:
+            for sc in reversed(lng_scopes):
+                if name in sc:
+                    return sc[name]
+            return False
+
+        def _taint_lng_var(name: str) -> None:
+            for sc in reversed(lng_scopes[1:]):
+                if name in sc:
+                    sc[name] = True
+                    return
+            lng_scopes[-1][name] = True
+
+        for idx, (kind, text, lineno) in enumerate(tokens):
+            if kind == "l_brace":
+                lng_scopes.append({})
+                continue
+            if kind == "r_brace":
+                if len(lng_scopes) > 1:
+                    lng_scopes.pop()
+                continue
             # Track variables compared against a .lng literal (e.g., `entry.path().extension() == L".lng"`).
             if kind in ("equalequal", "exclaimequal"):
                 if idx + 1 < len(tokens) and _is_lng_literal(tokens[idx + 1][0], tokens[idx + 1][1]):
                     rv = _extract_root_var_before(idx)
                     if rv:
-                        lng_vars.add(rv)
+                        _taint_lng_var(rv)
                 elif idx > 0 and _is_lng_literal(tokens[idx - 1][0], tokens[idx - 1][1]):
                     if idx + 1 < len(tokens) and tokens[idx + 1][0] == "raw_identifier":
-                        lng_vars.add(tokens[idx + 1][1])
+                        _taint_lng_var(tokens[idx + 1][1])
                 continue
             if kind != "raw_identifier":
                 continue
-            nxt_k = tokens[idx + 1][0] if idx + 1 < len(tokens) else ""
-            # Track `FindFirstFileW(L"...*.lng", &fd)` output struct variable.
-            if text in ("FindFirstFileW", "FindFirstFileA", "FindFirstFileExW", "FindFirstFileExA") and nxt_k == "l_paren":
-                call_args = _split_top_level_call_args(tokens, idx + 1)
-                if len(call_args) >= 2 and any(_is_lng_literal(ak, ax) for ak, ax, _ in call_args[0]):
-                    for ak, ax, _ in call_args[1]:
-                        if ak == "raw_identifier":
-                            lng_vars.add(ax)
-            # Track `name.ends_with(L".lng")` / `name.find(L".lng")` receiver variable.
-            if text in ("ends_with", "find", "rfind") and nxt_k == "l_paren" and idx >= 2:
-                prev_k = tokens[idx - 1][0]
-                if prev_k in ("period", "arrow"):
-                    call_args = _split_top_level_call_args(tokens, idx + 1)
-                    if any(_is_lng_literal(ak, ax) for a in call_args for ak, ax, _ in a):
-                        rv = _extract_root_var_before(idx - 1)
-                        if rv:
-                            lng_vars.add(rv)
-            if nxt_k == "equal":
-                j = idx + 2
-                while j < len(tokens) and tokens[j][0] != "semi":
-                    tk, tx, _ = tokens[j]
-                    if _is_lng_literal(tk, tx) or (tk == "raw_identifier" and tx in lng_vars):
-                        lng_vars.add(text)
-                        break
-                    j += 1
-            elif nxt_k in ("l_paren", "l_brace"):
-                close_k = "r_paren" if nxt_k == "l_paren" else "r_brace"
-                depth = 0
-                for j in range(idx + 1, len(tokens)):
-                    tk, tx, _ = tokens[j]
-                    if tk == nxt_k:
-                        depth += 1
-                    elif tk == close_k:
-                        depth -= 1
-                        if depth == 0:
-                            break
-                    elif depth >= 1 and (_is_lng_literal(tk, tx) or (tk == "raw_identifier" and tx in lng_vars)):
-                        lng_vars.add(text)
-                        break
 
-        for idx, (kind, text, lineno) in enumerate(tokens):
-            if kind != "raw_identifier":
-                continue
             nxt_k = tokens[idx + 1][0] if idx + 1 < len(tokens) else ""
             if _C06_PRIVATE_LOADER_RE.match(text):
                 # Flag private localization loader definitions (function or class/struct).
@@ -3152,7 +3132,6 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                 if prev_k == "raw_identifier" and prev_t in ("class", "struct"):
                     findings.append(f"{rel_posix}:{lineno} defines private localization type '{text}'")
                 elif nxt_k == "l_paren":
-                    # Check if followed by '{' after matching ')' (function definition).
                     depth = 0
                     end_p = -1
                     for j in range(idx + 1, len(tokens)):
@@ -3169,6 +3148,31 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                             k_after += 1
                         if k_after < len(tokens) and tokens[k_after][0] == "l_brace":
                             findings.append(f"{rel_posix}:{lineno} defines private localization loader '{text}()'")
+
+            # Track `FindFirstFileW/A(L"...*.lng", &fd)` (arg 1) and `FindFirstFileExW/A(L"...*.lng", info, &fd, ...)` (arg 2).
+            if text in ("FindFirstFileW", "FindFirstFileA", "FindFirstFileExW", "FindFirstFileExA") and nxt_k == "l_paren":
+                call_args = _split_top_level_call_args(tokens, idx + 1)
+                if call_args and any(_is_lng_literal(ak, ax) for ak, ax, _ in call_args[0]):
+                    out_idx = 2 if text.startswith("FindFirstFileEx") else 1
+                    if len(call_args) > out_idx:
+                        for ak, ax, _ in call_args[out_idx]:
+                            if ak == "raw_identifier":
+                                _taint_lng_var(ax)
+                    for extra_arg in call_args[1:]:
+                        for ej, (ak, ax, _) in enumerate(extra_arg):
+                            if ak == "amp" and ej + 1 < len(extra_arg) and extra_arg[ej + 1][0] == "raw_identifier":
+                                _taint_lng_var(extra_arg[ej + 1][1])
+
+            # Track `name.ends_with(L".lng")` / `name.find(L".lng")` receiver variable.
+            if text in ("ends_with", "find", "rfind") and nxt_k == "l_paren" and idx >= 2:
+                prev_k = tokens[idx - 1][0]
+                if prev_k in ("period", "arrow"):
+                    call_args = _split_top_level_call_args(tokens, idx + 1)
+                    if any(_is_lng_literal(ak, ax) for a in call_args for ak, ax, _ in a):
+                        rv = _extract_root_var_before(idx - 1)
+                        if rv:
+                            _taint_lng_var(rv)
+
             if text in _C06_PACK_OPEN_IDENTIFIERS:
                 arg_toks: list[tuple[str, str, int]] = []
                 if nxt_k in ("l_paren", "l_brace"):
@@ -3182,10 +3186,64 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                         for a in _split_top_level_args(tokens, idx + 2, k2, close_k2):
                             arg_toks.extend(a)
                 if arg_toks and any(
-                    _is_lng_literal(ak, ax) or (ak == "raw_identifier" and ax in lng_vars)
-                    for ak, ax, _ in arg_toks
+                    _is_lng_literal(ak, ax)
+                    or (
+                        ak == "raw_identifier"
+                        and (aj == 0 or arg_toks[aj - 1][0] not in ("period", "arrow", "coloncolon"))
+                        and _is_lng_tainted(ax)
+                    )
+                    for aj, (ak, ax, _) in enumerate(arg_toks)
                 ):
                     findings.append(f"{rel_posix}:{lineno} opens .lng pack directly via {text}")
+                continue
+
+            prev_k = tokens[idx - 1][0] if idx > 0 else ""
+            prev_t = tokens[idx - 1][1] if idx > 0 else ""
+            if prev_k in ("period", "arrow", "coloncolon"):
+                continue
+            is_decl = prev_k in ("raw_identifier", "greater", "star", "amp") and prev_t not in (
+                "return", "if", "while", "for", "switch", "catch", "else", "do",
+            )
+            if nxt_k == "equal":
+                tainted = False
+                j = idx + 2
+                while j < len(tokens) and tokens[j][0] != "semi":
+                    tk, tx, _ = tokens[j]
+                    if _is_lng_literal(tk, tx) or (
+                        tk == "raw_identifier"
+                        and (j == idx + 2 or tokens[j - 1][0] not in ("period", "arrow", "coloncolon"))
+                        and _is_lng_tainted(tx)
+                    ):
+                        tainted = True
+                        break
+                    j += 1
+                if is_decl:
+                    lng_scopes[-1][text] = tainted
+                elif tainted:
+                    _taint_lng_var(text)
+            elif nxt_k in ("l_paren", "l_brace") and is_decl:
+                close_k = "r_paren" if nxt_k == "l_paren" else "r_brace"
+                tainted = False
+                depth = 0
+                for j in range(idx + 1, len(tokens)):
+                    tk, tx, _ = tokens[j]
+                    if tk == nxt_k:
+                        depth += 1
+                    elif tk == close_k:
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    elif depth >= 1 and (
+                        _is_lng_literal(tk, tx)
+                        or (
+                            tk == "raw_identifier"
+                            and (j == idx + 1 or tokens[j - 1][0] not in ("period", "arrow", "coloncolon"))
+                            and _is_lng_tainted(tx)
+                        )
+                    ):
+                        tainted = True
+                        break
+                lng_scopes[-1][text] = tainted
 
     if not scanned:
         return ("FAIL", f"no C/C++ source files found under {src_rel}")
@@ -3353,20 +3411,18 @@ def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
                         taint_val = thit[1]
                 if is_decl:
                     scopes[-1][text] = taint_val or ""
-                else:
-                    # Bare assignment updates the enclosing variable binding (conservative may-taint across branches).
+                elif taint_val is not None:
+                    # Conservative may-taint: bare assignment propagates taint to the enclosing
+                    # binding and never clears existing taint (including unbraced `if (...) x = ...;`).
                     target_scope = None
-                    for sc in reversed(scopes):
+                    for sc in reversed(scopes[1:]):
                         if text in sc:
                             target_scope = sc
                             break
                     if target_scope is None:
-                        if taint_val is not None:
-                            scopes[0][text] = taint_val
-                    elif taint_val is not None:
+                        scopes[-1][text] = taint_val
+                    else:
                         target_scope[text] = taint_val
-                    elif target_scope is scopes[-1]:
-                        target_scope[text] = ""
             elif nxt_k in ("l_paren", "l_brace") and is_decl:
                 close_k = "r_paren" if nxt_k == "l_paren" else "r_brace"
                 init_toks: list[tuple[str, str, int]] = []
@@ -5723,13 +5779,18 @@ def self_test() -> int:
             good_dir = tmp_l10n / "extensions" / "GoodL10n"
             good_dir.mkdir(parents=True)
             (good_dir / "main.cpp").write_text(
+                '#include <filesystem>\n'
                 '#include <fstream>\n'
                 '#include <windows.h>\n'
                 'struct Loc { const wchar_t* Get(const wchar_t*, const wchar_t*) { return L""; } };\n'
+                'bool isLngFilter(const std::filesystem::path& path) {\n'
+                '    return path.extension() == L".lng";\n'
+                '}\n'
                 'void debugOnly() {\n'
                 '    const wchar_t* title = L"DebugOnly";\n'
                 '    const wchar_t* filter = L"Language Files (*.lng)";\n'
-                '    std::ifstream cfg{"settings.json"};\n'
+                '    std::filesystem::path path = "settings.json";\n'
+                '    std::ifstream cfg{path};\n'
                 '    (void)title; (void)filter; (void)cfg;\n'
                 '}\n'
                 'void update(HWND hwnd, Loc& loc) {\n'
@@ -5746,13 +5807,14 @@ def self_test() -> int:
             bad6_dir = tmp_l10n / "extensions" / "BadC06"
             bad6_dir.mkdir(parents=True)
             (bad6_dir / "loader.cpp").write_text(
-                '#include <filesystem>\n'
                 '#include <fstream>\n'
-                'void scanCustom(const std::filesystem::path& dir) {\n'
-                '    for (const auto& entry : std::filesystem::directory_iterator(dir)) {\n'
-                '        if (entry.path().extension() == L".lng") {\n'
-                '            std::ifstream in{entry.path()};\n'
-                '        }\n'
+                '#include <windows.h>\n'
+                'void scanEx() {\n'
+                '    WIN32_FIND_DATAW fd{};\n'
+                '    HANDLE h = FindFirstFileExW(L"Language\\\\*.lng", FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);\n'
+                '    if (h != INVALID_HANDLE_VALUE) {\n'
+                '        std::ifstream in{fd.cFileName};\n'
+                '        FindClose(h);\n'
                 '    }\n'
                 '}\n',
                 encoding="utf-8",
@@ -5765,11 +5827,9 @@ def self_test() -> int:
             (bad7_dir / "ui.cpp").write_text(
                 '#include <windows.h>\n'
                 'struct Loc { const wchar_t* Get(const wchar_t*, const wchar_t*) { return L""; } };\n'
-                'void show(HWND hwnd, Loc& loc, bool fallback) {\n'
-                '    const wchar_t* title = loc.Get(L"Main", L"Title");\n'
-                '    if (fallback) {\n'
-                '        title = L"Settings";\n'
-                '    }\n'
+                'void show(HWND hwnd, Loc& loc, bool use_translation) {\n'
+                '    const wchar_t* title = L"Settings";\n'
+                '    if (use_translation) title = loc.Get(L"Main", L"Title");\n'
                 '    SetWindowTextW(hwnd, title);\n'
                 '}\n',
                 encoding="utf-8",
