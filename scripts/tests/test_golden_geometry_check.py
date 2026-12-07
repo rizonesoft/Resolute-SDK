@@ -60,7 +60,7 @@ _WRITE_AUDIT_EVENTS = frozenset(
     }
 )
 
-_ACTIVE_WRITE_RECORDER: list[tuple[str, tuple]] | None = None
+_WRITE_RECORDER_STACK: list[list[tuple[str, tuple]]] = []
 _AUDIT_HOOK_INSTALLED = False
 
 
@@ -81,9 +81,8 @@ def _is_write_audit_event(event: str, args: tuple) -> bool:
 
 
 def _write_audit_hook(event: str, args: tuple) -> None:
-    recorder = _ACTIVE_WRITE_RECORDER
-    if recorder is not None and _is_write_audit_event(event, args):
-        recorder.append((event, args))
+    if _WRITE_RECORDER_STACK and _is_write_audit_event(event, args):
+        _WRITE_RECORDER_STACK[-1].append((event, args))
 
 
 def _ensure_write_audit_hook() -> None:
@@ -102,6 +101,32 @@ def _encode_image(img: Image.Image, fmt: str = "PNG") -> io.BytesIO:
 
 class InMemoryGoldenGeometryCheckTests(unittest.TestCase):
     """Filesystem-write-free tests that run cleanly in read-only sandboxes."""
+
+    _class_write_events: list[tuple[str, tuple]] = []
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        super().setUpClass()
+        _ensure_write_audit_hook()
+        cls._class_write_events = []
+        _WRITE_RECORDER_STACK.append(cls._class_write_events)
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        if _WRITE_RECORDER_STACK and _WRITE_RECORDER_STACK[-1] is cls._class_write_events:
+            _WRITE_RECORDER_STACK.pop()
+        super().tearDownClass()
+
+    def setUp(self) -> None:
+        super().setUp()
+        events = _WRITE_RECORDER_STACK[-1] if _WRITE_RECORDER_STACK else type(self)._class_write_events
+        self._write_event_start = len(events)
+
+    def tearDown(self) -> None:
+        events = _WRITE_RECORDER_STACK[-1] if _WRITE_RECORDER_STACK else type(self)._class_write_events
+        new_events = events[self._write_event_start :]
+        self.assertEqual(new_events, [], msg=f"unexpected filesystem write events: {new_events}")
+        super().tearDown()
 
     def test_palette_only_recolor_passes(self) -> None:
         old_img = _draw_button_with_glyph((30, 30, 30, 255), (45, 45, 45, 255), (230, 230, 230, 255))
@@ -181,27 +206,40 @@ class InMemoryGoldenGeometryCheckTests(unittest.TestCase):
         self.assertTrue(_is_write_audit_event("shutil.rmtree", ("tmp",)))
         self.assertTrue(_is_write_audit_event("tempfile.mkdtemp", ("tmp",)))
 
-        _ensure_write_audit_hook()
+        # Verify the class-level recorder is already active (catches first-run one-shot writes)
+        # and that the installed audit hook synchronously captures a synthetic write event without touching disk.
         cls = type(self)
+        self.assertTrue(_WRITE_RECORDER_STACK)
+        self.assertIs(_WRITE_RECORDER_STACK[-1], cls._class_write_events)
+        self.assertEqual(cls._class_write_events, [])
+
+        probe_recorded: list[tuple[str, tuple]] = []
+        _WRITE_RECORDER_STACK.append(probe_recorded)
+        try:
+            sys.audit("open", "synthetic-probe.png", "wb", 0)
+        finally:
+            _WRITE_RECORDER_STACK.pop()
+        self.assertEqual(len(probe_recorded), 1)
+        self.assertEqual(probe_recorded[0][0], "open")
+
+        # Also dynamically run every peer test method under a fresh scoped recorder to verify
+        # zero writes across all peers even if this test is invoked standalone.
         guard_name = "test_in_memory_suite_performs_zero_filesystem_writes"
         other_names = [
             name for name in unittest.defaultTestLoader.getTestCaseNames(cls) if name != guard_name
         ]
         self.assertGreaterEqual(len(other_names), 7)
 
-        suite = unittest.TestSuite(cls(name) for name in other_names)
         result = unittest.TestResult()
         recorded: list[tuple[str, tuple]] = []
-
-        global _ACTIVE_WRITE_RECORDER
-        prev_recorder = _ACTIVE_WRITE_RECORDER
-        _ACTIVE_WRITE_RECORDER = recorded
+        _WRITE_RECORDER_STACK.append(recorded)
         try:
-            suite.run(result)
+            for name in other_names:
+                cls(name).run(result)
         finally:
-            _ACTIVE_WRITE_RECORDER = prev_recorder
+            _WRITE_RECORDER_STACK.pop()
 
-        self.assertIs(_ACTIVE_WRITE_RECORDER, prev_recorder)
+        self.assertIs(_WRITE_RECORDER_STACK[-1], cls._class_write_events)
         self.assertEqual(result.testsRun, len(other_names))
         self.assertEqual(result.failures, [], msg=f"guarded in-memory failures: {result.failures}")
         self.assertEqual(result.errors, [], msg=f"guarded in-memory errors: {result.errors}")
