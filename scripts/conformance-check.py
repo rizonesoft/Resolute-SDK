@@ -1591,14 +1591,17 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path |
                     if not rp.is_absolute() and entry_dir is not None:
                         rp = entry_dir / rp
                     rp_key = _os.path.normcase(str(rp.resolve()))
-                    if rp.is_file() and rp_key not in seen_rsp:
-                        seen_rsp.add(rp_key)
-                        try:
-                            rsp_tokens = _split_compile_args(rp.read_text(encoding="utf-8", errors="replace"))
-                        except OSError:
-                            rsp_tokens = []
-                        stack.extend(reversed(rsp_tokens))
+                    if rp_key in seen_rsp:
                         continue
+                    seen_rsp.add(rp_key)
+                    if not rp.is_file():
+                        raise Refusal(f"C01 compile database response file missing: {rp}")
+                    try:
+                        rsp_tokens = _split_compile_args(rp.read_text(encoding="utf-8", errors="replace"))
+                    except OSError as exc:
+                        raise Refusal(f"C01 compile database response file unreadable ({rp}): {exc}") from None
+                    stack.extend(reversed(rsp_tokens))
+                    continue
                 expanded_argv.append(tok)
             flags: list[str] = []
             i = 0
@@ -3144,6 +3147,12 @@ def self_test() -> int:
         v_c, d_c = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_c == "FAIL" and "private logger definition" in d_c and "c_logger.c:2" in d_c, (v_c, d_c)
         (tool_src / "c_logger.c").unlink()
+
+        # Missing @response-file referenced by compile_commands.json must refuse (fail closed, never PASS).
+        (bdir / "flags.rsp").unlink()
+        hdr_cpp.write_text("int ok() { return 0; }\n", encoding="utf-8")
+        refuses(lambda: eval_framework_shell(tmp, "SampleTool", spec, {}), "response file missing")
+        hdr_cpp.unlink()
 
         shutil.rmtree(tmp / "build")
         (tool_src / "log_macros.h").unlink()
