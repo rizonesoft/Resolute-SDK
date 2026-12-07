@@ -175,8 +175,11 @@ public:
 private:
     bool EnsureOpenLocked();
     void CloseLocked();
-    bool RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& outEvents);
-    bool ForceRotateLocked(std::vector<LogEvent>& outEvents);
+    bool RotateIfNeededLocked(
+        size_t incomingBytes,
+        std::vector<LogEvent>& outEvents,
+        bool emitSessionHeader = true);
+    bool ForceRotateLocked(std::vector<LogEvent>& outEvents, bool emitSessionHeader = true);
     bool WriteSingleLineLocked(
         LogLevel level,
         std::wstring_view message,

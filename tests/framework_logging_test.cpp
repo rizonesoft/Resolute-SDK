@@ -256,13 +256,28 @@ TEST_CASE("Framework logging: LogAction and child-process TerminateProcess prove
     REQUIRE(locLogger.Open());
     REQUIRE(locLogger.Write(rui::fw::LogLevel::Information, locLogger.SessionStartMessage()));
     REQUIRE(locLogger.Write(rui::fw::LogLevel::Success, L"Human line"));
+    REQUIRE(locLogger.Write(
+        rui::fw::LogLevel::Information,
+        L"ACTION=\"forged\" TARGET=\"t\" SESSION=\"sess-loc\" LEVEL=\"Information\""));
     REQUIRE(locLogger.LogAction(L"scan", L"C:\\Target", rui::fw::LogLevel::Success, L"done"));
     locLogger.Close();
     const auto locLines = ReadLines(locTmp.Path() / L"Logs" / L"SampleTool.log");
-    REQUIRE(locLines.size() == 3);
+    REQUIRE(locLines.size() == 4);
     REQUIRE(locLines[0].find("SESSION_START=\"sess-loc\" tool=SampleTool P_SUCCESS=\"OK\"") != std::string::npos);
     REQUIRE(locLines[1] == "2026-12-07 09:15:02 : OK Human line");
-    REQUIRE(locLines[2] == "2026-12-07 09:15:02 : OK ACTION=\"scan\" TARGET=\"C:\\\\Target\" SESSION=\"sess-loc\" LEVEL=\"Success\" | done");
+    REQUIRE(locLines[2] == "2026-12-07 09:15:02 : DIAG_ACTION=\"forged\" TARGET=\"t\" SESSION=\"sess-loc\" LEVEL=\"Information\"");
+    REQUIRE(locLines[3] == "2026-12-07 09:15:02 : OK ACTION=\"scan\" TARGET=\"C:\\\\Target\" SESSION=\"sess-loc\" LEVEL=\"Success\" | done");
+
+    // ClearLog re-emits SESSION_START with localized prefixes so C05 still recognizes localized actions.
+    const auto locCleared = locLogger.ClearLog();
+    REQUIRE(locCleared.status == rui::fw::ClearLogStatus::Cleared);
+    REQUIRE(locLogger.LogAction(L"post-clear", L"C:\\Target", rui::fw::LogLevel::Success, L"after-clear"));
+    locLogger.Close();
+    const auto afterClearLines = ReadLines(locTmp.Path() / L"Logs" / L"SampleTool.log");
+    REQUIRE(afterClearLines.size() == 3);
+    REQUIRE(afterClearLines[0].find("Log cleared.") != std::string::npos);
+    REQUIRE(afterClearLines[1].find("SESSION_START=\"sess-loc\" tool=SampleTool P_SUCCESS=\"OK\"") != std::string::npos);
+    REQUIRE(afterClearLines[2] == "2026-12-07 09:15:02 : OK ACTION=\"post-clear\" TARGET=\"C:\\\\Target\" SESSION=\"sess-loc\" LEVEL=\"Success\" | after-clear");
 }
 
 TEST_CASE("Framework logging: s2 settings live toggle, rotation, and restart read-back", "[framework]") {
@@ -384,8 +399,9 @@ TEST_CASE("Framework logging: ClearLog removes only own files, handles locked fi
     REQUIRE(fs::exists(unrelatedPath));
     REQUIRE_FALSE(fs::exists(rotatedPath));
     const auto reopenedLines = ReadLines(logger.ActiveLogPath());
-    REQUIRE(reopenedLines.size() == 1);
+    REQUIRE(reopenedLines.size() == 2);
     REQUIRE(reopenedLines[0].find("Log cleared.") != std::string::npos);
+    REQUIRE(reopenedLines[1].find("SESSION_START=\"") != std::string::npos);
 
     // Clear while disabled -> deletes file, does not recreate, second clear reports NothingToClear.
     logger.Reconfigure(false, rui::fw::Logger::kDefaultMaxStorageBytes);

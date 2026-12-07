@@ -338,7 +338,7 @@ bool Logger::EnsureOpenLocked() {
     return true;
 }
 
-bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
+bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents, bool emitSessionHeader) {
     CloseLocked();
     const std::filesystem::path rotatedPath = m_resolution.logDir / (m_descriptor.shortName + L".1.log");
     std::error_code ec;
@@ -361,14 +361,39 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
     rotEv.path = m_resolution.activeLogPath;
     rotEv.detail = rotatedPath.wstring();
     outEvents.push_back(std::move(rotEv));
+
+    // Re-emit the session header (with localized level prefixes) into the fresh active file
+    // so C05 prefix resolution survives rotation that drops the original startup file, unless
+    // the caller is itself writing a SESSION_START line.
+    if (emitSessionHeader) {
+        const SYSTEMTIME st = NowLocalTimeLocked();
+        const std::wstring headerText = FormatLogLine(st, LogLevel::Information, SessionStartMessage(), {});
+        const std::string headerPayload = WideToUtf8(headerText) + "\r\n";
+        DWORD hdrErr = ERROR_SUCCESS;
+        const bool hdrWrote = m_ioHooks.writeBytes ? m_ioHooks.writeBytes(m_handle, headerPayload, hdrErr)
+                                                   : DefaultWriteBytes(m_handle, headerPayload, hdrErr);
+        if (hdrWrote) {
+            DWORD hdrFlushErr = ERROR_SUCCESS;
+            const bool hdrFlushed = m_ioHooks.flushHandle ? m_ioHooks.flushHandle(m_handle, hdrFlushErr)
+                                                          : DefaultFlushHandle(m_handle, hdrFlushErr);
+            if (hdrFlushed) {
+                m_entries.push_back(LogEntry{LogLevel::Information, FormatTimestamp(st), headerText});
+            } else {
+                RollbackUnflushedWriteLocked(0);
+            }
+        }
+    }
     return true;
 }
 
-bool Logger::RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& outEvents) {
+bool Logger::RotateIfNeededLocked(
+    size_t incomingBytes,
+    std::vector<LogEvent>& outEvents,
+    bool emitSessionHeader) {
     if (m_maxStorageBytes == 0) return true;
     const uint64_t currentSize = QueryActiveFileSizeLocked();
     if (currentSize > 0 && currentSize + incomingBytes > m_maxStorageBytes) {
-        return ForceRotateLocked(outEvents);
+        return ForceRotateLocked(outEvents, emitSessionHeader);
     }
     return true;
 }
@@ -440,7 +465,8 @@ bool Logger::WriteSingleLineLocked(
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
         return false;
     }
-    if (!RotateIfNeededLocked(payload.size(), outEvents)) {
+    const bool isSessionStart = message.starts_with(L"SESSION_START=\"");
+    if (!RotateIfNeededLocked(payload.size(), outEvents, !isSessionStart)) {
         return false;
     }
 
@@ -590,6 +616,29 @@ void Logger::Close() {
     CloseLocked();
 }
 
+static std::wstring SanitizeDiagnosticActionTokens(std::wstring_view seg) {
+    if (seg.find(L"ACTION=\"") == std::wstring_view::npos ||
+        seg.find(L"TARGET=\"") == std::wstring_view::npos ||
+        seg.find(L"SESSION=\"") == std::wstring_view::npos) {
+        return std::wstring(seg);
+    }
+    std::wstring out;
+    out.reserve(seg.size() + 10);
+    size_t pos = 0;
+    constexpr std::wstring_view kNeedle = L"ACTION=\"";
+    while (pos < seg.size()) {
+        const size_t hit = seg.find(kNeedle, pos);
+        if (hit == std::wstring_view::npos) {
+            out.append(seg.substr(pos));
+            break;
+        }
+        out.append(seg.substr(pos, hit - pos));
+        out.append(L"DIAG_ACTION=\"");
+        pos = hit + kNeedle.size();
+    }
+    return out;
+}
+
 bool Logger::Write(LogLevel level, std::wstring_view message) {
     bool allOk = true;
     {
@@ -609,13 +658,15 @@ bool Logger::Write(LogLevel level, std::wstring_view message) {
             pos = hasNl ? (eol + 1) : (message.size() + 1);
             if (seg.empty()) continue;
             wroteAny = true;
-            if (!WriteSingleLineLocked(level, seg, true, events)) {
+            const std::wstring safeSeg = SanitizeDiagnosticActionTokens(seg);
+            if (!WriteSingleLineLocked(level, safeSeg, true, events)) {
                 allOk = false;
                 break;
             }
         }
         if (!wroteAny && !message.empty()) {
-            allOk = WriteSingleLineLocked(level, message, true, events);
+            const std::wstring safeMsg = SanitizeDiagnosticActionTokens(message);
+            allOk = WriteSingleLineLocked(level, safeMsg, true, events);
         }
         QueueEventsLocked(std::move(events));
     }
@@ -820,6 +871,10 @@ ClearLogResult Logger::ClearLog() {
             if (EnsureOpenLocked()) {
                 res.reopenedAfterClear = WriteSingleLineLocked(
                     LogLevel::Information, L"Log cleared.", false, events);
+                if (res.reopenedAfterClear) {
+                    (void)WriteSingleLineLocked(
+                        LogLevel::Information, SessionStartMessage(), false, events);
+                }
             } else {
                 res.reopenedAfterClear = false;
                 RecordWriteFailureLocked(m_lastWriteError, events);
