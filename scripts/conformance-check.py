@@ -2717,10 +2717,26 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         subs = {"dir": str(act_dir), "session": c05_session, "target": user_target, "tool": tool}
 
         def _fmt_probe(template: str, field: str) -> tuple[str | None, str | None]:
-            try:
-                return (template.format(**subs), None)
-            except (KeyError, ValueError, IndexError) as exc:
-                return (None, f"invalid template in spec.c05_probe.{field}: {exc}")
+            out: list[str] = []
+            pos = 0
+            n = len(template)
+            while pos < n:
+                ch = template[pos]
+                if ch == "{":
+                    end = template.find("}", pos + 1)
+                    if end == -1:
+                        return (None, f"invalid template in spec.c05_probe.{field}: unclosed '{{'")
+                    key = template[pos + 1 : end]
+                    if key not in subs:
+                        return (None, f"invalid template in spec.c05_probe.{field}: unsupported placeholder '{{{key}}}'")
+                    out.append(subs[key])
+                    pos = end + 1
+                elif ch == "}":
+                    return (None, f"invalid template in spec.c05_probe.{field}: unmatched '}}'")
+                else:
+                    out.append(ch)
+                    pos += 1
+            return ("".join(out), None)
 
         raw_args = probe_cfg.get("args", ["--run-actions", "{dir}", "{session}", "{target}"])
         if not isinstance(raw_args, list) or not raw_args or not all(isinstance(a, str) for a in raw_args):
@@ -4986,18 +5002,19 @@ def self_test() -> int:
         v5_verr, d5_verr = eval_logging_action_count(tmp, "CustomTool", vcmd_err_spec, {})
         assert v5_verr == "FAIL" and "expected exit 1" in d5_verr, (v5_verr, d5_verr)
 
-        # 4b2. Malformed c05_probe placeholder (e.g. typo {sesion} or unclosed brace) -> clean FAIL.
-        bad_tmpl_spec = {
-            "source_dir": "extensions/SampleTool",
-            "exe": str(custom_exe),
-            "c05_probe": {
-                "args": ["--custom-scan", "{dir}", "{sesion}", "{target}"],
-                "target_expected": "scanned:{session}\n",
-                "expected_actions": [{"action": "custom-scan", "target": "{target}"}],
-            },
-        }
-        v5_badt, d5_badt = eval_logging_action_count(tmp, "CustomTool", bad_tmpl_spec, {})
-        assert v5_badt == "FAIL" and "invalid template" in d5_badt, (v5_badt, d5_badt)
+        # 4b2. Malformed c05_probe placeholders (unknown key, attribute access, indexing, unclosed brace) -> clean FAIL.
+        for bad_arg in ("{sesion}", "{target.name}", "{target[0]}", "{dir", "dir}"):
+            bad_tmpl_spec = {
+                "source_dir": "extensions/SampleTool",
+                "exe": str(custom_exe),
+                "c05_probe": {
+                    "args": ["--custom-scan", "{dir}", bad_arg, "{target}"],
+                    "target_expected": "scanned:{session}\n",
+                    "expected_actions": [{"action": "custom-scan", "target": "{target}"}],
+                },
+            }
+            v5_badt, d5_badt = eval_logging_action_count(tmp, "CustomTool", bad_tmpl_spec, {})
+            assert v5_badt == "FAIL" and "invalid template" in d5_badt, (bad_arg, v5_badt, d5_badt)
 
         # 4c. Missing executable -> clean FAIL.
         v5_noexe, d5_noexe = eval_logging_action_count(
