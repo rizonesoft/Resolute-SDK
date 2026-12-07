@@ -39,13 +39,14 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 5 | §5 | Chart control for values over time | §1, §9 | [x] |
 | 6 | §6 | Tool window layout as one shared control | §1 | [x] |
 | 7 | §7 | Control lifetime, re-entrancy, and safety hardening | D00 T01 §3 | [x] |
-| 8 | §8 | Control a11y, interaction and render | §1, D00 T01 §3 | [ ] |
+| 8 | §8 | Control a11y, interaction and render | §1, D00 T01 §3 | [x] |
 | 9 | §9 | High contrast system-colour palette override | §1 | [x] |
 | 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [x] |
 | 11 | §11 | In-memory golden geometry unit tests | §3 | [x] |
 | 12 | §12 | Chart headful UIA SetFocus | §5 | [ ] |
 | 13 | §13 | Verify ToolWindow capture provenance note | §6 | [x] |
 | 14 | §14 | Zero-write audit hook and writable-host checkpoint | §11 | [x] |
+| 15 | §15 | Record reviewer-pin design-check alignment | §8 | [ ] |
 
 ## 1. Palette Values in the Theme
 
@@ -272,6 +273,9 @@ Filed from the 2026-11-25 C++ thread-safety and memory-safety hot-spot audit (`d
 
 **Test checkpoint:** Rebuild `debug`, `release`, and `asan`; run `reskit\cmake\bin\ctest.exe --preset debug -L interaction --no-tests=error` and `--preset release -L interaction --no-tests=error` (all named cases executed, zero skips), `--preset debug -L render --no-tests=error` and `--preset release -L render --no-tests=error` (with `RESOLUTE_UPDATE_GOLDENS` and `RESOLUTE_GOLDEN_DIR_OVERRIDE` unset and `tests/golden` unchanged), `--preset debug -L safety --no-tests=error`, `--preset release -L safety --no-tests=error`, and `--preset asan -L safety --no-tests=error`, plus `python scripts/design-lint.py` and `python scripts/tidy-ratchet.py`.
 
+> **Verified:** 2026-12-07 | §8 | a0040c67a84191b4af6a3b2efb02c9e6bef5f45e
+> **Review:** `docs/reviews/d01-t01-s8.json`
+
 ## 9. High Contrast System-Colour Palette Override
 
 > **Started:** 2026-12-06T18:35:00Z
@@ -403,6 +407,23 @@ Filed from `D01 T01 §11` Completion Review (`docs/reviews/01-design/D01-T01-s11
 
 > **Verified:** 2026-12-07 | §14 | 24ea33d7eb326b2285a2cce02e7f595e8e705963
 > **Review:** `docs/reviews/d01-t01-s14.json`
+
+## 15. Record Reviewer-Pin Design-Check Alignment
+
+Filed from `D01 T01 §8` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s8.md`, P3 #4): `§8` originally named an Opus 5.5 `--restricted` design check while `.conclave/reviewers.toml` pins cross-family reviewer `astra` (`--surface`) for `agy` writer. Verifies the substitution note recorded in `D01 T01 §8` (`6248b39`) and confirms no other active section in `todo/` hardcodes a superseded reviewer model without referencing `.conclave/reviewers.toml`.
+
+**Phase:** 2
+**Needs:** windows-host
+**Surface:** no
+
+**Build order:**
+
+1. Verify `D01 T01 §8` and all active sections in `todo/` align design-check reviewer references with `.conclave/reviewers.toml` and pass `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check`. Done when: `validate` and `plan --check` pass and no active section omits the reviewer-pin rule.
+
+- [ ] Verify `D01 T01 §8` records the `.conclave/reviewers.toml` `astra` (`--surface`) reviewer-pin substitution and audit all active sections in `todo/` for stale hardcoded reviewer-model requirements. Done when: `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check` pass. Cheaper substitute: leaving stale model-specific review notes unverified.
+- [ ] Commit: `docs(todo): verify reviewer-pin design-check alignment`
+
+**Test checkpoint:** `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check` pass, and grep over active sections in `todo/` shows no unannotated stale reviewer-model requirement.
 
 ## Verification
 
