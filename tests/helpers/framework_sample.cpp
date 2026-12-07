@@ -6,10 +6,26 @@
 #include <resolute/framework/tool_descriptor.h>
 
 #include <windows.h>
+#include <shellapi.h>
 
+#include <string>
 #include <vector>
 
 int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
+    int argc = 0;
+    LPWSTR* argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+    std::wstring mode;
+    std::wstring dirArg;
+    std::wstring keyArg;
+    std::wstring valArg;
+    if (argv && argc >= 5) {
+        mode = argv[1];
+        dirArg = argv[2];
+        keyArg = argv[3];
+        valArg = argv[4];
+    }
+    if (argv) LocalFree(argv);
+
     rui::fw::ToolDescriptor desc{
         .displayName = L"Resolute Sample Tool",
         .shortName = L"SampleTool",
@@ -23,9 +39,24 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
 
     HWND hwnd = nullptr;
     bool released = false;
+    bool verifiedOk = true;
+    rui::fw::Application* appPtr = nullptr;
 
     rui::fw::AppHooks hooks;
+    if (!dirArg.empty()) {
+        hooks.settingsEnv = {
+            .executableDir = dirArg,
+            .localAppDataDir = dirArg,
+            .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
+        };
+    }
     hooks.constructMainWindow = [&](const rui::fw::ToolDescriptor& d, const rui::fw::AppPaths&) -> HWND {
+        if (mode == L"--write-setting" && appPtr && appPtr->AppSettings()) {
+            appPtr->AppSettings()->SetString(L"SampleTool", keyArg, valArg);
+        } else if (mode == L"--verify-setting" && appPtr && appPtr->AppSettings()) {
+            const auto got = appPtr->AppSettings()->GetString(L"SampleTool", keyArg, L"");
+            verifiedOk = (got == valArg) && std::filesystem::exists(appPtr->AppSettings()->FilePath());
+        }
         hwnd = CreateWindowExW(0, L"STATIC", d.displayName.c_str(), 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr, hInst,
                                nullptr);
         if (hwnd) {
@@ -42,9 +73,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
     };
 
     rui::fw::Application app(std::move(desc), std::move(hooks));
+    appPtr = &app;
     const int rc = app.Run();
     if (rc != 0 || !released || !app.IsShutDown()) {
         return 10;
+    }
+    if (!verifiedOk) {
+        return 12;
     }
 
     const std::vector<rui::fw::LifecycleStep> expected = {

@@ -35,6 +35,7 @@ target_compile_definitions(resolute_tests PRIVATE
     RESOLUTE_RENDER_OUT="${CMAKE_BINARY_DIR}/render-out"
     RESOLUTE_CENSUS_DIR="${CMAKE_BINARY_DIR}/focus-census"
     RESOLUTE_FLASHER="$<TARGET_FILE:resolute_flasher>"
+    RESOLUTE_FRAMEWORK_SAMPLE="$<TARGET_FILE:resolute_framework_sample>"
 )
 target_include_directories(resolute_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -82,7 +83,7 @@ foreach(_t IN ITEMS resolute_tests resolute_focus_hook resolute_flasher resolute
     )
 endforeach()
 
-add_dependencies(resolute_tests resolute_focus_hook resolute_flasher)
+add_dependencies(resolute_tests resolute_focus_hook resolute_flasher resolute_framework_sample)
 
 # ResoluteUI_static defines UNICODE/_UNICODE publicly so Catch2 compiles wmain.
 target_link_options(resolute_tests PRIVATE -municode)

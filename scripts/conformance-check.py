@@ -2074,9 +2074,46 @@ def eval_settings_absent(root: Path, tool: str, spec: dict, result: dict) -> tup
     return "PASS", "no private settings reader or writer found"
 
 
+def _parse_ini_file_for_c03(ini_file: Path) -> dict[tuple[str, str], str]:
+    """Independent INI reader for C03 disk verification (UTF-8 / UTF-16 LE BOM,
+    case-insensitive section/key, first-occurrence semantics matching framework/src/settings.cpp)."""
+    raw = ini_file.read_bytes()
+    if raw.startswith(b"\xff\xfe"):
+        text = raw[2:].decode("utf-16-le", errors="replace")
+    elif raw.startswith(b"\xef\xbb\xbf"):
+        text = raw[3:].decode("utf-8", errors="replace")
+    else:
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            text = raw.decode("cp1252", errors="replace")
+    kv: dict[tuple[str, str], str] = {}
+    section = ""
+    for line in text.splitlines():
+        s = line.strip()
+        if not s or s.startswith((";", "#")):
+            continue
+        if s.startswith("[") and s.endswith("]"):
+            section = s[1:-1].strip().lower()
+            continue
+        if "=" in line:
+            k, v = line.split("=", 1)
+            k_norm = k.strip().lower()
+            if k_norm:
+                kv.setdefault((section, k_norm), v.strip())
+    return kv
+
+
+def _c03_value_to_ini_str(v) -> str:
+    if isinstance(v, bool):
+        return "1" if v else "0"
+    return str(v)
+
+
 def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
-    """C03 (readback): verify settings are stored in an .ini written by the shared writer and
-    that a fresh process reads back every written value identically."""
+    """C03 (readback): verify settings are stored in an .ini written by the shared writer,
+    exist on disk with matching values (independently parsed from the .ini file), and were
+    read back identically by a fresh process after restart."""
     rec = result.get("settings_readback")
     if isinstance(rec, dict) and tool in rec and isinstance(rec[tool], dict):
         rec = rec[tool]
@@ -2104,7 +2141,31 @@ def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> t
     ]
     if mismatches:
         return ("FAIL", "settings read-back mismatch: " + "; ".join(mismatches[:4]))
-    return ("PASS", f"{len(written)} setting(s) survived restart in {ini_path}")
+
+    # Independently verify the .ini file actually exists on disk and contains every written key/value.
+    ini_file = Path(ini_path)
+    if not ini_file.is_absolute():
+        ini_file = root / ini_file
+    if not ini_file.is_file():
+        return ("FAIL", f"settings file {ini_path!r} does not exist on disk")
+    try:
+        disk_kv = _parse_ini_file_for_c03(ini_file)
+    except OSError as exc:
+        return ("FAIL", f"settings file {ini_path!r} could not be read: {exc}")
+    tool_sec = tool.lower()
+    disk_mismatches: list[str] = []
+    for k, v in written.items():
+        if "." in k:
+            sec, key_name = k.split(".", 1)
+            disk_val = disk_kv.get((sec.strip().lower(), key_name.strip().lower()))
+        else:
+            disk_val = disk_kv.get((tool_sec, k.strip().lower()))
+        expected_str = _c03_value_to_ini_str(v)
+        if disk_val is None or disk_val != expected_str:
+            disk_mismatches.append(f"{k}: expected {expected_str!r} on disk, found {disk_val!r}")
+    if disk_mismatches:
+        return ("FAIL", "on-disk .ini mismatch: " + "; ".join(disk_mismatches[:4]))
+    return ("PASS", f"{len(written)} setting(s) verified on disk and survived restart in {ini_path}")
 
 
 EVALUATORS = {
@@ -3725,7 +3786,8 @@ def self_test() -> int:
         assert v_fn == "FAIL" and "private settings writer definition" in d_fn and "bad_fn.cpp:1" in d_fn, (v_fn, d_fn)
         (tool_src / "bad_fn.cpp").unlink()
 
-        # C03 passes on verified fresh-process .ini readback and fails on mismatch, .lng, in-memory, or missing evidence.
+        # C03 passes ONLY when the .ini file actually exists on disk with matching values AND
+        # fresh-process readback matches; fails on nonexistent file, on-disk mismatch, .lng, in-memory, or type mismatch.
         good_res = {
             "settings_readback": {
                 "SampleTool": {
@@ -3737,6 +3799,17 @@ def self_test() -> int:
                 }
             }
         }
+        # Nonexistent .ini file must FAIL even when written == read_back and passed == True.
+        v_nofile, d_nofile = eval_settings_readback(tmp, "SampleTool", spec, good_res)
+        assert v_nofile == "FAIL" and "does not exist on disk" in d_nofile, (v_nofile, d_nofile)
+
+        # On-disk .ini with wrong value must FAIL even when written == read_back.
+        (tmp / "SampleTool.ini").write_text("[SampleTool]\r\nTheme=Light\r\nProcessPriority=3\r\n", encoding="utf-8")
+        v_diskbad, d_diskbad = eval_settings_readback(tmp, "SampleTool", spec, good_res)
+        assert v_diskbad == "FAIL" and "on-disk .ini mismatch" in d_diskbad, (v_diskbad, d_diskbad)
+
+        # Real on-disk .ini matching written values -> PASS.
+        (tmp / "SampleTool.ini").write_text("[SampleTool]\r\nTheme=Dark\r\nProcessPriority=3\r\n", encoding="utf-8")
         v_ok, d_ok = eval_settings_readback(tmp, "SampleTool", spec, good_res)
         assert v_ok == "PASS" and "SampleTool.ini" in d_ok, (v_ok, d_ok)
 

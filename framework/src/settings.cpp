@@ -298,10 +298,12 @@ bool ParseInt64Strict(std::wstring_view raw, int64_t& out) {
     return true;
 }
 
-bool ReadAdjacentPortableZero(const std::filesystem::path& iniPath, std::wstring_view shortName) {
+bool ReadAdjacentPortableZero(
+    const std::filesystem::path& iniPath, std::wstring_view shortName, bool& outIsZero, DWORD& outWinErr) {
+    outIsZero = false;
+    outWinErr = ERROR_SUCCESS;
     std::string bytes;
-    DWORD err = ERROR_SUCCESS;
-    if (!DefaultReadFileBytes(iniPath, bytes, err)) {
+    if (!DefaultReadFileBytes(iniPath, bytes, outWinErr)) {
         return false;
     }
     const std::wstring text = DecodeTextBytes(bytes);
@@ -343,8 +345,8 @@ bool ReadAdjacentPortableZero(const std::filesystem::path& iniPath, std::wstring
             }
         }
     }
-    if (foundToolSectionPortable) return toolSectionZero;
-    return foundAnyPortable && anyZero;
+    outIsZero = foundToolSectionPortable ? toolSectionZero : (foundAnyPortable && anyZero);
+    return true;
 }
 
 }  // namespace
@@ -390,7 +392,15 @@ SettingsResolution ResolveSettings(const ToolDescriptor& desc, const SettingsEnv
     const bool hasAdjacentIni = std::filesystem::is_regular_file(adjacentIni, ec);
 
     if (hasAdjacentIni) {
-        if (ReadAdjacentPortableZero(adjacentIni, desc.shortName)) {
+        bool isPortableZero = false;
+        DWORD readErr = ERROR_SUCCESS;
+        if (!ReadAdjacentPortableZero(adjacentIni, desc.shortName, isPortableZero, readErr)) {
+            res.ok = false;
+            res.error = L"Could not inspect adjacent settings file (" + adjacentIni.wstring() + L"): " +
+                        FormatWindowsError(readErr);
+            return res;
+        }
+        if (isPortableZero) {
             res.mode = SettingsMode::Installed;
             res.rule = SettingsModeRule::AdjacentIniPortableZero;
         } else {

@@ -190,6 +190,26 @@ TEST_CASE("ResolveSettings enforces all four mode-detection rules and exact path
         REQUIRE(saved.find("Theme=Updated") != std::string::npos);
         REQUIRE(saved.find("Theme=Second") == std::string::npos);
     }
+
+    // Exclusively locked adjacent Portable=0 file MUST fail loud with path and Windows error
+    // rather than silently falling back to portable mode.
+    {
+        WriteAllBytes(expectedPortable, "[SampleTool]\r\nPortable=0\r\n");
+        HANDLE lockHandle = CreateFileW(
+            expectedPortable.c_str(), GENERIC_READ | GENERIC_WRITE, 0, nullptr, OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL, nullptr);
+        REQUIRE(lockHandle != INVALID_HANDLE_VALUE);
+        rui::fw::SettingsEnvironment env{
+            .executableDir = exeDir,
+            .localAppDataDir = localAppData,
+            .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
+        };
+        const auto res = rui::fw::ResolveSettings(desc, env);
+        CloseHandle(lockHandle);
+        REQUIRE_FALSE(res.ok);
+        REQUIRE(res.error.find(expectedPortable.wstring()) != std::wstring::npos);
+        REQUIRE_FALSE(res.error.empty());
+    }
 }
 
 TEST_CASE("Settings reads committed AutoIt-format INI fixture identically and preserves unedited keys", "[framework][settings]") {
@@ -777,4 +797,53 @@ TEST_CASE("Application default lifecycle loads/saves settings, hands off startup
     }
 
     UnregisterClassW(kClassName, wc.hInstance);
+}
+
+TEST_CASE("Independent child process reads back per-run setting persisted by a separate process", "[framework][settings]") {
+    ScopedTempDir tmp(L"two_proc");
+    const auto exeDir = tmp.path / L"isolated_tool";
+    std::filesystem::create_directories(exeDir);
+
+    const std::filesystem::path sampleExe(RESOLUTE_FRAMEWORK_SAMPLE);
+    REQUIRE(std::filesystem::is_regular_file(sampleExe));
+
+    auto runChild = [&](const std::wstring& args) -> DWORD {
+        std::wstring cmdLine = L"\"" + sampleExe.wstring() + L"\" " + args;
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        const BOOL ok = CreateProcessW(
+            sampleExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+        REQUIRE(ok != FALSE);
+        const DWORD waitRes = WaitForSingleObject(pi.hProcess, 15000);
+        if (waitRes != WAIT_OBJECT_0) {
+            TerminateProcess(pi.hProcess, 99);
+            WaitForSingleObject(pi.hProcess, 5000);
+        }
+        DWORD exitCode = 99;
+        GetExitCodeProcess(pi.hProcess, &exitCode);
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+        REQUIRE(waitRes == WAIT_OBJECT_0);
+        return exitCode;
+    };
+
+    const std::wstring perRunToken =
+        L"run_" + std::to_wstring(GetCurrentProcessId()) + L"_" +
+        std::to_wstring(std::chrono::steady_clock::now().time_since_epoch().count());
+
+    // Process 1 writes a unique per-run setting through Application + Settings and exits.
+    const DWORD rc1 = runChild(L"--write-setting \"" + exeDir.wstring() + L"\" PerRunToken " + perRunToken);
+    REQUIRE(rc1 == 0);
+    const auto iniFile = exeDir / L"SampleTool.ini";
+    REQUIRE(std::filesystem::is_regular_file(iniFile));
+
+    // Process 2 starts completely fresh and reads back the exact per-run value from disk.
+    const DWORD rc2 = runChild(L"--verify-setting \"" + exeDir.wstring() + L"\" PerRunToken " + perRunToken);
+    REQUIRE(rc2 == 0);
+
+    // Deleting the .ini file causes the independent reader process to fail (exit 12).
+    std::filesystem::remove(iniFile);
+    const DWORD rc3 = runChild(L"--verify-setting \"" + exeDir.wstring() + L"\" PerRunToken " + perRunToken);
+    REQUIRE(rc3 == 12);
 }
