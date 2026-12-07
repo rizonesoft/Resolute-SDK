@@ -46,12 +46,12 @@ Sections: 14 | Checklist items: 57
 | [x]    | D01 T01 §4  | House-Style Contract Moved From Resolute            | windows-host                  | 4     |
 | [x]    | D01 T01 §6  | Tool Window Layout as One Shared Control            | windows-host, display-session | 7     |
 | [x]    | D01 T01 §7  | Control Lifetime, Re-entrancy, and Safety Hardening | windows-host                  | 6     |
-| [ ]    | D01 T01 §8  | Control Interaction, A11y, and Rendering Fixes      | windows-host, display-session | 5     |
+| [ ]    | D01 T01 §8  | Control A11y, Interaction and Render                | windows-host, display-session | 5     |
 | [x]    | D01 T01 §9  | High Contrast System-Colour Palette Override        | windows-host                  | 4     |
 | [x]    | D01 T01 §5  | Chart Control for Values Over Time                  | windows-host, display-session | 8     |
 | [x]    | D01 T01 §10 | Adjacent-Pixel Inline-Edit Contrast Test            | windows-host                  | 2     |
 | [x]    | D01 T01 §11 | In-Memory Golden Geometry Unit Tests                | windows-host                  | 2     |
-| [ ]    | D01 T01 §12 | Chart Headful UIA SetFocus and Review-Record Check  | windows-host, display-session | 2     |
+| [ ]    | D01 T01 §12 | Chart Headful UIA SetFocus                          | windows-host, operator        | 2     |
 | [x]    | D01 T01 §13 | Verify ToolWindow Capture Provenance Note           | windows-host                  | 2     |
 | [x]    | D01 T01 §14 | Zero-Write Audit Hook and Writable-Host Checkpoint  | windows-host                  | 2     |
 
@@ -134,6 +134,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 24/86 verified sections, 9 ready to run now.
+Progress: 24/86 verified sections, 8 ready to run now.
 
 Checklist: 122/467 items completed (includes Commit items).
