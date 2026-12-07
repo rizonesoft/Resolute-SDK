@@ -1533,9 +1533,15 @@ def _tokenize_cpp_expanded_with_clang(path: Path, src_root: Path, clang_exe: Pat
     with tempfile.TemporaryDirectory(prefix="c01-expand-") as td:
         stage_root = Path(td)
         for sf in src_root.rglob("*"):
-            if not sf.is_file() or "build" in sf.relative_to(src_root).parts:
+            if not sf.is_file():
                 continue
-            if sf.suffix.lower() not in SOURCE_SUFFIXES and sf.suffix.lower() != ".inl":
+            rel_parts = sf.relative_to(src_root).parts
+            if "build" in rel_parts or ".git" in rel_parts:
+                continue
+            try:
+                if sf.stat().st_size > 2 * 1024 * 1024:
+                    continue
+            except OSError:
                 continue
             rel = sf.relative_to(src_root)
             dst = stage_root / rel
@@ -1549,6 +1555,10 @@ def _tokenize_cpp_expanded_with_clang(path: Path, src_root: Path, clang_exe: Pat
             str(clang_exe),
             "-x", "c++",
             "-std=c++23",
+            "-DUNICODE",
+            "-D_UNICODE",
+            "-DWIN32",
+            "-D_WIN32",
             "-I", str(tmp_src.parent),
             "-I", str(stage_root),
         ]
@@ -1700,6 +1710,15 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                             break
                         if tk == "semi":
                             break
+                        if (
+                            not in_requires_clause
+                            and tk == "identifier"
+                            and tval not in ("const", "volatile", "noexcept", "override", "final", "throw")
+                        ):
+                            next_tk = exp_tokens[j + 1][0] if j + 1 < len(exp_tokens) else ""
+                            if next_tk not in ("semi", "l_paren"):
+                                is_def = True
+                                break
                     j += 1
                 if is_def:
                     hits.append(f"{def_label} at {rel_posix}:{lineno}")
@@ -2991,26 +3010,36 @@ def self_test() -> int:
         # and fail at the call site's physical line; a local header with nested external SDK includes
         # must not abort C01 when a clean file calls WriteLog.
         (tool_src / "sdk_wrap.h").write_text("#include <resolute/framework/app.h>\n", encoding="utf-8")
-        (tool_src / "clean_wrap_call.cpp").write_text('#include "sdk_wrap.h"\nvoid Ok() { WriteLog(1); }\n', encoding="utf-8")
+        (tool_src / "logging.inc").write_text("/* included fragment */\n", encoding="utf-8")
+        (tool_src / "clean_wrap_call.cpp").write_text(
+            '#include "sdk_wrap.h"\n#include "logging.inc"\nvoid Ok() { WriteLog(1); }\n',
+            encoding="utf-8",
+        )
         v_wrap, d_wrap = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_wrap == "PASS", (v_wrap, d_wrap)
         (tool_src / "clean_wrap_call.cpp").unlink()
+        (tool_src / "logging.inc").unlink()
         (tool_src / "sdk_wrap.h").unlink()
 
-        (tool_src / "log_macros.h").write_text("#define LOG_BODY { flush(); }\n", encoding="utf-8")
-        for inc_line in ('#include "log_macros.h"', '#include <log_macros.h>'):
-            (tool_src / "priv_log_hdr.cpp").write_text(
-                f"\n{inc_line}\nvoid WriteLog() LOG_BODY\nint log_level;\n",
-                encoding="utf-8",
-            )
-            v_hdr, d_hdr = eval_framework_shell(tmp, "SampleTool", spec, {})
-            assert v_hdr == "FAIL" and "private logger definition" in d_hdr and "priv_log_hdr.cpp:3" in d_hdr, (
-                inc_line,
-                v_hdr,
-                d_hdr,
-            )
-            (tool_src / "priv_log_hdr.cpp").unlink()
-        (tool_src / "log_macros.h").unlink()
+        for hdr_body in (
+            "#ifdef UNICODE\n#define LOG_BODY { flush(); }\n#endif\n",
+            "#ifdef UNSET_BUILD_FLAG\n#define LOG_BODY { flush(); }\n#endif\n",
+        ):
+            (tool_src / "log_macros.h").write_text(hdr_body, encoding="utf-8")
+            for inc_line in ('#include "log_macros.h"', '#include <log_macros.h>'):
+                (tool_src / "priv_log_hdr.cpp").write_text(
+                    f"\n{inc_line}\nvoid WriteLog() LOG_BODY\nint log_level;\n",
+                    encoding="utf-8",
+                )
+                v_hdr, d_hdr = eval_framework_shell(tmp, "SampleTool", spec, {})
+                assert v_hdr == "FAIL" and "private logger definition" in d_hdr and "priv_log_hdr.cpp:3" in d_hdr, (
+                    hdr_body,
+                    inc_line,
+                    v_hdr,
+                    d_hdr,
+                )
+                (tool_src / "priv_log_hdr.cpp").unlink()
+            (tool_src / "log_macros.h").unlink()
         for fname, code in (
             ("digit_sep.cpp", "auto limit = 1'000 + 0xFF'FF; ShowDonate();\n"),
             ("wide_char.cpp", "auto c = L'A'; ShowDonate();\n"),
