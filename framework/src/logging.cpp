@@ -390,6 +390,84 @@ void Logger::ReleaseFileLockLocked() {
     }
 }
 
+bool Logger::ReadPendingTruncateMarkerLocked(std::optional<uint64_t>& outOffset, DWORD* outErr) {
+    outOffset = std::nullopt;
+    if (outErr) *outErr = ERROR_SUCCESS;
+    if (m_fileLockHandle == INVALID_HANDLE_VALUE) {
+        if (outErr) *outErr = ERROR_INVALID_HANDLE;
+        return false;
+    }
+    LARGE_INTEGER sz{};
+    if (!GetFileSizeEx(m_fileLockHandle, &sz) || sz.QuadPart < 0) {
+        const DWORD err = GetLastError();
+        if (outErr) *outErr = (err != ERROR_SUCCESS) ? err : ERROR_READ_FAULT;
+        return false;
+    }
+    if (sz.QuadPart < 16) {
+        return true;
+    }
+    LARGE_INTEGER zero{};
+    uint8_t buf[16]{};
+    DWORD got = 0;
+    if (!SetFilePointerEx(m_fileLockHandle, zero, nullptr, FILE_BEGIN) ||
+        !ReadFile(m_fileLockHandle, buf, 16, &got, nullptr) ||
+        got != 16) {
+        const DWORD err = GetLastError();
+        if (outErr) *outErr = (err != ERROR_SUCCESS) ? err : ERROR_READ_FAULT;
+        return false;
+    }
+    static constexpr uint8_t kMagic[8] = {'R', 'L', 'O', 'G', 'T', 'R', 'N', 'C'};
+    if (std::memcmp(buf, kMagic, 8) != 0) {
+        return true;
+    }
+    uint64_t val = 0;
+    for (int i = 0; i < 8; ++i) {
+        val |= static_cast<uint64_t>(buf[8 + i]) << (i * 8);
+    }
+    outOffset = val;
+    return true;
+}
+
+bool Logger::WritePendingTruncateMarkerLocked(uint64_t offset, DWORD* outErr) {
+    if (outErr) *outErr = ERROR_SUCCESS;
+    if (m_fileLockHandle == INVALID_HANDLE_VALUE) {
+        if (outErr) *outErr = ERROR_INVALID_HANDLE;
+        return false;
+    }
+    uint8_t buf[16]{'R', 'L', 'O', 'G', 'T', 'R', 'N', 'C', 0, 0, 0, 0, 0, 0, 0, 0};
+    for (int i = 0; i < 8; ++i) {
+        buf[8 + i] = static_cast<uint8_t>((offset >> (i * 8)) & 0xFFU);
+    }
+    LARGE_INTEGER zero{};
+    DWORD written = 0;
+    if (!SetFilePointerEx(m_fileLockHandle, zero, nullptr, FILE_BEGIN) ||
+        !WriteFile(m_fileLockHandle, buf, 16, &written, nullptr) ||
+        written != 16 ||
+        !SetEndOfFile(m_fileLockHandle) ||
+        !FlushFileBuffers(m_fileLockHandle)) {
+        const DWORD err = GetLastError();
+        if (outErr) *outErr = (err != ERROR_SUCCESS) ? err : ERROR_WRITE_FAULT;
+        return false;
+    }
+    return true;
+}
+
+bool Logger::ClearPendingTruncateMarkerLocked(DWORD* outErr) {
+    if (outErr) *outErr = ERROR_SUCCESS;
+    if (m_fileLockHandle == INVALID_HANDLE_VALUE) {
+        return true;
+    }
+    LARGE_INTEGER zero{};
+    if (!SetFilePointerEx(m_fileLockHandle, zero, nullptr, FILE_BEGIN) ||
+        !SetEndOfFile(m_fileLockHandle) ||
+        !FlushFileBuffers(m_fileLockHandle)) {
+        const DWORD err = GetLastError();
+        if (outErr) *outErr = (err != ERROR_SUCCESS) ? err : ERROR_WRITE_FAULT;
+        return false;
+    }
+    return true;
+}
+
 void Logger::RecordWriteFailureLocked(DWORD winErr, std::vector<LogEvent>& outEvents) {
     m_writeFailed = true;
     m_lastWriteError = winErr;
@@ -461,6 +539,13 @@ bool Logger::EnsureOpenLocked() {
 
 bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
     if (outErr) *outErr = ERROR_SUCCESS;
+    DWORD markerErr = ERROR_SUCCESS;
+    std::optional<uint64_t> pendingMarkerOffset;
+    if (!ReadPendingTruncateMarkerLocked(pendingMarkerOffset, &markerErr)) {
+        CloseLocked();
+        if (outErr) *outErr = (markerErr != ERROR_SUCCESS) ? markerErr : ERROR_READ_FAULT;
+        return false;
+    }
     DWORD sizeErr = ERROR_SUCCESS;
     const auto initialSizeOpt = QueryActiveFileSizeLocked(&sizeErr);
     if (!initialSizeOpt.has_value()) {
@@ -469,50 +554,55 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
         return false;
     }
     if (*initialSizeOpt == 0) {
+        if (pendingMarkerOffset.has_value()) {
+            (void)ClearPendingTruncateMarkerLocked();
+        }
         return true;
     }
     // Fast shared-read tail check first so a healthy nonempty log can be opened
-    // concurrently by multiple loggers without taking an exclusive lock.
-    HANDLE peekHandle = CreateFileW(
-        m_resolution.activeLogPath.c_str(),
-        FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        FILE_SHARE_READ | FILE_SHARE_WRITE,
-        nullptr,
-        OPEN_EXISTING,
-        FILE_ATTRIBUTE_NORMAL,
-        nullptr);
-    if (peekHandle == INVALID_HANDLE_VALUE) {
-        const DWORD openErr = GetLastError();
-        CloseLocked();
-        if (outErr) *outErr = (openErr != ERROR_SUCCESS) ? openErr : ERROR_ACCESS_DENIED;
-        return false;
-    }
-    LARGE_INTEGER peekSz{};
-    if (!GetFileSizeEx(peekHandle, &peekSz) || peekSz.QuadPart < 0) {
-        const DWORD szErr = GetLastError();
-        CloseHandle(peekHandle);
-        CloseLocked();
-        if (outErr) *outErr = (szErr != ERROR_SUCCESS) ? szErr : ERROR_READ_FAULT;
-        return false;
-    }
-    bool needsRepair = !m_rejectedTrailingPayload.empty();
-    if (!needsRepair && peekSz.QuadPart > 0) {
-        LARGE_INTEGER lastPos{};
-        lastPos.QuadPart = peekSz.QuadPart - 1;
-        char lastCh = '\0';
-        DWORD gotLast = 0;
-        if (!SetFilePointerEx(peekHandle, lastPos, nullptr, FILE_BEGIN) ||
-            !ReadFile(peekHandle, &lastCh, 1, &gotLast, nullptr) ||
-            gotLast != 1) {
-            const DWORD readErr = GetLastError();
-            CloseHandle(peekHandle);
+    // concurrently by multiple loggers without rewriting anything.
+    bool needsRepair = pendingMarkerOffset.has_value() || !m_rejectedTrailingPayload.empty();
+    if (!needsRepair) {
+        HANDLE peekHandle = CreateFileW(
+            m_resolution.activeLogPath.c_str(),
+            FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            nullptr);
+        if (peekHandle == INVALID_HANDLE_VALUE) {
+            const DWORD openErr = GetLastError();
             CloseLocked();
-            if (outErr) *outErr = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
+            if (outErr) *outErr = (openErr != ERROR_SUCCESS) ? openErr : ERROR_ACCESS_DENIED;
             return false;
         }
-        needsRepair = (lastCh != '\n');
+        LARGE_INTEGER peekSz{};
+        if (!GetFileSizeEx(peekHandle, &peekSz) || peekSz.QuadPart < 0) {
+            const DWORD szErr = GetLastError();
+            CloseHandle(peekHandle);
+            CloseLocked();
+            if (outErr) *outErr = (szErr != ERROR_SUCCESS) ? szErr : ERROR_READ_FAULT;
+            return false;
+        }
+        if (peekSz.QuadPart > 0) {
+            LARGE_INTEGER lastPos{};
+            lastPos.QuadPart = peekSz.QuadPart - 1;
+            char lastCh = '\0';
+            DWORD gotLast = 0;
+            if (!SetFilePointerEx(peekHandle, lastPos, nullptr, FILE_BEGIN) ||
+                !ReadFile(peekHandle, &lastCh, 1, &gotLast, nullptr) ||
+                gotLast != 1) {
+                const DWORD readErr = GetLastError();
+                CloseHandle(peekHandle);
+                CloseLocked();
+                if (outErr) *outErr = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
+                return false;
+            }
+            needsRepair = (lastCh != '\n');
+        }
+        CloseHandle(peekHandle);
     }
-    CloseHandle(peekHandle);
 
     if (!needsRepair) {
         return true;
@@ -557,7 +647,14 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
             return false;
         }
         std::optional<uint64_t> truncTarget;
-        if (lastCh != '\n') {
+        if (pendingMarkerOffset.has_value()) {
+            // Cross-process authoritative marker recorded in the lock sidecar after a blocked
+            // rollback: every byte past *pendingMarkerOffset is uncommitted and must be truncated
+            // before any writer (same or sibling Logger) appends or reconciles.
+            if (totalBytes > *pendingMarkerOffset) {
+                truncTarget = *pendingMarkerOffset;
+            }
+        } else if (lastCh != '\n') {
             uint64_t cleanEnd = 0;
             uint64_t remaining = totalBytes;
             constexpr size_t kChunk = 4096;
@@ -633,6 +730,14 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
             }
         }
     }
+    if (pendingMarkerOffset.has_value()) {
+        DWORD clearErr = ERROR_SUCCESS;
+        if (!ClearPendingTruncateMarkerLocked(&clearErr)) {
+            CloseHandle(repairHandle);
+            if (outErr) *outErr = (clearErr != ERROR_SUCCESS) ? clearErr : ERROR_WRITE_FAULT;
+            return false;
+        }
+    }
     m_rejectedTrailingPayload.clear();
     m_rejectedTrailingOffset = 0;
     CloseHandle(repairHandle);
@@ -668,6 +773,7 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
     m_rejectedTrailingPayload.clear();
     m_rejectedTrailingOffset = 0;
     m_rejectedLines.clear();
+    (void)ClearPendingTruncateMarkerLocked();
     if (!EnsureOpenLocked()) {
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
         return false;
@@ -895,8 +1001,11 @@ bool Logger::WriteSingleLineLocked(
                                             : DefaultWriteBytes(m_handle, payload, writeErr);
     if (!wrote) {
         // Roll back any partial chunk written before failure; if truncation itself fails,
-        // m_needsTailRepair is set so TryAgain or the next write repairs the boundary first.
-        (void)RollbackUnflushedWriteLocked(preWriteSize, payload);
+        // record the authoritative preWriteSize in the lock sidecar so any writer (this
+        // Logger or a sibling) repairs the boundary before appending.
+        if (!RollbackUnflushedWriteLocked(preWriteSize, payload)) {
+            (void)WritePendingTruncateMarkerLocked(preWriteSize);
+        }
         CloseLocked();
         RecordWriteFailureLocked(writeErr, outEvents);
         return false;
@@ -908,13 +1017,16 @@ bool Logger::WriteSingleLineLocked(
                                                : DefaultFlushHandle(m_handle, flushErr);
     if (!flushed) {
         // Roll back the unflushed bytes so disk and Entries() never diverge. If rollback
-        // itself fails after a complete CRLF write, remember the rejected payload and line so
-        // VerifyAndRepairTailLocked strips it when still at the tail and ReconcileEntriesFromDiskLocked
-        // never imports it into Entries() even if another writer appended after it.
+        // itself fails after a complete CRLF write, persist the authoritative preWriteSize
+        // in the lock sidecar so the next writer (this Logger or any sibling) truncates the
+        // rejected write off disk before appending or reconciling; only fall back to
+        // in-memory rejection tracking if writing the sidecar marker itself fails.
         if (!RollbackUnflushedWriteLocked(preWriteSize, payload)) {
-            m_rejectedTrailingPayload = payload;
-            m_rejectedTrailingOffset = preWriteSize;
-            m_rejectedLines.push_back(formatted);
+            if (!WritePendingTruncateMarkerLocked(preWriteSize)) {
+                m_rejectedTrailingPayload = payload;
+                m_rejectedTrailingOffset = preWriteSize;
+                m_rejectedLines.push_back(formatted);
+            }
         }
         CloseLocked();
         RecordWriteFailureLocked(flushErr, outEvents);

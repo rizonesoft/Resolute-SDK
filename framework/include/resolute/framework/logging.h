@@ -191,6 +191,9 @@ private:
     struct FileLockGuard;
     bool AcquireFileLockLocked(DWORD* outErr = nullptr);
     void ReleaseFileLockLocked();
+    bool ReadPendingTruncateMarkerLocked(std::optional<uint64_t>& outOffset, DWORD* outErr = nullptr);
+    bool WritePendingTruncateMarkerLocked(uint64_t offset, DWORD* outErr = nullptr);
+    bool ClearPendingTruncateMarkerLocked(DWORD* outErr = nullptr);
     bool RollbackUnflushedWriteLocked(
         uint64_t preWriteSize, std::string_view expectedPayload, DWORD* outErr = nullptr);
     bool VerifyAndRepairTailLocked(DWORD* outErr = nullptr);
