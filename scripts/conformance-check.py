@@ -1603,16 +1603,53 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[bool, list[str], 
                     stack.extend(reversed(rsp_tokens))
                     continue
                 expanded_argv.append(tok)
+            # Preserve the consumer's full compile-database argument vector (-O*, -f*, -m*,
+            # -D/-U, -I/-isystem/-iquote/-idirafter, -include/-imacros, -std=, -x, --target=),
+            # stripping ONLY the compiler/launcher executable, action/output/depfile flags,
+            # and the input source path itself.
             flags: list[str] = []
-            i = 0
+            i = 1
+            if i < len(expanded_argv) and Path(expanded_argv[0]).stem.lower() in (
+                "ccache", "sccache", "buildcache", "distcc",
+            ):
+                i += 1
+            _drop_solo = {
+                "-c", "-S", "-E", "-fsyntax-only",
+                "-M", "-MM", "-MD", "-MMD", "-MP", "-MG", "-MV",
+                "-P", "-dM", "-dD", "-dI", "-dU", "-H",
+                "--save-temps", "-save-temps",
+            }
+            _drop_pair = {"-o", "-MF", "-MT", "-MQ", "-MJ"}
+            _keep_pair = {
+                "-D", "-U", "-I", "-isystem", "-iquote", "-idirafter",
+                "-include", "-imacros", "-x", "-target", "--target", "-isysroot",
+            }
             while i < len(expanded_argv):
                 a = expanded_argv[i]
-                if a in ("-D", "-U", "-I", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-x") and i + 1 < len(expanded_argv):
+                if a in _drop_solo or a.startswith("-save-temps="):
+                    i += 1
+                    continue
+                if a in _drop_pair:
+                    i += 2
+                    continue
+                if any(a.startswith(p) and len(a) > len(p) for p in _drop_pair):
+                    i += 1
+                    continue
+                if a in _keep_pair and i + 1 < len(expanded_argv):
                     flags.extend([a, expanded_argv[i + 1]])
                     i += 2
                     continue
-                if a.startswith(("-D", "-U", "-I", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-x", "-std=")):
-                    flags.append(a)
+                if not a.startswith("-"):
+                    ap = Path(a)
+                    if not ap.is_absolute() and entry_dir is not None:
+                        ap = entry_dir / ap
+                    try:
+                        if _os.path.normcase(str(ap.resolve())) == target_norm:
+                            i += 1
+                            continue
+                    except OSError:
+                        pass
+                flags.append(a)
                 i += 1
             return True, flags, entry_dir if (entry_dir and entry_dir.is_dir()) else None
     return False, [], None
@@ -3167,8 +3204,8 @@ def self_test() -> int:
         assert v_c == "FAIL" and "private logger definition" in d_c and "c_logger.c:2" in d_c, (v_c, d_c)
         (tool_src / "c_logger.c").unlink()
 
-        # Consumer compile_commands.json -isystem (e.g. CMake SYSTEM SDK dependency) must never
-        # be shadowed by any checker-injected -I or checkout SDK include directory.
+        # Consumer compile_commands.json -isystem (e.g. CMake SYSTEM SDK dependency) and
+        # Release optimization flags (-O2 -> __OPTIMIZE__) must both be preserved verbatim.
         ov_inc = bdir / "override_inc" / "resolute" / "framework"
         ov_inc.mkdir(parents=True)
         (ov_inc / "app.h").write_text("#define CONSUMER_OVERRIDE_LOG 1\n", encoding="utf-8")
@@ -3180,6 +3217,7 @@ def self_test() -> int:
             "#endif\n",
             encoding="utf-8",
         )
+        opt_cpp = tool_src / "opt_release_log.cpp"
         (bdir / "compile_commands.json").write_text(
             json.dumps([
                 {
@@ -3190,7 +3228,12 @@ def self_test() -> int:
                 {
                     "directory": str(bdir),
                     "file": str(ov_cpp),
-                    "arguments": ["clang++", "-isystem", "override_inc", "-c", str(ov_cpp)],
+                    "arguments": ["clang++", "-isystem", "override_inc", "-o", "override_hdr.obj", "-c", str(ov_cpp)],
+                },
+                {
+                    "directory": str(bdir),
+                    "file": str(opt_cpp),
+                    "arguments": ["clang++", "-O2", "-MD", "-MT", "opt.obj", "-MF", "opt.d", "-o", "opt.obj", "-c", str(opt_cpp)],
                 },
             ]),
             encoding="utf-8",
@@ -3198,6 +3241,16 @@ def self_test() -> int:
         v_ov, d_ov = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_ov == "FAIL" and "private logger definition" in d_ov and "override_hdr.cpp:3" in d_ov, (v_ov, d_ov)
         ov_cpp.unlink()
+
+        opt_cpp.write_text(
+            "#ifdef __OPTIMIZE__\n"
+            "void WriteLog(int x) { (void)x; }\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        v_opt, d_opt = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_opt == "FAIL" and "private logger definition" in d_opt and "opt_release_log.cpp:2" in d_opt, (v_opt, d_opt)
+        opt_cpp.unlink()
 
         # Readable @response-file referencing a missing -include header must refuse (never PASS on partial AST).
         (gen_inc / "features.h").unlink()
