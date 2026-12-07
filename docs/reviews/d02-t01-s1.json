@@ -1,0 +1,107 @@
+{
+  "ref": "D02 T01 \u00a71",
+  "title": "Framework Plan Authored From Resolute's Domain 01",
+  "implementation_sha": "b56db3d5336bdd1b3178378fa42a1e48cbc7b6c2",
+  "date": "2026-12-07",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/02-shared-layers/D02-T01-s1.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "SDK validate 110 sections + plan current (23 new D05 sections across 3 files); Resolute 7f9cedef validate 0 fatal + plan current + 112 moved (91+21)"
+  ],
+  "completion": {
+    "report": "docs/reviews/02-shared-layers/D02-T01-s1.md",
+    "verdict": "filed",
+    "candidate": "b56db3d5336bdd1b3178378fa42a1e48cbc7b6c2",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": [
+      "D02 T01 \u00a74"
+    ]
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/02-shared-layers/D02-T01-s1.md",
+    "candidate": "6edbf99a6d5c5071bfc24c46a74379a8c05417ca",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "6edbf99a6d5c5071bfc24c46a74379a8c05417ca",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 4,
+  "pass_cap": 33
+}

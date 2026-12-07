@@ -34,7 +34,7 @@ title: "TODO-01 -- The framework and repair contract come home"
 
 | Order | Section | Deliverable | Depends On | Status |
 | ----- | ------- | ----------- | ---------- | ------ |
-| 1 | §1 | Framework plan authored from Resolute's domain 01 | -- | [ ] |
+| 1 | §1 | Framework plan authored from Resolute's domain 01 | -- | [x] |
 | 2 | §2 | Repair contract plan authored from Resolute's domain 02 | §1 | [ ] |
 | 3 | §3 | Reference-data tooling moved from Resolute | -- | [ ] |
 | 4 | §4 | AutoIt framework reference moved from Resolute | -- | [ ] |
@@ -64,6 +64,9 @@ The framework is every tool's startup, settings, logging, localization, update c
 - [x] Commit: `plan: the framework is planned where it will be built`
 
 **Test checkpoint:** `python scripts/todo-graph.py validate`, `python scripts/todo-graph.py plan --check`, and `python scripts/todo-graph.py query stats` pass here with `todo/05-framework/` (23 open sections across 3 files), and Resolute's `validate`, `plan --check`, and `query stats` reconcile all 30 Domain 01 sections (7 verified, 2 prior moves, 21 newly moved to `D05`).
+
+> **Verified:** 2026-12-07 | §1 | b56db3d5336bdd1b3178378fa42a1e48cbc7b6c2
+> **Review:** `docs/reviews/d02-t01-s1.json`
 
 ## 2. Repair Contract Plan Authored From Resolute's Domain 02
 
