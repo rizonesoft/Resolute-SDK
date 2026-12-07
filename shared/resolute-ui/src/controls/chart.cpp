@@ -1344,7 +1344,7 @@ bool Chart::FocusSeries(int seriesIndex) {
         m_focusedPoint = -1;
     }
     bool gotOsFocus = false;
-    if (m_hwnd && IsWindowVisible(m_hwnd)) {
+    if (m_hwnd && IsWindowVisible(m_hwnd) && IsWindowEnabled(m_hwnd)) {
         HWND rootWnd = GetAncestor(m_hwnd, GA_ROOT);
         if (!rootWnd || IsWindowEnabled(rootWnd)) {
             ::SetFocus(m_hwnd);
@@ -2378,7 +2378,7 @@ LRESULT CALLBACK Chart::ChartProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case kMsgFocusSeries:
         return self->FocusSeries(static_cast<int>(wp)) ? kFocusAcquired : kFocusBlocked;
     case kMsgFocusRoot: {
-        if (IsWindowVisible(hwnd)) {
+        if (IsWindowVisible(hwnd) && IsWindowEnabled(hwnd)) {
             HWND rootWnd = GetAncestor(hwnd, GA_ROOT);
             if (!rootWnd || IsWindowEnabled(rootWnd)) {
                 ::SetFocus(hwnd);

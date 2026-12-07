@@ -841,14 +841,21 @@ TEST_CASE("Chart UI Automation exposes series, read-only values, empty state, an
                 *ppv = nullptr;
                 return E_NOINTERFACE;
             }
-            HRESULT STDMETHODCALLTYPE HandleFocusChangedEvent(IUIAutomationElement*) override {
-                ++calls;
+            HRESULT STDMETHODCALLTYPE HandleFocusChangedEvent(IUIAutomationElement* sender) override {
+                if (sender) {
+                    int pid = 0;
+                    if (SUCCEEDED(sender->get_CurrentProcessId(&pid)) &&
+                        pid == static_cast<int>(GetCurrentProcessId())) {
+                        ++calls;
+                    }
+                }
                 return S_OK;
             }
         };
 
         rui::Chart disabledChart;
         disabledChart.Create(host.hwnd, GetModuleHandleW(nullptr), 4014);
+        EnableWindow(disabledChart.Handle(), FALSE);
         disabledChart.AddSeries(s0);
         disabledChart.AddSeries(s1);
         REQUIRE_FALSE(disabledChart.HasKeyboardFocus());
