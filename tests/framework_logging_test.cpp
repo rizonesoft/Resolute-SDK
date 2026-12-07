@@ -1675,10 +1675,6 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         std::atomic<bool> inDelayedFlush{false};
         std::atomic<bool> clearFinished{false};
         rui::fw::ClearLogResult asyncResult{};
-        struct ReleaseGuard {
-            std::atomic<bool>& flag;
-            ~ReleaseGuard() { flag.store(true, std::memory_order_release); }
-        } releaseGuard{releaseFlush};
 
         rui::fw::AppHooks hooks;
         hooks.settingsEnv = {
@@ -1708,7 +1704,6 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
 
         rui::fw::Application* appPtr = nullptr;
         hooks.runMessageLoop = [&](HWND) -> int {
-            // Ensure this thread has a Win32 message queue before calling PostThreadMessageW.
             MSG initMsg{};
             PeekMessageW(&initMsg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
 
@@ -1744,11 +1739,106 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         };
 
         rui::fw::Application app(MakeTool(), std::move(hooks));
+        // Declared AFTER app so stack unwinding always releases the flush hook BEFORE ~Application()
+        // joins the background log worker.
+        struct ReleaseGuard {
+            std::atomic<bool>& flag;
+            ~ReleaseGuard() { flag.store(true, std::memory_order_release); }
+        } releaseGuard{releaseFlush};
         appPtr = &app;
         REQUIRE(app.Run() == 0);
         REQUIRE(uiMessagesProcessedWhileBlocked == 5);
         REQUIRE(clearFinished.load(std::memory_order_acquire));
         REQUIRE(asyncResult.status == rui::fw::ClearLogStatus::Cleared);
         REQUIRE(asyncResult.reopenedAfterClear);
+    }
+
+    // 5. Off-UI-thread ScheduleLogReconfigure with delayed flush keeps UI message pump responsive
+    // and persists the final "Logging turned off." line to disk.
+    {
+        ScopedTempDir tmp;
+        std::atomic<bool> releaseFlush{false};
+        std::atomic<bool> inDelayedFlush{false};
+        std::atomic<bool> reconfFinished{false};
+
+        rui::fw::AppHooks hooks;
+        hooks.settingsEnv = {
+            .executableDir = tmp.Path(),
+            .localAppDataDir = tmp.Path(),
+            .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
+        };
+        std::atomic<bool> armDelay{false};
+        hooks.logIoHooks.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
+            if (armDelay.exchange(false, std::memory_order_acq_rel)) {
+                inDelayedFlush.store(true, std::memory_order_release);
+                while (!releaseFlush.load(std::memory_order_acquire)) {
+                    Sleep(5);
+                }
+            }
+            if (!FlushFileBuffers(h)) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+        hooks.constructMainWindow = [](const rui::fw::ToolDescriptor&, const rui::fw::AppPaths&) -> HWND {
+            return reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
+        };
+        int uiMessagesProcessedWhileBlocked = 0;
+        hooks.releaseResources = [](rui::fw::ShutdownReason) {};
+
+        rui::fw::Application* appPtr = nullptr;
+        hooks.runMessageLoop = [&](HWND) -> int {
+            MSG initMsg{};
+            PeekMessageW(&initMsg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+
+            armDelay.store(true, std::memory_order_release);
+            appPtr->ScheduleLogReconfigure(false, rui::fw::Logger::kDefaultMaxStorageBytes, [&]() {
+                reconfFinished.store(true, std::memory_order_release);
+            });
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!inDelayedFlush.load(std::memory_order_acquire) &&
+                   std::chrono::steady_clock::now() < deadline) {
+                Sleep(2);
+            }
+            REQUIRE(inDelayedFlush.load(std::memory_order_acquire));
+            for (int i = 0; i < 5; ++i) {
+                REQUIRE(PostThreadMessageW(GetCurrentThreadId(), WM_USER + 2, static_cast<WPARAM>(i), 0) != FALSE);
+                MSG msg{};
+                const auto msgDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+                while (!PeekMessageW(&msg, nullptr, WM_USER + 2, WM_USER + 2, PM_REMOVE) &&
+                       std::chrono::steady_clock::now() < msgDeadline) {
+                    Sleep(1);
+                }
+                if (msg.message == WM_USER + 2) {
+                    ++uiMessagesProcessedWhileBlocked;
+                }
+            }
+            releaseFlush.store(true, std::memory_order_release);
+            while (!reconfFinished.load(std::memory_order_acquire) &&
+                   std::chrono::steady_clock::now() < deadline) {
+                Sleep(2);
+            }
+            return 0;
+        };
+
+        rui::fw::Application app(MakeTool(), std::move(hooks));
+        struct ReleaseGuard {
+            std::atomic<bool>& flag;
+            ~ReleaseGuard() { flag.store(true, std::memory_order_release); }
+        } releaseGuard{releaseFlush};
+        appPtr = &app;
+        REQUIRE(app.Run() == 0);
+        REQUIRE(uiMessagesProcessedWhileBlocked == 5);
+        REQUIRE(reconfFinished.load(std::memory_order_acquire));
+        REQUIRE_FALSE(app.AppLogger()->IsEnabled());
+        const auto diskLines = ReadLines(tmp.Path() / L"Logs" / L"SampleTool.log");
+        bool sawTurnedOff = false;
+        for (const auto& l : diskLines) {
+            if (l.find("Logging turned off.") != std::string::npos) {
+                sawTurnedOff = true;
+            }
+        }
+        REQUIRE(sawTurnedOff);
     }
 }
