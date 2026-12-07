@@ -1462,9 +1462,9 @@ _C01_TYPE_DECLARATIONS = {
 }
 
 _CLANG_RAW_TOKEN_RE = re.compile(
-    r"^(?P<kind>[a-z0-9_]+)\s+'(?P<text>.*?)'\s+Loc=<.*?:(?P<line>\d+):\d+(?:\s|<|>)"
+    r"^(?P<kind>[a-z0-9_]+)\s+'(?P<text>.*?)'\s+Loc=<(?P<file>.*?):(?P<line>\d+):\d+(?:\s|<|>)"
 )
-_CPP_INCLUDE_LINE_RE = re.compile(r"^\s*#\s*include\b.*$", re.MULTILINE)
+_CPP_INCLUDE_DIRECTIVE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+(?P<q>["<])(?P<target>[^">]+)[">]')
 
 
 def _find_clang_cxx() -> Path | None:
@@ -1504,18 +1504,42 @@ def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str
     return tokens
 
 
-def _tokenize_cpp_expanded_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str, int]]:
+def _tokenize_cpp_expanded_with_clang(path: Path, src_root: Path, clang_exe: Path) -> list[tuple[str, str, int]]:
     """Tokenize a C/C++ source file after macro expansion using the pinned Clang
-    C++23 preprocessor (`-E -Xclang -dump-tokens`), blanking `#include` lines to
-    preserve physical line numbers without requiring external header trees."""
-    raw_text = path.read_text(encoding="utf-8", errors="replace")
-    stripped = _CPP_INCLUDE_LINE_RE.sub("", raw_text)
+    C++23 preprocessor (`-E -Xclang -dump-tokens`), preserving local `#include "..."`
+    headers so macros defined in tool headers expand, and replacing non-local
+    `#include` directives line-for-line with blank lines so physical line numbers
+    remain exact without requiring external system header trees."""
+    raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+    out_lines: list[str] = []
+    for raw_line in raw_lines:
+        m = _CPP_INCLUDE_DIRECTIVE_RE.match(raw_line)
+        if m:
+            quote = m.group("q")
+            target = m.group("target")
+            local_ok = quote == '"' and (
+                (path.parent / target).is_file() or (src_root / target).is_file()
+            )
+            if not local_ok:
+                out_lines.append("\n" if raw_line.endswith("\n") else "")
+                continue
+        out_lines.append(raw_line)
+    stripped = "".join(out_lines)
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     with tempfile.TemporaryDirectory(prefix="c01-expand-") as td:
         tmp_src = Path(td) / path.name
         tmp_src.write_text(stripped, encoding="utf-8")
         proc = subprocess.run(
-            [str(clang_exe), "-x", "c++", "-std=c++23", "-E", "-Xclang", "-dump-tokens", str(tmp_src)],
+            [
+                str(clang_exe),
+                "-x", "c++",
+                "-std=c++23",
+                "-I", str(path.parent),
+                "-I", str(src_root),
+                "-E",
+                "-Xclang", "-dump-tokens",
+                str(tmp_src),
+            ],
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -1527,6 +1551,7 @@ def _tokenize_cpp_expanded_with_clang(path: Path, clang_exe: Path) -> list[tuple
         raise Refusal(f"C01 Clang preprocessor failed on {path} (exit {proc.returncode})")
     tokens: list[tuple[str, str, int]] = []
     saw_eof = False
+    tmp_src_norm = _os.path.normcase(str(tmp_src.resolve()))
     for line in proc.stderr.splitlines():
         m = _CLANG_RAW_TOKEN_RE.match(line)
         if not m:
@@ -1536,6 +1561,9 @@ def _tokenize_cpp_expanded_with_clang(path: Path, clang_exe: Path) -> list[tuple
             saw_eof = True
             continue
         if kind in ("unknown", "comment") or kind.endswith("_literal") or kind.endswith("_constant"):
+            continue
+        loc_file = m.group("file")
+        if _os.path.normcase(_os.path.abspath(loc_file)) != tmp_src_norm:
             continue
         tokens.append((kind, m.group("text"), int(m.group("line"))))
     if not saw_eof:
@@ -1585,7 +1613,7 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                 if type_label is not None:
                     hits.append(f"{type_label} at {rel_posix}:{lineno}")
         if has_func_def_candidate:
-            exp_tokens = _tokenize_cpp_expanded_with_clang(f, clang_exe)
+            exp_tokens = _tokenize_cpp_expanded_with_clang(f, src, clang_exe)
             for idx, (kind, text, lineno) in enumerate(exp_tokens):
                 if kind != "identifier":
                     continue
@@ -2929,7 +2957,7 @@ def self_test() -> int:
         assert v_clean == "PASS", (v_clean, d_clean)
         (tool_src / "literals_clean.cpp").unlink()
         for fname, code, want_line in (
-            ("priv_log.cpp", "void WriteLog(int level) noexcept(true) {}\n", 1),
+            ("priv_log.cpp", "\n#include <missing_sys_header.h>\nvoid WriteLog(int level) noexcept(true) {}\n", 3),
             ("priv_log_req.cpp", "template<class T> void WriteLog(T value) requires (sizeof(T) > 0) {}\n", 1),
             ("priv_log_macro.cpp", "#define LOG_BODY { flush(); }\nvoid WriteLog() LOG_BODY\nint log_level;\n", 2),
         ):
@@ -2942,6 +2970,19 @@ def self_test() -> int:
                 d_plog,
             )
             p.unlink()
+        # Local header defining a logger body macro must expand and fail at the call site's physical line.
+        (tool_src / "log_macros.h").write_text("#define LOG_BODY { flush(); }\n", encoding="utf-8")
+        (tool_src / "priv_log_hdr.cpp").write_text(
+            '\n#include "log_macros.h"\nvoid WriteLog() LOG_BODY\nint log_level;\n',
+            encoding="utf-8",
+        )
+        v_hdr, d_hdr = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_hdr == "FAIL" and "private logger definition" in d_hdr and "priv_log_hdr.cpp:3" in d_hdr, (
+            v_hdr,
+            d_hdr,
+        )
+        (tool_src / "priv_log_hdr.cpp").unlink()
+        (tool_src / "log_macros.h").unlink()
         for fname, code in (
             ("digit_sep.cpp", "auto limit = 1'000 + 0xFF'FF; ShowDonate();\n"),
             ("wide_char.cpp", "auto c = L'A'; ShowDonate();\n"),
