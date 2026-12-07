@@ -58,13 +58,36 @@ Sections: 15 | Checklist items: 59
 
 ### Phase 3: The framework
 
-Sections: 3 | Checklist items: 16
+Sections: 26 | Checklist items: 107
 
-| Status | Reference  | Deliverable                                       | Needs        | Items |
-| ------ | ---------- | ------------------------------------------------- | ------------ | ----- |
-| [ ]    | D02 T01 §1 | Framework Plan Authored From Resolute's Domain 01 | none         | 7     |
-| [ ]    | D02 T01 §3 | Reference-Data Tooling Moved From Resolute        | windows-host | 5     |
-| [ ]    | D02 T01 §4 | AutoIt Framework Reference Named                  | none         | 4     |
+| Status | Reference   | Deliverable                                       | Needs                         | Items |
+| ------ | ----------- | ------------------------------------------------- | ----------------------------- | ----- |
+| [ ]    | D02 T01 §1  | Framework Plan Authored From Resolute's Domain 01 | none                          | 7     |
+| [ ]    | D02 T01 §3  | Reference-Data Tooling Moved From Resolute        | windows-host                  | 5     |
+| [ ]    | D02 T01 §4  | AutoIt Framework Reference Named                  | none                          | 4     |
+| [ ]    | D05 T01 §1  | Application Shell, Lifecycle, and ToolDescriptor  | windows-host                  | 6     |
+| [ ]    | D05 T01 §2  | Settings: One Writer, One Path                    | windows-host                  | 6     |
+| [ ]    | D05 T01 §3  | Logging and the Log Surface                       | windows-host                  | 5     |
+| [ ]    | D05 T01 §4  | Localization and the Pack Loader                  | windows-host                  | 5     |
+| [ ]    | D05 T01 §9  | Embedded Dataset Loader                           | windows-host                  | 3     |
+| [ ]    | D05 T03 §1  | Tokens Made Unbypassable                          | windows-host                  | 4     |
+| [ ]    | D05 T03 §2  | Spacing Grid, Density, and Responsive Layout      | windows-host, display-session | 3     |
+| [ ]    | D05 T03 §3  | Content Area: Virtualization and Scrolling        | windows-host, display-session | 3     |
+| [ ]    | D05 T03 §4  | Window Chrome and Shell Integration               | windows-host, display-session | 3     |
+| [ ]    | D05 T03 §5  | The Accessibility Floor                           | windows-host, display-session | 3     |
+| [ ]    | D05 T03 §6  | Performance Floor                                 | windows-host, display-session | 3     |
+| [ ]    | D05 T03 §7  | Text Presentation and Machine Values              | windows-host, display-session | 3     |
+| [ ]    | D05 T03 §8  | Menu Bar and the Complete Popup Menu              | windows-host, display-session | 3     |
+| [ ]    | D05 T03 §9  | Form Controls: Button, Checkbox, Input, and Combo | windows-host, display-session | 3     |
+| [ ]    | D05 T02 §1  | Standard Window, Menus, Log, and Message Layer    | windows-host, display-session | 5     |
+| [ ]    | D05 T02 §2  | Preferences Host and Tool Pages                   | windows-host, display-session | 4     |
+| [ ]    | D05 T02 §3  | Descriptor-Backed About Dialog                    | windows-host, display-session | 3     |
+| [ ]    | D05 T02 §4  | Extend UI Library for Repair Tools                | windows-host, display-session | 5     |
+| [ ]    | D05 T01 §5  | Update Check and Consolidation Announcement       | windows-host                  | 5     |
+| [ ]    | D05 T01 §6  | Elevation and Its Refusal Path                    | windows-host                  | 4     |
+| [ ]    | D05 T01 §7  | Crash Handling and Single-Instance Guard          | windows-host                  | 5     |
+| [ ]    | D05 T01 §8  | Command Line and Exit Codes                       | windows-host                  | 4     |
+| [ ]    | D05 T01 §10 | Standalone Proof in an Empty Folder               | windows-host                  | 3     |
 
 ### Phase 4: The repair contract
 
@@ -135,6 +158,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 26/87 verified sections, 7 ready to run now.
+Progress: 26/110 verified sections, 11 ready to run now.
 
-Checklist: 129/469 items completed (includes Commit items).
+Checklist: 134/560 items completed (includes Commit items).

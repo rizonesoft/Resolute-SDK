@@ -19,6 +19,7 @@ title: "TODO-01 -- The SDK builds, tests and gates itself"
 - `DESIGN.md` section 15 and `brand/build.py`: the asset check §7 wires into the gates.
 - -> XREF: D01 T01 §3 -- the goldens that file re-captures run in the suite §3 moves here
 - -> XREF: D02 T01 §1 -- the framework plan that section authors owns the crash handler that explains a hardening trap (§10) to the user
+- -> XREF: D05 T01 §7 -- crash handler explaining the hardening traps of §10 (0xC000001D and fast-fail dirty-run marker)
 - -> XREF: D04 T01 §13 -- moves the presets of §1 to `Obj/` and wires the `VERSION` check into the gate script of §4
 
 ## Outcome

@@ -13,5 +13,8 @@ Governing documents: [AGENTS.md](../AGENTS.md) for what this repository is, [DES
 | 03 | 03-installer/TODO-02-installed-sdk.md | The SDK installed on the build machine, found by version line |
 | 03 | 03-installer/TODO-03-installer-modules.md | Installer modules for programs with extra install steps |
 | 04 | 04-release/TODO-01-release-modules.md | Opt-in release modules: version, layout and identity for every program |
+| 05 | 05-framework/TODO-01-framework-core.md | Shared C++23 framework core: lifecycle, settings, log, l10n, update, crash, CLI |
+| 05 | 05-framework/TODO-02-framework-surfaces.md | Framework surfaces: standard window, Preferences host, About, tool controls |
+| 05 | 05-framework/TODO-03-design-system.md | Design system completion: tokens, grid/density, scroll, chrome, a11y, controls |
 
 ## Completed TODOs
