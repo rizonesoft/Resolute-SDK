@@ -1,6 +1,8 @@
 import importlib.util
 import io
+import os
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -30,6 +32,65 @@ def _draw_button_with_glyph(
     # Interior glyph (a 6x10 bar strictly inside the filled button)
     draw.rectangle([28 + glyph_dx, 11, 34 + glyph_dx, 21], fill=glyph)
     return img
+
+
+_WRITE_OPEN_FLAGS = (
+    getattr(os, "O_WRONLY", 0)
+    | getattr(os, "O_RDWR", 0)
+    | getattr(os, "O_CREAT", 0)
+    | getattr(os, "O_APPEND", 0)
+    | getattr(os, "O_EXCL", 0)
+    | getattr(os, "O_TRUNC", 0)
+)
+
+_WRITE_AUDIT_EVENTS = frozenset(
+    {
+        "os.mkdir",
+        "os.makedirs",
+        "os.remove",
+        "os.unlink",
+        "os.rename",
+        "os.replace",
+        "os.rmdir",
+        "os.truncate",
+        "os.link",
+        "os.symlink",
+        "os.chmod",
+        "os.utime",
+    }
+)
+
+_ACTIVE_WRITE_RECORDER: list[tuple[str, tuple]] | None = None
+_AUDIT_HOOK_INSTALLED = False
+
+
+def _is_write_audit_event(event: str, args: tuple) -> bool:
+    if event == "open":
+        mode = args[1] if len(args) > 1 else None
+        flags = args[2] if len(args) > 2 else None
+        if isinstance(mode, str) and any(ch in mode for ch in ("w", "a", "x", "+")):
+            return True
+        if isinstance(flags, int) and (flags & _WRITE_OPEN_FLAGS) != 0:
+            return True
+        return False
+    if event in _WRITE_AUDIT_EVENTS:
+        return True
+    if event.startswith("shutil.") or event.startswith("tempfile."):
+        return True
+    return False
+
+
+def _write_audit_hook(event: str, args: tuple) -> None:
+    recorder = _ACTIVE_WRITE_RECORDER
+    if recorder is not None and _is_write_audit_event(event, args):
+        recorder.append((event, args))
+
+
+def _ensure_write_audit_hook() -> None:
+    global _AUDIT_HOOK_INSTALLED
+    if not _AUDIT_HOOK_INSTALLED:
+        sys.addaudithook(_write_audit_hook)
+        _AUDIT_HOOK_INSTALLED = True
 
 
 def _encode_image(img: Image.Image, fmt: str = "PNG") -> io.BytesIO:
@@ -107,6 +168,44 @@ class InMemoryGoldenGeometryCheckTests(unittest.TestCase):
 
         with self.assertRaises((UnidentifiedImageError, ValueError)):
             mod._open_png(io.BytesIO(b"not a png"))
+
+    def test_in_memory_suite_performs_zero_filesystem_writes(self) -> None:
+        # Verify the write-event predicate detects mutating operations while allowing read-only opens.
+        self.assertFalse(_is_write_audit_event("open", ("sidebar-dark-96.png", "rb", 0)))
+        self.assertTrue(_is_write_audit_event("open", ("out.png", "wb", 0)))
+        self.assertTrue(_is_write_audit_event("open", ("out.png", "r+", 0)))
+        self.assertTrue(_is_write_audit_event("open", ("out.png", None, os.O_CREAT)))
+        self.assertTrue(_is_write_audit_event("open", ("out.png", None, os.O_WRONLY)))
+        self.assertTrue(_is_write_audit_event("os.mkdir", ("tmp", 0o777)))
+        self.assertTrue(_is_write_audit_event("os.rename", ("a", "b")))
+        self.assertTrue(_is_write_audit_event("shutil.rmtree", ("tmp",)))
+        self.assertTrue(_is_write_audit_event("tempfile.mkdtemp", ("tmp",)))
+
+        _ensure_write_audit_hook()
+        cls = type(self)
+        guard_name = "test_in_memory_suite_performs_zero_filesystem_writes"
+        other_names = [
+            name for name in unittest.defaultTestLoader.getTestCaseNames(cls) if name != guard_name
+        ]
+        self.assertGreaterEqual(len(other_names), 7)
+
+        suite = unittest.TestSuite(cls(name) for name in other_names)
+        result = unittest.TestResult()
+        recorded: list[tuple[str, tuple]] = []
+
+        global _ACTIVE_WRITE_RECORDER
+        prev_recorder = _ACTIVE_WRITE_RECORDER
+        _ACTIVE_WRITE_RECORDER = recorded
+        try:
+            suite.run(result)
+        finally:
+            _ACTIVE_WRITE_RECORDER = prev_recorder
+
+        self.assertIs(_ACTIVE_WRITE_RECORDER, prev_recorder)
+        self.assertEqual(result.testsRun, len(other_names))
+        self.assertEqual(result.failures, [], msg=f"guarded in-memory failures: {result.failures}")
+        self.assertEqual(result.errors, [], msg=f"guarded in-memory errors: {result.errors}")
+        self.assertEqual(recorded, [], msg=f"unexpected filesystem write events: {recorded}")
 
 
 class GoldenGeometryCheckTests(unittest.TestCase):
