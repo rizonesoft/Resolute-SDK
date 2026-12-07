@@ -368,96 +368,146 @@ bool Logger::EnsureOpenLocked() {
             return false;
         }
         if (*initialSizeOpt > 0) {
-            CloseLocked();
-            HANDLE repairHandle = CreateFileW(
+            // Fast shared-read tail check first so a healthy nonempty log can be opened
+            // concurrently by multiple loggers without taking an exclusive lock.
+            HANDLE peekHandle = CreateFileW(
                 m_resolution.activeLogPath.c_str(),
-                FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                FILE_SHARE_READ,
+                FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
                 nullptr,
                 OPEN_EXISTING,
                 FILE_ATTRIBUTE_NORMAL,
                 nullptr);
-            if (repairHandle == INVALID_HANDLE_VALUE) {
+            if (peekHandle == INVALID_HANDLE_VALUE) {
                 const DWORD openErr = GetLastError();
-                m_lastWriteError = (openErr != ERROR_SUCCESS) ? openErr : ERROR_SHARING_VIOLATION;
+                CloseLocked();
+                m_lastWriteError = (openErr != ERROR_SUCCESS) ? openErr : ERROR_ACCESS_DENIED;
                 m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
                 return false;
             }
-            LARGE_INTEGER liveSz{};
-            if (!GetFileSizeEx(repairHandle, &liveSz) || liveSz.QuadPart < 0) {
+            LARGE_INTEGER peekSz{};
+            if (!GetFileSizeEx(peekHandle, &peekSz) || peekSz.QuadPart < 0) {
                 const DWORD szErr = GetLastError();
-                CloseHandle(repairHandle);
+                CloseHandle(peekHandle);
+                CloseLocked();
                 m_lastWriteError = (szErr != ERROR_SUCCESS) ? szErr : ERROR_READ_FAULT;
                 m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
                 return false;
             }
-            const uint64_t totalBytes = static_cast<uint64_t>(liveSz.QuadPart);
-            if (totalBytes > 0) {
+            bool needsRepair = false;
+            if (peekSz.QuadPart > 0) {
                 LARGE_INTEGER lastPos{};
-                lastPos.QuadPart = static_cast<LONGLONG>(totalBytes - 1);
+                lastPos.QuadPart = peekSz.QuadPart - 1;
                 char lastCh = '\0';
                 DWORD gotLast = 0;
-                if (!SetFilePointerEx(repairHandle, lastPos, nullptr, FILE_BEGIN) ||
-                    !ReadFile(repairHandle, &lastCh, 1, &gotLast, nullptr) ||
+                if (!SetFilePointerEx(peekHandle, lastPos, nullptr, FILE_BEGIN) ||
+                    !ReadFile(peekHandle, &lastCh, 1, &gotLast, nullptr) ||
                     gotLast != 1) {
                     const DWORD readErr = GetLastError();
-                    CloseHandle(repairHandle);
+                    CloseHandle(peekHandle);
+                    CloseLocked();
                     m_lastWriteError = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
                     m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
                     return false;
                 }
-                if (lastCh != '\n') {
-                    uint64_t cleanEnd = 0;
-                    uint64_t remaining = totalBytes;
-                    constexpr size_t kChunk = 4096;
-                    std::string buf(kChunk, '\0');
-                    while (remaining > 0) {
-                        const size_t step = static_cast<size_t>(std::min<uint64_t>(remaining, kChunk));
-                        remaining -= step;
-                        LARGE_INTEGER chunkPos{};
-                        chunkPos.QuadPart = static_cast<LONGLONG>(remaining);
-                        DWORD gotChunk = 0;
-                        if (!SetFilePointerEx(repairHandle, chunkPos, nullptr, FILE_BEGIN) ||
-                            !ReadFile(repairHandle, buf.data(), static_cast<DWORD>(step), &gotChunk, nullptr) ||
-                            gotChunk != step) {
-                            const DWORD readErr = GetLastError();
-                            CloseHandle(repairHandle);
-                            m_lastWriteError = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
-                            m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
-                            return false;
-                        }
-                        const size_t nl = buf.rfind('\n', static_cast<size_t>(gotChunk) - 1);
-                        if (nl != std::string::npos) {
-                            cleanEnd = remaining + nl + 1;
-                            break;
-                        }
-                    }
-                    LARGE_INTEGER truncPos{};
-                    truncPos.QuadPart = static_cast<LONGLONG>(cleanEnd);
-                    if (!SetFilePointerEx(repairHandle, truncPos, nullptr, FILE_BEGIN) ||
-                        !SetEndOfFile(repairHandle) ||
-                        !FlushFileBuffers(repairHandle)) {
-                        const DWORD truncErr = GetLastError();
+                needsRepair = (lastCh != '\n');
+            }
+            CloseHandle(peekHandle);
+
+            if (needsRepair) {
+                // Hold exclusive write access (FILE_SHARE_READ only) across re-verification,
+                // backward scan, truncation, and flush. Never save a stale offset on failure:
+                // leaving m_sessionDiskStartCaptured=false forces a fresh live check on retry so
+                // a concurrent writer's acknowledged action can never be erased.
+                CloseLocked();
+                HANDLE repairHandle = CreateFileW(
+                    m_resolution.activeLogPath.c_str(),
+                    FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                    FILE_SHARE_READ,
+                    nullptr,
+                    OPEN_EXISTING,
+                    FILE_ATTRIBUTE_NORMAL,
+                    nullptr);
+                if (repairHandle == INVALID_HANDLE_VALUE) {
+                    const DWORD openErr = GetLastError();
+                    m_lastWriteError = (openErr != ERROR_SUCCESS) ? openErr : ERROR_SHARING_VIOLATION;
+                    m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
+                    return false;
+                }
+                LARGE_INTEGER liveSz{};
+                if (!GetFileSizeEx(repairHandle, &liveSz) || liveSz.QuadPart < 0) {
+                    const DWORD szErr = GetLastError();
+                    CloseHandle(repairHandle);
+                    m_lastWriteError = (szErr != ERROR_SUCCESS) ? szErr : ERROR_READ_FAULT;
+                    m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
+                    return false;
+                }
+                const uint64_t totalBytes = static_cast<uint64_t>(liveSz.QuadPart);
+                if (totalBytes > 0) {
+                    LARGE_INTEGER lastPos{};
+                    lastPos.QuadPart = static_cast<LONGLONG>(totalBytes - 1);
+                    char lastCh = '\0';
+                    DWORD gotLast = 0;
+                    if (!SetFilePointerEx(repairHandle, lastPos, nullptr, FILE_BEGIN) ||
+                        !ReadFile(repairHandle, &lastCh, 1, &gotLast, nullptr) ||
+                        gotLast != 1) {
+                        const DWORD readErr = GetLastError();
                         CloseHandle(repairHandle);
-                        m_pendingRollbackOffset = cleanEnd;
-                        m_lastWriteError = (truncErr != ERROR_SUCCESS) ? truncErr : ERROR_WRITE_FAULT;
+                        m_lastWriteError = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
                         m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
                         return false;
                     }
-                    m_pendingRollbackOffset.reset();
+                    if (lastCh != '\n') {
+                        uint64_t cleanEnd = 0;
+                        uint64_t remaining = totalBytes;
+                        constexpr size_t kChunk = 4096;
+                        std::string buf(kChunk, '\0');
+                        while (remaining > 0) {
+                            const size_t step = static_cast<size_t>(std::min<uint64_t>(remaining, kChunk));
+                            remaining -= step;
+                            LARGE_INTEGER chunkPos{};
+                            chunkPos.QuadPart = static_cast<LONGLONG>(remaining);
+                            DWORD gotChunk = 0;
+                            if (!SetFilePointerEx(repairHandle, chunkPos, nullptr, FILE_BEGIN) ||
+                                !ReadFile(repairHandle, buf.data(), static_cast<DWORD>(step), &gotChunk, nullptr) ||
+                                gotChunk != step) {
+                                const DWORD readErr = GetLastError();
+                                CloseHandle(repairHandle);
+                                m_lastWriteError = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
+                                m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
+                                return false;
+                            }
+                            const size_t nl = buf.rfind('\n', static_cast<size_t>(gotChunk) - 1);
+                            if (nl != std::string::npos) {
+                                cleanEnd = remaining + nl + 1;
+                                break;
+                            }
+                        }
+                        LARGE_INTEGER truncPos{};
+                        truncPos.QuadPart = static_cast<LONGLONG>(cleanEnd);
+                        if (!SetFilePointerEx(repairHandle, truncPos, nullptr, FILE_BEGIN) ||
+                            !SetEndOfFile(repairHandle) ||
+                            !FlushFileBuffers(repairHandle)) {
+                            const DWORD truncErr = GetLastError();
+                            CloseHandle(repairHandle);
+                            m_lastWriteError = (truncErr != ERROR_SUCCESS) ? truncErr : ERROR_WRITE_FAULT;
+                            m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
+                            return false;
+                        }
+                    }
                 }
+                CloseHandle(repairHandle);
+                DWORD reopenErr = ERROR_SUCCESS;
+                HANDLE rh = m_ioHooks.openForAppend
+                                ? m_ioHooks.openForAppend(m_resolution.activeLogPath, reopenErr)
+                                : DefaultOpenForAppend(m_resolution.activeLogPath, reopenErr);
+                if (rh == INVALID_HANDLE_VALUE) {
+                    m_lastWriteError = reopenErr;
+                    m_lastWriteErrorReason = FormatWindowsError(reopenErr);
+                    return false;
+                }
+                m_handle = rh;
             }
-            CloseHandle(repairHandle);
-            DWORD reopenErr = ERROR_SUCCESS;
-            HANDLE rh = m_ioHooks.openForAppend
-                            ? m_ioHooks.openForAppend(m_resolution.activeLogPath, reopenErr)
-                            : DefaultOpenForAppend(m_resolution.activeLogPath, reopenErr);
-            if (rh == INVALID_HANDLE_VALUE) {
-                m_lastWriteError = reopenErr;
-                m_lastWriteErrorReason = FormatWindowsError(reopenErr);
-                return false;
-            }
-            m_handle = rh;
         }
         DWORD postSizeErr = ERROR_SUCCESS;
         const auto postSizeOpt = QueryActiveFileSizeLocked(&postSizeErr);
@@ -502,8 +552,8 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
     return true;
 }
 
-bool Logger::RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& outEvents) {
-    if (m_maxStorageBytes == 0) return true;
+bool Logger::RotateIfNeededLocked(
+    size_t incomingBytes, std::vector<LogEvent>& outEvents, uint64_t* outPreWriteSize) {
     DWORD sizeErr = ERROR_SUCCESS;
     const auto currentSizeOpt = QueryActiveFileSizeLocked(&sizeErr);
     if (!currentSizeOpt.has_value()) {
@@ -512,9 +562,14 @@ bool Logger::RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& o
         return false;
     }
     const uint64_t currentSize = *currentSizeOpt;
-    if (currentSize > 0 && currentSize + incomingBytes > m_maxStorageBytes) {
-        return ForceRotateLocked(outEvents);
+    if (m_maxStorageBytes > 0 && currentSize > 0 && currentSize + incomingBytes > m_maxStorageBytes) {
+        if (!ForceRotateLocked(outEvents)) {
+            return false;
+        }
+        if (outPreWriteSize) *outPreWriteSize = 0ULL;
+        return true;
     }
+    if (outPreWriteSize) *outPreWriteSize = currentSize;
     return true;
 }
 
@@ -655,7 +710,8 @@ bool Logger::WriteSingleLineLocked(
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
         return false;
     }
-    if (!RotateIfNeededLocked(payload.size(), outEvents)) {
+    uint64_t preWriteSize = 0;
+    if (!RotateIfNeededLocked(payload.size(), outEvents, &preWriteSize)) {
         return false;
     }
     if (requireSessionHeader && !m_sessionHeaderCommitted && !isSessionStart) {
@@ -664,16 +720,15 @@ bool Logger::WriteSingleLineLocked(
         if (!WriteSingleLineLocked(LogLevel::Information, SessionStartMessage(), false, outEvents, false)) {
             return false;
         }
+        DWORD postHdrErr = ERROR_SUCCESS;
+        const auto postHdrSize = QueryActiveFileSizeLocked(&postHdrErr);
+        if (!postHdrSize.has_value()) {
+            CloseLocked();
+            RecordWriteFailureLocked(postHdrErr != ERROR_SUCCESS ? postHdrErr : ERROR_READ_FAULT, outEvents);
+            return false;
+        }
+        preWriteSize = *postHdrSize;
     }
-
-    DWORD preSizeErr = ERROR_SUCCESS;
-    const auto preWriteSizeOpt = QueryActiveFileSizeLocked(&preSizeErr);
-    if (!preWriteSizeOpt.has_value()) {
-        CloseLocked();
-        RecordWriteFailureLocked(preSizeErr != ERROR_SUCCESS ? preSizeErr : ERROR_READ_FAULT, outEvents);
-        return false;
-    }
-    const uint64_t preWriteSize = *preWriteSizeOpt;
     DWORD writeErr = ERROR_SUCCESS;
     const bool wrote = m_ioHooks.writeBytes ? m_ioHooks.writeBytes(m_handle, payload, writeErr)
                                             : DefaultWriteBytes(m_handle, payload, writeErr);

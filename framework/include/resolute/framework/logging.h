@@ -177,7 +177,7 @@ public:
 private:
     bool EnsureOpenLocked();
     void CloseLocked();
-    bool RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& outEvents);
+    bool RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& outEvents, uint64_t* outPreWriteSize = nullptr);
     bool ForceRotateLocked(std::vector<LogEvent>& outEvents);
     bool WriteSingleLineLocked(
         LogLevel level,

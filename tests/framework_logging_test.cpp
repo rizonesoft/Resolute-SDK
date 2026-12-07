@@ -548,7 +548,13 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         failSizeQuery = false;
         REQUIRE(sizeFailLogger.TryAgain());
         REQUIRE(fs::file_size(truncLogPath) == sizeBeforeFault);
-        sizeFailLogger.Close();
+        // 2d. A second Logger can open a healthy nonempty log while the first Logger holds it open.
+        rui::fw::Logger concurrentA(MakeTool(), truncRes);
+        rui::fw::Logger concurrentB(MakeTool(), truncRes);
+        REQUIRE(concurrentA.Open());
+        REQUIRE(concurrentB.Open());
+        concurrentB.Close();
+        concurrentA.Close();
     }
 
     // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.
