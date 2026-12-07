@@ -413,7 +413,75 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
     REQUIRE(diskLines[1] == "2026-12-07 09:15:02 : Warning: Today warning");
     REQUIRE(diskLines[2] == "2026-12-07 09:15:02 : Success: After recovery");
 
-    // 2. A throwing subscriber must NOT leave m_dispatching permanently stuck.
+    // 2. Partial write + FAILED immediate truncation (FILE_ATTRIBUTE_READONLY blocks rollback):
+    // TryAgain() must fail closed while truncation is blocked, then truncate back to the exact
+    // pre-write boundary once writable, exposing zero fragment rows and one clean next action.
+    {
+        ScopedTempDir truncTmp;
+        rui::fw::SettingsResolution truncRes;
+        truncRes.ok = true;
+        truncRes.mode = rui::fw::SettingsMode::Portable;
+        truncRes.dataDir = truncTmp.Path();
+        const auto truncLogPath = truncTmp.Path() / L"Logs" / L"SampleTool.log";
+        bool injectPartialAndBlockTrunc = false;
+        rui::fw::LogIoHooks truncHooks;
+        truncHooks.nowLocalTime = []() { return FixedTime(2); };
+        truncHooks.sessionIdOverride = L"sess-trunc";
+        truncHooks.writeBytes = [&](HANDLE h, const std::string& bytes, DWORD& err) -> bool {
+            if (injectPartialAndBlockTrunc) {
+                injectPartialAndBlockTrunc = false;
+                DWORD written = 0;
+                const DWORD half = static_cast<DWORD>(bytes.size() / 2);
+                (void)WriteFile(h, bytes.data(), half, &written, nullptr);
+                // Mark the file read-only so RollbackUnflushedWriteLocked's CreateFileW(FILE_WRITE_DATA)
+                // genuinely fails at the Win32 layer.
+                SetFileAttributesW(truncLogPath.c_str(), FILE_ATTRIBUTE_READONLY);
+                err = ERROR_DISK_FULL;
+                return false;
+            }
+            DWORD written = 0;
+            if (!WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) ||
+                written != bytes.size()) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+
+        rui::fw::Logger truncLogger(MakeTool(), truncRes, std::move(truncHooks));
+        REQUIRE(truncLogger.Open());
+        REQUIRE(truncLogger.Write(rui::fw::LogLevel::Information, L"Committed prefix line"));
+        REQUIRE(truncLogger.Entries().size() == 1);
+
+        injectPartialAndBlockTrunc = true;
+        REQUIRE_FALSE(truncLogger.Write(rui::fw::LogLevel::Error, L"Interrupted partial line"));
+        REQUIRE(truncLogger.IsWriteFailed());
+        REQUIRE(truncLogger.Entries().size() == 1);
+
+        // While read-only blocks truncation, TryAgain() MUST fail closed and never publish the fragment.
+        REQUIRE_FALSE(truncLogger.TryAgain());
+        REQUIRE(truncLogger.IsWriteFailed());
+        REQUIRE(truncLogger.Entries().size() == 1);
+
+        // Restore writability -> TryAgain() repairs the exact record boundary and recovers.
+        REQUIRE(SetFileAttributesW(truncLogPath.c_str(), FILE_ATTRIBUTE_NORMAL));
+        REQUIRE(truncLogger.TryAgain());
+        REQUIRE_FALSE(truncLogger.IsWriteFailed());
+        REQUIRE(truncLogger.Entries().size() == 1);
+
+        // Next LogAction produces clean SESSION_START + exactly one parseable action line.
+        REQUIRE(truncLogger.LogAction(L"after-trunc-recovery", L"Target", rui::fw::LogLevel::Success));
+        truncLogger.Close();
+
+        const auto truncLines = ReadLines(truncLogPath);
+        REQUIRE(truncLines.size() == 3);
+        REQUIRE(truncLines[0] == "2026-12-07 09:15:02 : Committed prefix line");
+        REQUIRE(truncLines[1].find("SESSION_START=\"sess-trunc\"") != std::string::npos);
+        REQUIRE(truncLines[2] ==
+                "2026-12-07 09:15:02 : Success: ACTION=\"after-trunc-recovery\" TARGET=\"Target\" SESSION=\"sess-trunc\" LEVEL=\"Success\"");
+    }
+
+    // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.
     bool secondSubscriberCalled = false;
     REQUIRE(logger.Open());
     const size_t badTok = logger.Subscribe([](const rui::fw::LogEvent&) {

@@ -10,6 +10,7 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -186,7 +187,8 @@ private:
     bool IsOwnedLogFileName(std::wstring_view filename) const;
     void QueueEventsLocked(std::vector<LogEvent>&& events);
     void DrainNotifications();
-    void RollbackUnflushedWriteLocked(uint64_t preWriteSize);
+    bool RollbackUnflushedWriteLocked(uint64_t preWriteSize, DWORD* outErr = nullptr);
+    bool RepairPendingRollbackLocked(std::vector<LogEvent>& outEvents);
     void ReconcileEntriesFromDiskLocked(uint64_t maxBytes = UINT64_MAX);
     void RecordWriteFailureLocked(DWORD winErr, std::vector<LogEvent>& outEvents);
     void RecordRecoveryLocked(std::vector<LogEvent>& outEvents);
@@ -206,6 +208,7 @@ private:
     bool m_sessionHeaderCommitted = false;
     bool m_sessionDiskStartCaptured = false;
     uint64_t m_sessionDiskStartOffset = 0;
+    std::optional<uint64_t> m_pendingRollbackOffset;
     uint64_t m_maxStorageBytes = kDefaultMaxStorageBytes;
     bool m_writeFailed = false;
     DWORD m_lastWriteError = ERROR_SUCCESS;

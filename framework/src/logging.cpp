@@ -358,6 +358,7 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
     m_entries.clear();
     m_sessionHeaderCommitted = false;
     m_sessionDiskStartOffset = 0;
+    m_pendingRollbackOffset.reset();
     if (!EnsureOpenLocked()) {
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
         return false;
@@ -379,12 +380,15 @@ bool Logger::RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& o
     return true;
 }
 
-void Logger::RollbackUnflushedWriteLocked(uint64_t preWriteSize) {
+bool Logger::RollbackUnflushedWriteLocked(uint64_t preWriteSize, DWORD* outErr) {
+    if (outErr) *outErr = ERROR_SUCCESS;
     if (m_handle != INVALID_HANDLE_VALUE) {
         LARGE_INTEGER pos{};
         pos.QuadPart = static_cast<LONGLONG>(preWriteSize);
         if (SetFilePointerEx(m_handle, pos, nullptr, FILE_BEGIN) && SetEndOfFile(m_handle)) {
-            return;
+            (void)FlushFileBuffers(m_handle);
+            m_pendingRollbackOffset.reset();
+            return true;
         }
     }
     CloseLocked();
@@ -392,14 +396,42 @@ void Logger::RollbackUnflushedWriteLocked(uint64_t preWriteSize) {
         m_resolution.activeLogPath.c_str(), FILE_WRITE_DATA,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (truncHandle != INVALID_HANDLE_VALUE) {
-        LARGE_INTEGER pos{};
-        pos.QuadPart = static_cast<LONGLONG>(preWriteSize);
-        if (SetFilePointerEx(truncHandle, pos, nullptr, FILE_BEGIN)) {
-            (void)SetEndOfFile(truncHandle);
+    if (truncHandle == INVALID_HANDLE_VALUE) {
+        if (outErr) *outErr = GetLastError();
+        if (!m_pendingRollbackOffset.has_value() || preWriteSize < *m_pendingRollbackOffset) {
+            m_pendingRollbackOffset = preWriteSize;
         }
-        CloseHandle(truncHandle);
+        return false;
     }
+    LARGE_INTEGER pos{};
+    pos.QuadPart = static_cast<LONGLONG>(preWriteSize);
+    const bool ok = SetFilePointerEx(truncHandle, pos, nullptr, FILE_BEGIN) &&
+                    SetEndOfFile(truncHandle) &&
+                    FlushFileBuffers(truncHandle);
+    const DWORD err = ok ? ERROR_SUCCESS : GetLastError();
+    CloseHandle(truncHandle);
+    if (ok) {
+        m_pendingRollbackOffset.reset();
+        return true;
+    }
+    if (outErr) *outErr = err;
+    if (!m_pendingRollbackOffset.has_value() || preWriteSize < *m_pendingRollbackOffset) {
+        m_pendingRollbackOffset = preWriteSize;
+    }
+    return false;
+}
+
+bool Logger::RepairPendingRollbackLocked(std::vector<LogEvent>& outEvents) {
+    if (!m_pendingRollbackOffset.has_value()) {
+        return true;
+    }
+    DWORD truncErr = ERROR_SUCCESS;
+    if (!RollbackUnflushedWriteLocked(*m_pendingRollbackOffset, &truncErr)) {
+        CloseLocked();
+        RecordWriteFailureLocked(truncErr != ERROR_SUCCESS ? truncErr : ERROR_WRITE_FAULT, outEvents);
+        return false;
+    }
+    return true;
 }
 
 static LogLevel InferRecoveredLogLevel(std::wstring_view line, const LogPrefixLookup& lookup) {
@@ -439,14 +471,17 @@ void Logger::ReconcileEntriesFromDiskLocked(uint64_t maxBytes) {
     std::vector<std::wstring> diskLines;
     size_t pos = 0;
     while (pos < content.size()) {
-        size_t eol = content.find('\n', pos);
-        if (eol == std::string::npos) eol = content.size();
+        const size_t eol = content.find('\n', pos);
+        if (eol == std::string::npos) {
+            // Never publish an unterminated trailing fragment as a committed row.
+            break;
+        }
         std::string raw = content.substr(pos, eol - pos);
         if (!raw.empty() && raw.back() == '\r') raw.pop_back();
         if (!raw.empty()) {
             diskLines.push_back(Utf8ToWide(raw));
         }
-        pos = (eol < content.size()) ? (eol + 1) : content.size();
+        pos = eol + 1;
     }
     if (diskLines.size() <= m_entries.size()) return;
     for (size_t i = m_entries.size(); i < diskLines.size(); ++i) {
@@ -464,6 +499,9 @@ bool Logger::WriteSingleLineLocked(
     std::vector<LogEvent>& outEvents,
     bool requireSessionHeader) {
     const bool isSessionStart = message.starts_with(L"SESSION_START=\"");
+    if (!RepairPendingRollbackLocked(outEvents)) {
+        return false;
+    }
     if (requireSessionHeader && !m_sessionHeaderCommitted && !isSessionStart) {
         if (!WriteSingleLineLocked(LogLevel::Information, SessionStartMessage(), false, outEvents, false)) {
             return false;
@@ -494,9 +532,9 @@ bool Logger::WriteSingleLineLocked(
     const bool wrote = m_ioHooks.writeBytes ? m_ioHooks.writeBytes(m_handle, payload, writeErr)
                                             : DefaultWriteBytes(m_handle, payload, writeErr);
     if (!wrote) {
-        // Roll back any partial chunk written before failure so the active file never holds a
-        // truncated record fragment.
-        RollbackUnflushedWriteLocked(preWriteSize);
+        // Roll back any partial chunk written before failure; if truncation itself fails,
+        // m_pendingRollbackOffset is preserved so TryAgain/next write repairs the boundary first.
+        (void)RollbackUnflushedWriteLocked(preWriteSize);
         CloseLocked();
         RecordWriteFailureLocked(writeErr, outEvents);
         return false;
@@ -508,7 +546,7 @@ bool Logger::WriteSingleLineLocked(
                                                : DefaultFlushHandle(m_handle, flushErr);
     if (!flushed) {
         // Roll back the unflushed bytes so disk and Entries() never diverge.
-        RollbackUnflushedWriteLocked(preWriteSize);
+        (void)RollbackUnflushedWriteLocked(preWriteSize);
         CloseLocked();
         RecordWriteFailureLocked(flushErr, outEvents);
         return false;
@@ -893,6 +931,7 @@ ClearLogResult Logger::ClearLog() {
                 m_entries.clear();
                 m_sessionHeaderCommitted = false;
                 m_sessionDiskStartOffset = 0;
+                m_pendingRollbackOffset.reset();
             }
         }
 
@@ -925,7 +964,9 @@ bool Logger::TryAgain() {
         if (!m_enabled) return true;
         std::vector<LogEvent> events;
         CloseLocked();
-        if (!EnsureOpenLocked()) {
+        if (!RepairPendingRollbackLocked(events)) {
+            ok = false;
+        } else if (!EnsureOpenLocked()) {
             RecordWriteFailureLocked(m_lastWriteError, events);
             ok = false;
         } else {
