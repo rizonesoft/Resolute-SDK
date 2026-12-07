@@ -2580,22 +2580,17 @@ def _parse_c05_action_counts(
     log_path: Path,
     *,
     fresh_run_dir: bool,
-    pre_run_active_lines: list[str] | None,
-    pre_run_rotated_lines: list[str] | None,
 ) -> tuple[dict[tuple[str, str], int] | None, str]:
-    """Read rotated `<stem>.<digits>.log` siblings (oldest first) and the active log file.
-    Enforces exact run isolation:
-    - `fresh_run_dir=True`: isolated empty run directory; all rotated + active lines belong to this run.
-    - `pre_run_active_lines` (+ optional `pre_run_rotated_lines`): handles both non-rotating runs
-      (post rotated == pre rotated and post active starts with pre active) and rotating runs where
-      `MoveFileExW` replaces `<stem>.1.log` with the former active log (post `.1.log` starts with
-      pre active, and all lines after that prefix across `.1.log` and active `.log` belong to this run)."""
+    """Read rotated `<stem>.<digits>.log` siblings (oldest first) and the active log file
+    from a run-specific isolated log directory (`fresh_run_dir=True`). Requiring a fresh
+    isolated run directory eliminates all prior-run attribution and same-second rotation
+    ambiguity by construction."""
     if not log_path.is_file():
         return None, f"log file does not exist: {log_path}"
-    if not fresh_run_dir and (pre_run_active_lines is None or pre_run_rotated_lines is None):
+    if not fresh_run_dir:
         return None, (
-            "logging_actions must declare either fresh_run_dir=true (isolated empty run directory) "
-            "or both pre_run_active_lines and pre_run_rotated_lines to isolate current-run records"
+            "logging_actions must declare fresh_run_dir=true (isolated empty run directory) "
+            "so prior-run logs cannot certify omitted actions in the current run"
         )
     stem = log_path.stem
     rotated_re = re.compile(rf"^{re.escape(stem)}\.(\d+)\.log$", re.IGNORECASE)
@@ -2610,46 +2605,16 @@ def _parse_c05_action_counts(
         return None, f"could not list log directory {log_path.parent}: {exc}"
     rotated_pairs.sort(key=lambda pair: pair[0], reverse=True)
 
-    active_lines, err = _read_nonempty_lines(log_path)
-    if active_lines is None:
-        return None, err
-
-    rotated_lines_list: list[list[str]] = []
+    run_lines: list[str] = []
     for _, rp in rotated_pairs:
         rlines, rerr = _read_nonempty_lines(rp)
         if rlines is None:
             return None, rerr
-        rotated_lines_list.append(rlines)
-
-    if fresh_run_dir:
-        run_lines: list[str] = []
-        for rl in rotated_lines_list:
-            run_lines.extend(rl)
-        run_lines.extend(active_lines)
-    else:
-        assert pre_run_active_lines is not None and pre_run_rotated_lines is not None
-        pre_active = [ln.strip() for ln in pre_run_active_lines if ln.strip()]
-        pre_rotated = [ln.strip() for ln in pre_run_rotated_lines if ln.strip()]
-        post_rotated_flat: list[str] = []
-        for rl in rotated_lines_list:
-            post_rotated_flat.extend(rl)
-        # Case 1: no rotation during this run (rotated archive unchanged, active log appended).
-        if (
-            post_rotated_flat == pre_rotated
-            and len(active_lines) >= len(pre_active)
-            and active_lines[:len(pre_active)] == pre_active
-        ):
-            run_lines = active_lines[len(pre_active):]
-        # Case 2: one rotation replaced `<stem>.1.log` with the former active log (pre_active is its prefix).
-        elif (
-            post_rotated_flat != pre_rotated
-            and len(rotated_lines_list) == 1
-            and len(rotated_lines_list[0]) >= len(pre_active)
-            and rotated_lines_list[0][:len(pre_active)] == pre_active
-        ):
-            run_lines = rotated_lines_list[0][len(pre_active):] + active_lines
-        else:
-            return None, "post-run logs do not match the declared pre_run_active_lines / pre_run_rotated_lines baseline"
+        run_lines.extend(rlines)
+    active_lines, err = _read_nonempty_lines(log_path)
+    if active_lines is None:
+        return None, err
+    run_lines.extend(active_lines)
 
     counts: dict[tuple[str, str], int] = {}
     for line in run_lines:
@@ -2692,21 +2657,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         expected[pair] = expected.get(pair, 0) + 1
 
     fresh_run_dir = rec.get("fresh_run_dir") is True
-    pre_run_active = rec.get("pre_run_active_lines")
-    if pre_run_active is not None:
-        if not isinstance(pre_run_active, list) or not all(isinstance(x, str) for x in pre_run_active):
-            return ("FAIL", "logging_actions.pre_run_active_lines must be a list of strings")
-    pre_run_rotated = rec.get("pre_run_rotated_lines")
-    if pre_run_rotated is not None:
-        if not isinstance(pre_run_rotated, list) or not all(isinstance(x, str) for x in pre_run_rotated):
-            return ("FAIL", "logging_actions.pre_run_rotated_lines must be a list of strings")
-
-    actual, err = _parse_c05_action_counts(
-        log_path,
-        fresh_run_dir=fresh_run_dir,
-        pre_run_active_lines=pre_run_active,
-        pre_run_rotated_lines=pre_run_rotated,
-    )
+    actual, err = _parse_c05_action_counts(log_path, fresh_run_dir=fresh_run_dir)
     if actual is None:
         return ("FAIL", err)
 
@@ -4692,7 +4643,7 @@ def self_test() -> int:
         v5_lead_bad, d5_lead_bad = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, lead_res)
         assert v5_lead_bad == "FAIL", (v5_lead_bad, d5_lead_bad)
 
-        # 5c. C05 rotation-spanning + same-second prior-run isolation via exact pre_run_lines baseline.
+        # 5c. C05 rotation-spanning in a fresh isolated run directory (missing fresh_run_dir fails closed).
         rot_file = tmp / "Logs" / "SampleTool.1.log"
         rot_file.write_text(
             '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | pre-rotate\n',
@@ -4702,7 +4653,7 @@ def self_test() -> int:
             '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" | post-rotate\n',
             encoding="utf-8",
         )
-        # Missing both fresh_run_dir and pre_run_lines -> fail closed.
+        # Missing fresh_run_dir=true -> fail closed (prevents persistent-directory prior-run leakage).
         no_iso_res = {
             "logging_actions": {
                 "SampleTool": {
@@ -4715,7 +4666,7 @@ def self_test() -> int:
             }
         }
         v5_nobnd, d5_nobnd = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, no_iso_res)
-        assert v5_nobnd == "FAIL" and "pre_run_active_lines" in d5_nobnd, (v5_nobnd, d5_nobnd)
+        assert v5_nobnd == "FAIL" and "fresh_run_dir" in d5_nobnd, (v5_nobnd, d5_nobnd)
 
         # Fresh isolated run directory split across rotation -> PASS.
         v5_rot_ok, d5_rot_ok = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
@@ -4747,81 +4698,6 @@ def self_test() -> int:
         log_file.write_text('2026-12-07 09:15:03 : Routine heartbeat without action\n', encoding="utf-8")
         v5_miss_active, d5_miss_active = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
         assert v5_miss_active == "FAIL" and "expected 1, found 0" in d5_miss_active, (v5_miss_active, d5_miss_active)
-
-        # Same-second prior-run record in active log rotated into .1.log (replacing a distinct prior .1.log archive)
-        # MUST NOT certify an omitted current-run action, and MUST PASS when both current-run actions are logged across rotation.
-        old_archive_line = '2026-12-06 08:00:00 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | archived prior run'
-        prior_active_line = '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | run'
-        # After rotation, .1.log holds prior_active_line (+ any pre-rotate run2 lines), old_archive_line was replaced.
-        rot_file.write_text(prior_active_line + "\n", encoding="utf-8")
-        log_file.write_text(
-            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" | run2\n',
-            encoding="utf-8",
-        )
-        same_sec_res = {
-            "logging_actions": {
-                "SampleTool": {
-                    "log_path": "Logs/SampleTool.log",
-                    "pre_run_rotated_lines": [old_archive_line],
-                    "pre_run_active_lines": [prior_active_line],
-                    "driven_actions": [
-                        {"action": "scan", "target": r"C:\Program Files\App"},
-                        {"action": "flush-dns", "target": "resolver-cache"},
-                    ],
-                }
-            }
-        }
-        v5_same_sec_miss, d5_same_sec_miss = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, same_sec_res
-        )
-        assert v5_same_sec_miss == "FAIL" and "expected 1, found 0" in d5_same_sec_miss, (
-            v5_same_sec_miss, d5_same_sec_miss
-        )
-
-        # When current run DOES log its own byte-identical same-second scan before rotating (replacing old_archive_line)
-        # and flush-dns into the new active log -> PASS!
-        rot_file.write_text(prior_active_line + "\n" + prior_active_line + "\n", encoding="utf-8")
-        log_file.write_text(
-            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" | run2\n',
-            encoding="utf-8",
-        )
-        v5_same_sec_ok, d5_same_sec_ok = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, same_sec_res
-        )
-        assert v5_same_sec_ok == "PASS", (v5_same_sec_ok, d5_same_sec_ok)
-
-        # Empty active baseline + pre-existing .1.log archive: omitting pre_run_rotated_lines MUST FAIL,
-        # and supplying pre_run_rotated_lines prevents yesterday's archive from certifying an omitted action.
-        rot_file.write_text(old_archive_line + "\n", encoding="utf-8")
-        log_file.write_text('2026-12-07 09:15:03 : Routine heartbeat without action\n', encoding="utf-8")
-        omit_rot_res = {
-            "logging_actions": {
-                "SampleTool": {
-                    "log_path": "Logs/SampleTool.log",
-                    "pre_run_active_lines": [],
-                    "driven_actions": [{"action": "scan", "target": r"C:\Program Files\App"}],
-                }
-            }
-        }
-        v5_omit_rot, d5_omit_rot = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, omit_rot_res
-        )
-        assert v5_omit_rot == "FAIL" and "pre_run_rotated_lines" in d5_omit_rot, (v5_omit_rot, d5_omit_rot)
-
-        with_rot_res = {
-            "logging_actions": {
-                "SampleTool": {
-                    "log_path": "Logs/SampleTool.log",
-                    "pre_run_active_lines": [],
-                    "pre_run_rotated_lines": [old_archive_line],
-                    "driven_actions": [{"action": "scan", "target": r"C:\Program Files\App"}],
-                }
-            }
-        }
-        v5_with_rot, d5_with_rot = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, with_rot_res
-        )
-        assert v5_with_rot == "FAIL" and "expected 1, found 0" in d5_with_rot, (v5_with_rot, d5_with_rot)
 
         # Missing first action with active log still present (no rotated sibling) -> FAIL.
         rot_file.unlink()
