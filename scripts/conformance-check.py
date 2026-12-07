@@ -2757,9 +2757,12 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
             if not isinstance(raw_verify_cmd, list) or not raw_verify_cmd or not all(isinstance(a, str) for a in raw_verify_cmd):
                 return ("FAIL", "spec.c05_probe.verify_cmd must be a non-empty list of strings")
             verify_argv = [a.format(**subs) for a in raw_verify_cmd]
-            rc_pre, _ = _run_c03_child(verify_argv, act_dir)
-            if rc_pre == 0:
-                return ("FAIL", "C05 verify_cmd already succeeded before consumer operation ran (post-condition not isolated)")
+            rc_pre, out_pre = _run_c03_child(verify_argv, act_dir)
+            if rc_pre != 1:
+                return (
+                    "FAIL",
+                    f"C05 pre-run verify_cmd expected exit 1 (unmet post-condition), got exit {rc_pre}: {out_pre.strip()[:200]}",
+                )
         else:
             expected_target_state = str(probe_cfg.get("target_expected", "repaired:{session}\n")).format(**subs)
             if expected_target_state == target_initial or c05_session not in expected_target_state:
@@ -4905,7 +4908,8 @@ def self_test() -> int:
         v5_noop, d5_noop = eval_logging_action_count(tmp, "CustomTool", noop_spec, {})
         assert v5_noop == "FAIL" and "must differ from target_initial" in d5_noop, (v5_noop, d5_noop)
 
-        # 4b-5. Consumer using independent verify_cmd (non-file resource check: fails pre-run, passes post-run) -> PASS.
+        # 4b-5. Consumer using external verify_cmd hook (exits 1 before launch, 0 after launch) -> PASS;
+        # a pre-run verifier error (exit != 1, e.g. missing binary / exit -1 or exit 2) -> FAIL.
         verify_exe = tmp / "verify_state.exe"
         verify_src = tmp / "verify_state.cpp"
         verify_src.write_text(
@@ -4936,6 +4940,18 @@ def self_test() -> int:
         }
         v5_vcmd, d5_vcmd = eval_logging_action_count(tmp, "CustomTool", vcmd_spec, {})
         assert v5_vcmd == "PASS", (v5_vcmd, d5_vcmd)
+
+        vcmd_err_spec = {
+            "source_dir": "extensions/SampleTool",
+            "exe": str(custom_exe),
+            "c05_probe": {
+                "args": ["--custom-scan", "{dir}", "{session}", "{target}"],
+                "verify_cmd": [str(verify_exe)],  # missing args -> exits 2 (error, not exit 1 unmet)
+                "expected_actions": [{"action": "custom-scan", "target": "{target}"}],
+            },
+        }
+        v5_verr, d5_verr = eval_logging_action_count(tmp, "CustomTool", vcmd_err_spec, {})
+        assert v5_verr == "FAIL" and "expected exit 1" in d5_verr, (v5_verr, d5_verr)
 
         # 4c. Missing executable -> clean FAIL.
         v5_noexe, d5_noexe = eval_logging_action_count(
