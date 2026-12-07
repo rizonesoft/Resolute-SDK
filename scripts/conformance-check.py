@@ -2221,6 +2221,10 @@ def _run_c03_child(argv: list[str], cwd: Path, timeout_sec: float = 15.0) -> tup
     cmd_buf = _ct.create_unicode_buffer(cmd_str)
     si = _STARTUPINFOW()
     si.cb = _ct.sizeof(_STARTUPINFOW)
+    si.dwFlags = 0x00000100  # STARTF_USESTDHANDLES with NULL std handles (no disk/pipe capture)
+    si.hStdInput = None
+    si.hStdOutput = None
+    si.hStdError = None
     pi = _PROCESS_INFORMATION()
     create_flags = subprocess.CREATE_NO_WINDOW | 0x00000004  # CREATE_SUSPENDED
     if not k32.CreateProcessW(
@@ -4112,6 +4116,10 @@ def self_test() -> int:
                 '  STARTUPINFOA si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};\n'
                 '  if (!CreateProcessA(argv[0], cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return 3;\n'
                 '  std::ofstream pf(argv[1], std::ios::trunc); pf << pi.dwProcessId; pf.close();\n'
+                '  HANDLE hout = GetStdHandle(STD_OUTPUT_HANDLE);\n'
+                '  if (hout && hout != INVALID_HANDLE_VALUE) { DWORD t = GetFileType(hout); if (t == FILE_TYPE_DISK || t == FILE_TYPE_PIPE) return 7; }\n'
+                '  HANDLE herr = GetStdHandle(STD_ERROR_HANDLE);\n'
+                '  if (herr && herr != INVALID_HANDLE_VALUE) { DWORD t = GetFileType(herr); if (t == FILE_TYPE_DISK || t == FILE_TYPE_PIPE) return 7; }\n'
                 '  for (int i = 0; i < 64; ++i) std::fprintf(stderr, "noise-line-%d\\n", i);\n'
                 '  CloseHandle(pi.hThread); CloseHandle(pi.hProcess);\n'
                 '  return 0;\n'
