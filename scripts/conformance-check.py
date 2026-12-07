@@ -1504,42 +1504,59 @@ def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str
     return tokens
 
 
-def _tokenize_cpp_expanded_with_clang(path: Path, src_root: Path, clang_exe: Path) -> list[tuple[str, str, int]]:
-    """Tokenize a C/C++ source file after macro expansion using the pinned Clang
-    C++23 preprocessor (`-E -Xclang -dump-tokens`), preserving local `#include "..."`
-    headers so macros defined in tool headers expand, and replacing non-local
-    `#include` directives line-for-line with blank lines so physical line numbers
-    remain exact without requiring external system header trees."""
-    raw_lines = path.read_text(encoding="utf-8", errors="replace").splitlines(keepends=True)
+def _sanitize_includes_for_stage(text: str, orig_parent: Path, src_root: Path) -> str:
+    """Keep every `#include` (quoted or angle-bracket) that resolves inside the
+    tool's own source tree (`orig_parent`, `src_root`, or `src_root/include`), and
+    replace external/system `#include` lines line-for-line with blank lines so
+    physical line numbers remain exact without requiring external header trees."""
     out_lines: list[str] = []
-    for raw_line in raw_lines:
+    search_roots = (orig_parent, src_root, src_root / "include")
+    for raw_line in text.splitlines(keepends=True):
         m = _CPP_INCLUDE_DIRECTIVE_RE.match(raw_line)
         if m:
-            quote = m.group("q")
             target = m.group("target")
-            local_ok = quote == '"' and (
-                (path.parent / target).is_file() or (src_root / target).is_file()
-            )
+            local_ok = any((base / target).is_file() for base in search_roots)
             if not local_ok:
                 out_lines.append("\n" if raw_line.endswith("\n") else "")
                 continue
         out_lines.append(raw_line)
-    stripped = "".join(out_lines)
+    return "".join(out_lines)
+
+
+def _tokenize_cpp_expanded_with_clang(path: Path, src_root: Path, clang_exe: Path) -> list[tuple[str, str, int]]:
+    """Tokenize a C/C++ source file after macro expansion using the pinned Clang
+    C++23 preprocessor (`-E -Xclang -dump-tokens`), staging the tool's own source
+    tree with external `#include` lines blanked in both source and nested local
+    headers so local `"..."` and `<...>` headers expand without aborting on
+    external SDK/system includes."""
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     with tempfile.TemporaryDirectory(prefix="c01-expand-") as td:
-        tmp_src = Path(td) / path.name
-        tmp_src.write_text(stripped, encoding="utf-8")
+        stage_root = Path(td)
+        for sf in src_root.rglob("*"):
+            if not sf.is_file() or "build" in sf.relative_to(src_root).parts:
+                continue
+            if sf.suffix.lower() not in SOURCE_SUFFIXES and sf.suffix.lower() != ".inl":
+                continue
+            rel = sf.relative_to(src_root)
+            dst = stage_root / rel
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            dst.write_text(
+                _sanitize_includes_for_stage(sf.read_text(encoding="utf-8", errors="replace"), sf.parent, src_root),
+                encoding="utf-8",
+            )
+        tmp_src = stage_root / path.relative_to(src_root)
+        cmd = [
+            str(clang_exe),
+            "-x", "c++",
+            "-std=c++23",
+            "-I", str(tmp_src.parent),
+            "-I", str(stage_root),
+        ]
+        if (stage_root / "include").is_dir():
+            cmd.extend(["-I", str(stage_root / "include")])
+        cmd.extend(["-E", "-Xclang", "-dump-tokens", str(tmp_src)])
         proc = subprocess.run(
-            [
-                str(clang_exe),
-                "-x", "c++",
-                "-std=c++23",
-                "-I", str(path.parent),
-                "-I", str(src_root),
-                "-E",
-                "-Xclang", "-dump-tokens",
-                str(tmp_src),
-            ],
+            cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -2970,18 +2987,29 @@ def self_test() -> int:
                 d_plog,
             )
             p.unlink()
-        # Local header defining a logger body macro must expand and fail at the call site's physical line.
+        # Local header defining a logger body macro (both quoted and angle-bracket) must expand
+        # and fail at the call site's physical line; a local header with nested external SDK includes
+        # must not abort C01 when a clean file calls WriteLog.
+        (tool_src / "sdk_wrap.h").write_text("#include <resolute/framework/app.h>\n", encoding="utf-8")
+        (tool_src / "clean_wrap_call.cpp").write_text('#include "sdk_wrap.h"\nvoid Ok() { WriteLog(1); }\n', encoding="utf-8")
+        v_wrap, d_wrap = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_wrap == "PASS", (v_wrap, d_wrap)
+        (tool_src / "clean_wrap_call.cpp").unlink()
+        (tool_src / "sdk_wrap.h").unlink()
+
         (tool_src / "log_macros.h").write_text("#define LOG_BODY { flush(); }\n", encoding="utf-8")
-        (tool_src / "priv_log_hdr.cpp").write_text(
-            '\n#include "log_macros.h"\nvoid WriteLog() LOG_BODY\nint log_level;\n',
-            encoding="utf-8",
-        )
-        v_hdr, d_hdr = eval_framework_shell(tmp, "SampleTool", spec, {})
-        assert v_hdr == "FAIL" and "private logger definition" in d_hdr and "priv_log_hdr.cpp:3" in d_hdr, (
-            v_hdr,
-            d_hdr,
-        )
-        (tool_src / "priv_log_hdr.cpp").unlink()
+        for inc_line in ('#include "log_macros.h"', '#include <log_macros.h>'):
+            (tool_src / "priv_log_hdr.cpp").write_text(
+                f"\n{inc_line}\nvoid WriteLog() LOG_BODY\nint log_level;\n",
+                encoding="utf-8",
+            )
+            v_hdr, d_hdr = eval_framework_shell(tmp, "SampleTool", spec, {})
+            assert v_hdr == "FAIL" and "private logger definition" in d_hdr and "priv_log_hdr.cpp:3" in d_hdr, (
+                inc_line,
+                v_hdr,
+                d_hdr,
+            )
+            (tool_src / "priv_log_hdr.cpp").unlink()
         (tool_src / "log_macros.h").unlink()
         for fname, code in (
             ("digit_sep.cpp", "auto limit = 1'000 + 0xFF'FF; ShowDonate();\n"),
