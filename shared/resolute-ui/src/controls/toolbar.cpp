@@ -7,6 +7,41 @@
 
 namespace rui {
 
+namespace {
+
+LRESULT CALLBACK ToolbarTooltipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    if (msg == WM_PAINT) {
+        PAINTSTRUCT ps{};
+        HDC hdc = BeginPaint(hwnd, &ps);
+        if (hdc) {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            const auto& c = Theme::Colors();
+            HBRUSH bgBr = CreateSolidBrush(c.surfaceHigh);
+            FillRect(hdc, &rc, bgBr);
+            DeleteObject(bgBr);
+            SetBkMode(hdc, TRANSPARENT);
+            SetTextColor(hdc, c.text);
+            HFONT hFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+            HGDIOBJ oldFont = SelectObject(hdc, hFont);
+            wchar_t text[128] = {};
+            GetWindowTextW(hwnd, text, static_cast<int>(_countof(text)));
+            RECT textRc = rc;
+            InflateRect(&textRc, -6, -2);
+            DrawTextW(hdc, text, -1, &textRc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
+            SelectObject(hdc, oldFont);
+        }
+        EndPaint(hwnd, &ps);
+        return 0;
+    }
+    if (msg == WM_MOUSEACTIVATE) {
+        return MA_NOACTIVATE;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+} // namespace
+
 Toolbar::OverflowMenuTestHooks* Toolbar::s_overflowMenuHooks = nullptr;
 Toolbar::ModalChoiceFn          Toolbar::s_modalChoiceHook   = nullptr;
 
@@ -24,6 +59,7 @@ Toolbar::~Toolbar() {
         m_windowAlive.reset();
     }
     AnimationManager::Instance().CancelOwner(this);
+    DestroyTooltipWindow();
     if (m_hwnd) {
         HWND h = m_hwnd;
         m_hwnd = nullptr;
@@ -321,18 +357,171 @@ void Toolbar::AnimateRefreshSpin() {
 }
 
 void Toolbar::ShowTooltip(int idx) {
+    if (m_tooltipHwnd && IsWindow(m_tooltipHwnd)) {
+        ShowWindow(m_tooltipHwnd, SW_HIDE);
+    }
+    m_activeTooltipText.clear();
     m_tooltipIdx = idx;
     if (m_tooltipTimer) KillTimer(m_hwnd, m_tooltipTimer);
     m_tooltipTimer = SetTimer(m_hwnd, 0xAA01, 500, nullptr);
 }
 
 void Toolbar::HideTooltip() {
-    if (m_tooltipTimer) {
+    if (m_tooltipTimer && m_hwnd) {
         KillTimer(m_hwnd, m_tooltipTimer);
         m_tooltipTimer = 0;
     }
     m_tooltipIdx = -1;
     m_tooltipAlpha = 0.0f;
+    m_activeTooltipText.clear();
+    if (m_tooltipHwnd && IsWindow(m_tooltipHwnd)) {
+        ShowWindow(m_tooltipHwnd, SW_HIDE);
+    }
+}
+
+void Toolbar::DestroyTooltipWindow() {
+    if (m_tooltipTimer && m_hwnd) {
+        KillTimer(m_hwnd, m_tooltipTimer);
+        m_tooltipTimer = 0;
+    }
+    m_tooltipIdx = -1;
+    m_activeTooltipText.clear();
+    if (m_tooltipHwnd) {
+        HWND th = m_tooltipHwnd;
+        m_tooltipHwnd = nullptr;
+        if (IsWindow(th)) DestroyWindow(th);
+    }
+}
+
+bool Toolbar::IsTooltipVisible() const {
+    return m_tooltipHwnd != nullptr && IsWindow(m_tooltipHwnd) && IsWindowVisible(m_tooltipHwnd) != FALSE;
+}
+
+void Toolbar::DisplayTooltipNow() {
+    if (!m_hwnd || m_tooltipIdx < 0 || m_tooltipIdx >= kItemCount) return;
+    const wchar_t* tip = kItems[m_tooltipIdx].tooltip;
+    if (!tip || !tip[0]) return;
+
+    if (!m_tooltipHwnd || !IsWindow(m_tooltipHwnd)) {
+        static const bool tipRegistered = []() {
+            WNDCLASSEXW wc{};
+            wc.cbSize        = sizeof(wc);
+            wc.lpfnWndProc   = ToolbarTooltipProc;
+            wc.hInstance     = GetModuleHandleW(nullptr);
+            wc.lpszClassName = L"ResoluteToolbarTooltip";
+            if (RegisterClassExW(&wc) != 0) return true;
+            return GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+        }();
+        if (tipRegistered) {
+            m_tooltipHwnd = CreateWindowExW(
+                WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+                L"ResoluteToolbarTooltip", L"",
+                WS_POPUP | WS_BORDER,
+                0, 0, 1, 1,
+                m_hwnd, nullptr, GetModuleHandleW(nullptr), nullptr);
+        }
+    }
+    if (!m_tooltipHwnd || !IsWindow(m_tooltipHwnd)) return;
+
+    m_activeTooltipText = tip;
+    SetWindowTextW(m_tooltipHwnd, tip);
+
+    RECT rc{};
+    GetClientRect(m_hwnd, &rc);
+    const D2D1_RECT_F itemRc = ItemRect(m_tooltipIdx, static_cast<float>(rc.right));
+    POINT pt{static_cast<LONG>(itemRc.left), static_cast<LONG>(itemRc.bottom + 4.0f)};
+    ClientToScreen(m_hwnd, &pt);
+
+    SIZE textSz{Dpi::Scale(80, m_dpi), Dpi::Scale(22, m_dpi)};
+    if (HDC hdc = GetDC(m_tooltipHwnd)) {
+        HGDIOBJ oldFont = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+        SIZE measured{};
+        if (GetTextExtentPoint32W(hdc, tip, static_cast<int>(wcslen(tip)), &measured)) {
+            textSz.cx = measured.cx + Dpi::Scale(14, m_dpi);
+            textSz.cy = measured.cy + Dpi::Scale(8, m_dpi);
+        }
+        SelectObject(hdc, oldFont);
+        ReleaseDC(m_tooltipHwnd, hdc);
+    }
+
+    SetWindowPos(m_tooltipHwnd, HWND_TOPMOST, pt.x, pt.y, textSz.cx, textSz.cy,
+                 SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+
+    // Only show the popup window when the toolbar and its top-level host are visible
+    // (hidden headless test hosts must not flash visible desktop popups).
+    HWND rootWnd = GetAncestor(m_hwnd, GA_ROOT);
+    const bool hostVisible = IsWindowVisible(m_hwnd) && (!rootWnd || IsWindowVisible(rootWnd));
+    if (hostVisible) {
+        ShowWindow(m_tooltipHwnd, SW_SHOWNOACTIVATE);
+        InvalidateRect(m_tooltipHwnd, nullptr, TRUE);
+    } else {
+        ShowWindow(m_tooltipHwnd, SW_HIDE);
+    }
+}
+
+void Toolbar::ActivateItem(int idx) {
+    if (!m_hwnd || idx < 0 || idx >= kItemCount) return;
+    const auto& item = kItems[idx];
+    if (item.kind == ItemKind::Separator) return;
+
+    const auto alive = m_windowAlive;
+    HWND hwnd = m_hwnd;
+    HideTooltip();
+
+    if (item.kind == ItemKind::Dropdown && item.choices && item.choiceCount > 0) {
+        RECT rc{};
+        GetClientRect(hwnd, &rc);
+        auto btnRc = ItemRect(idx, static_cast<float>(rc.right));
+        POINT pt = { static_cast<LONG>(btnRc.left), static_cast<LONG>(btnRc.bottom) };
+        ClientToScreen(hwnd, &pt);
+        WORD choiceId = Toolbar::s_modalChoiceHook
+            ? Toolbar::s_modalChoiceHook(hwnd, false)
+            : PopupMenu::Show(hwnd, pt, item.choices, item.choiceCount, m_dpi);
+        if (!alive || !*alive) return;
+        if (choiceId) {
+            SendMessageW(m_parent, WM_COMMAND,
+                MAKEWPARAM(choiceId, 0), reinterpret_cast<LPARAM>(hwnd));
+            if (!alive || !*alive) return;
+        }
+        InvalidateRect(hwnd, nullptr, FALSE);
+        return;
+    }
+
+    if (item.id == IDC_TB_REFRESH) {
+        AnimateRefreshSpin();
+    }
+
+    if (item.id == IDC_TB_THEME) {
+        Theme::Toggle();
+        m_cachedIconSize = 0;  // force icon rebuild
+        RenderContext::ClearSvgCache();  // clear SVG cache for new colors
+        Theme::ApplyToWindow(m_parent);
+        RedrawWindow(m_parent, nullptr, nullptr,
+            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
+        SendMessageW(m_parent, WM_COMMAND,
+            MAKEWPARAM(item.id, 0), reinterpret_cast<LPARAM>(hwnd));
+        if (!alive || !*alive) return;
+    } else {
+        SendMessageW(m_parent, WM_COMMAND,
+            MAKEWPARAM(item.id, 0), reinterpret_cast<LPARAM>(hwnd));
+        if (!alive || !*alive) return;
+    }
+    InvalidateRect(hwnd, nullptr, FALSE);
+}
+
+ID2D1SolidColorBrush* Toolbar::EnsureBrush() {
+    if (!m_rt) return nullptr;
+    if (m_brushTarget != m_rt.Get() || !m_solidBrush) {
+        m_solidBrush.Reset();
+        m_brushTarget = nullptr;
+        ComPtr<ID2D1SolidColorBrush> br;
+        if (SUCCEEDED(m_rt->CreateSolidColorBrush(D2D1::ColorF(0, 0), &br)) && br) {
+            m_solidBrush = std::move(br);
+            m_brushTarget = m_rt.Get();
+            ++m_brushCreateCount;
+        }
+    }
+    return m_solidBrush.Get();
 }
 
 
@@ -406,13 +595,20 @@ void Toolbar::OnPaint() {
         }
     }
 
+    // Single cached solid brush reused across frames via SetColor() (Audit #25)
+    ID2D1SolidColorBrush* br = EnsureBrush();
+    if (!br) {
+        m_paintHr = E_FAIL;
+        m_rt->EndDraw();
+        return;
+    }
+
     // Bottom border
-    ComPtr<ID2D1SolidColorBrush> borderBrush;
-    m_rt->CreateSolidColorBrush(ToD2DColor(c.border), &borderBrush);
+    br->SetColor(ToD2DColor(c.border));
     m_rt->DrawLine(
         D2D1::Point2F(0, size.height - 0.5f),
         D2D1::Point2F(size.width, size.height - 0.5f),
-        borderBrush.Get(), 1.0f
+        br, 1.0f
     );
 
     auto textFmt = Typography::Format(TypeStyle::Body, FontWeight::Regular, m_dpi);
@@ -421,14 +617,8 @@ void Toolbar::OnPaint() {
         textFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
     }
 
-    ComPtr<ID2D1SolidColorBrush> textBrush, accentBrush, hoverBgBrush, activeBrush;
-    m_rt->CreateSolidColorBrush(ToD2DColor(Theme::ControlTextColor()), &textBrush);
-    m_rt->CreateSolidColorBrush(ToD2DColor(c.accent), &accentBrush);
-    m_rt->CreateSolidColorBrush(ToD2DColor(c.surfaceHover), &hoverBgBrush);
-
-    // Active button text: selected foreground token (COLOR_HIGHLIGHTTEXT in high contrast)
-    D2D1_COLOR_F activeColor = ToD2DColor(Theme::SelectedTextColor());
-    m_rt->CreateSolidColorBrush(activeColor, &activeBrush);
+    const D2D1_COLOR_F textCol   = ToD2DColor(Theme::ControlTextColor());
+    const D2D1_COLOR_F activeCol = ToD2DColor(Theme::SelectedTextColor());
 
     // ── Items ───────────────────────────────────────────────
     for (int i = 0; i < kItemCount; i++) {
@@ -444,12 +634,11 @@ void Toolbar::OnPaint() {
             float sepInset = Dpi::ScaleF(6.0f, m_dpi);
             auto sepColor = ToD2DColor(c.border);
             sepColor.a = 0.35f;
-            ComPtr<ID2D1SolidColorBrush> sepBrush;
-            m_rt->CreateSolidColorBrush(sepColor, &sepBrush);
+            br->SetColor(sepColor);
             m_rt->DrawLine(
                 D2D1::Point2F(sepX, itemRc.top + sepInset),
                 D2D1::Point2F(sepX, itemRc.bottom - sepInset),
-                sepBrush.Get(), 1.0f);
+                br, 1.0f);
             continue;
         }
 
@@ -472,10 +661,9 @@ void Toolbar::OnPaint() {
         if (active) {
             auto accentColor = ToD2DColor(c.accent);
             accentColor.a = Theme::IsDark() ? 0.85f : 0.90f;
-            ComPtr<ID2D1SolidColorBrush> activeBgBrush;
-            m_rt->CreateSolidColorBrush(accentColor, &activeBgBrush);
+            br->SetColor(accentColor);
             m_rt->FillRoundedRectangle(
-                D2D1::RoundedRect(btnRc, 4.0f, 4.0f), activeBgBrush.Get());
+                D2D1::RoundedRect(btnRc, 4.0f, 4.0f), br);
         }
 
         // Hover glow background
@@ -484,23 +672,21 @@ void Toolbar::OnPaint() {
                 ? D2D1::ColorF(1.0f, 1.0f, 1.0f, m_hoverAlpha[i] * 0.1f)
                 : ToD2DColor(c.surfaceHover);
             if (!active) hoverColor.a = m_hoverAlpha[i];
-            ComPtr<ID2D1SolidColorBrush> animHoverBrush;
-            m_rt->CreateSolidColorBrush(hoverColor, &animHoverBrush);
+            br->SetColor(hoverColor);
             m_rt->FillRoundedRectangle(
-                D2D1::RoundedRect(btnRc, 4.0f, 4.0f), animHoverBrush.Get());
+                D2D1::RoundedRect(btnRc, 4.0f, 4.0f), br);
 
             if (!active) {
                 // Contrast-safe hover border (>= 3:1 against toolbar ground at full hover)
                 COLORREF hoverGround = Theme::BlendOver(c.surfaceHover, c.toolbar, m_hoverAlpha[i]);
                 auto borderColor = ToD2DColor(
                     Theme::EnsureContrast(c.border, hoverGround, 3.0f), m_hoverAlpha[i]);
-                ComPtr<ID2D1SolidColorBrush> animBorderBrush;
-                m_rt->CreateSolidColorBrush(borderColor, &animBorderBrush);
+                br->SetColor(borderColor);
                 D2D1_RECT_F alignedRc = D2D1::RectF(
                     std::floor(btnRc.left) + 0.5f, std::floor(btnRc.top) + 0.5f,
                     std::ceil(btnRc.right) - 0.5f, std::ceil(btnRc.bottom) - 0.5f);
                 m_rt->DrawRoundedRectangle(
-                    D2D1::RoundedRect(alignedRc, 4.0f, 4.0f), animBorderBrush.Get(), 1.0f);
+                    D2D1::RoundedRect(alignedRc, 4.0f, 4.0f), br, 1.0f);
             }
         }
 
@@ -537,7 +723,7 @@ void Toolbar::OnPaint() {
 
             // Draw text — use DrawText with PARAGRAPH_ALIGNMENT_CENTER
             // for proper optical centering alongside icon
-            auto* brush = active ? activeBrush.Get() : textBrush.Get();
+            br->SetColor(active ? activeCol : textCol);
             auto labelFmt = Typography::Format(TypeStyle::Body,
                 active ? FontWeight::SemiBold : FontWeight::Regular, m_dpi);
             float textEndX = iconX + fIconSz + gap; // fallback
@@ -550,7 +736,7 @@ void Toolbar::OnPaint() {
                     btnRc.right - padH, btnRc.bottom);
                 m_rt->DrawText(kItems[i].label,
                     static_cast<UINT32>(wcslen(kItems[i].label)),
-                    labelFmt.Get(), labelRc, brush);
+                    labelFmt.Get(), labelRc, br);
 
                 // Measure actual text width for chevron positioning
                 if (kItems[i].kind == ItemKind::Dropdown) {
@@ -625,10 +811,9 @@ void Toolbar::OnPaint() {
         if (m_hovered == -2) {
             auto hoverColor = ToD2DColor(c.surfaceHover);
             hoverColor.a = 1.0f;
-            ComPtr<ID2D1SolidColorBrush> hoverBr;
-            m_rt->CreateSolidColorBrush(hoverColor, &hoverBr);
+            br->SetColor(hoverColor);
             m_rt->FillRoundedRectangle(
-                D2D1::RoundedRect(overRc, 4.0f, 4.0f), hoverBr.Get());
+                D2D1::RoundedRect(overRc, 4.0f, 4.0f), br);
         }
 
         // Draw ⋯ icon
@@ -648,12 +833,11 @@ void Toolbar::OnPaint() {
         auto focusRc = ItemRect(m_focused, size.width);
         // Contrast-safe keyboard focus ring (>= 3:1 against toolbar ground)
         auto focusColor = ToD2DColor(Theme::EnsureContrast(c.accent, c.toolbar, 3.0f), 1.0f);
-        ComPtr<ID2D1SolidColorBrush> focusBrush;
-        m_rt->CreateSolidColorBrush(focusColor, &focusBrush);
+        br->SetColor(focusColor);
         float focusStroke = Dpi::ScaleF(2.0f, m_dpi);
         m_rt->DrawRoundedRectangle(
             D2D1::RoundedRect(focusRc, 4.0f, 4.0f),
-            focusBrush.Get(), focusStroke);
+            br, focusStroke);
     }
 
     HRESULT hr = m_rt->EndDraw();
@@ -662,6 +846,7 @@ void Toolbar::OnPaint() {
     // RenderTo lent is the caller's, and the window target stays intact
     // (panel round 4 of the D00 T02 §9 review).
     if (hr == D2DERR_RECREATE_TARGET && m_rt.Get() == static_cast<ID2D1RenderTarget*>(m_hwndRt.Get())) {
+        ReleaseDeviceResources();
         m_rt.Reset();
         m_hwndRt.Reset();
     }
@@ -700,6 +885,7 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_LBUTTONDOWN: {
+        self->HideTooltip();
         RECT rc;
         GetClientRect(hwnd, &rc);
         int idx = self->HitTest(GET_X_LPARAM(lp), GET_Y_LPARAM(lp), static_cast<float>(rc.right));
@@ -771,47 +957,11 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             if (GetCapture() == hwnd) ReleaseCapture();
 
             if (idx == pressedIdx) {
-                const auto& item = kItems[idx];
-
-                // Dropdown: open custom popup menu
-                if (item.kind == ItemKind::Dropdown && item.choices && item.choiceCount > 0) {
-                    auto btnRc = self->ItemRect(idx, static_cast<float>(rc.right));
-                    POINT pt = { static_cast<LONG>(btnRc.left), static_cast<LONG>(btnRc.bottom) };
-                    ClientToScreen(hwnd, &pt);
-                    WORD choiceId = Toolbar::s_modalChoiceHook
-                        ? Toolbar::s_modalChoiceHook(hwnd, false)
-                        : PopupMenu::Show(hwnd, pt, item.choices, item.choiceCount, self->m_dpi);
-                    if (!alive || !*alive) return 0;
-                    if (choiceId) {
-                        SendMessageW(self->m_parent, WM_COMMAND,
-                            MAKEWPARAM(choiceId, 0), reinterpret_cast<LPARAM>(hwnd));
-                        if (!alive || !*alive) return 0;
-                    }
-                } else {
-                    if (item.id == IDC_TB_REFRESH) {
-                        self->AnimateRefreshSpin();
-                    }
-
-                    if (item.id == IDC_TB_THEME) {
-                        Theme::Toggle();
-                        self->m_cachedIconSize = 0;  // force icon rebuild
-                        RenderContext::ClearSvgCache();  // clear SVG cache for new colors
-                        Theme::ApplyToWindow(self->m_parent);
-                        // Repaint parent and all sibling child controls (even under WS_CLIPCHILDREN)
-                        RedrawWindow(self->m_parent, nullptr, nullptr,
-                            RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN);
-                        SendMessageW(self->m_parent, WM_COMMAND,
-                            MAKEWPARAM(item.id, 0), reinterpret_cast<LPARAM>(hwnd));
-                        if (!alive || !*alive) return 0;
-                    } else {
-                        SendMessageW(self->m_parent, WM_COMMAND,
-                            MAKEWPARAM(item.id, 0), reinterpret_cast<LPARAM>(hwnd));
-                        if (!alive || !*alive) return 0;
-                    }
-                }
+                self->ActivateItem(idx);
+                if (!alive || !*alive) return 0;
+            } else {
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
-
-            InvalidateRect(hwnd, nullptr, FALSE);
         }
         return 0;
     }
@@ -870,8 +1020,7 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (wp == 0xAA01 && self->m_tooltipIdx >= 0) {
             KillTimer(hwnd, self->m_tooltipTimer);
             self->m_tooltipTimer = 0;
-            // Show native tooltip
-            // (tooltip rendering handled by future tooltip control)
+            self->DisplayTooltipNow();
         }
         return 0;
 
@@ -924,17 +1073,19 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             }
             InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
+        case VK_DOWN:
+            if (self->m_focused >= 0 && self->m_focused < kItemCount &&
+                kItems[self->m_focused].kind == ItemKind::Dropdown) {
+                self->m_kbFocus = true;
+                self->ActivateItem(self->m_focused);
+                return 0;
+            }
+            break;
         case VK_RETURN:
         case VK_SPACE:
             if (self->m_focused >= 0 && self->m_focused < kItemCount &&
                 kItems[self->m_focused].kind != ItemKind::Separator) {
-                const auto alive = self->m_windowAlive;
-                const auto& item = kItems[self->m_focused];
-
-                SendMessageW(self->m_parent, WM_COMMAND,
-                    MAKEWPARAM(item.id, 0), reinterpret_cast<LPARAM>(hwnd));
-                if (!alive || !*alive) return 0;
-                InvalidateRect(hwnd, nullptr, FALSE);
+                self->ActivateItem(self->m_focused);
             }
             return 0;
         case VK_ESCAPE:
@@ -952,7 +1103,7 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         auto* pmsg = reinterpret_cast<MSG*>(lp);
         if (pmsg && (pmsg->message == WM_KEYDOWN || pmsg->message == WM_KEYUP)) {
             if (pmsg->wParam == VK_RETURN || pmsg->wParam == VK_SPACE ||
-                pmsg->wParam == VK_ESCAPE)
+                pmsg->wParam == VK_DOWN || pmsg->wParam == VK_ESCAPE)
                 code |= DLGC_WANTMESSAGE;
         }
         return code;
@@ -966,10 +1117,7 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             self->m_windowAlive.reset();
         }
         AnimationManager::Instance().CancelOwner(self);
-        if (self->m_tooltipTimer) {
-            KillTimer(hwnd, self->m_tooltipTimer);
-            self->m_tooltipTimer = 0;
-        }
+        self->DestroyTooltipWindow();
         self->ReleaseDeviceResources();
         self->m_hwndRt.Reset();
         self->m_rt.Reset();
@@ -986,6 +1134,8 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 // ── Offscreen rendering (D00 T02 §9) ────────────────────────
 void Toolbar::ReleaseDeviceResources() {
+    m_solidBrush.Reset();
+    m_brushTarget = nullptr;
     for (auto& b : m_iconBitmaps) b.Reset();
     for (auto& b : m_accentIconBitmaps) b.Reset();
     m_cachedIconSize = 0;

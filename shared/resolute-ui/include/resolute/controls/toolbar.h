@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 #include <d2d1.h>
 #include <memory>
+#include <string>
 #include <utility>
 #include "../export.h"
 #include "../dpi.h"
@@ -69,8 +70,13 @@ public:
     D2D1_RECT_F OverflowRect(float totalWidth) const;
     void UpdateDpi(int dpi);
 
-    // Diagnostics & test hooks (Audit #2, #18, #20)
-    int PressedIndex() const { return m_pressed; }
+    // Diagnostics & test hooks (Audit #2, #18, #20, #23, #25)
+    int  PressedIndex() const { return m_pressed; }
+    bool IsCompact() const { return m_compact; }
+    int  BrushCreateCount() const { return m_brushCreateCount; }
+    HWND TooltipHandle() const { return m_tooltipHwnd; }
+    bool IsTooltipVisible() const;
+    const std::wstring& ActiveTooltipText() const { return m_activeTooltipText; }
     struct OverflowMenuTestHooks {
         bool failPopupAppend = false;
         int  submenuDestroyCount = 0;
@@ -133,6 +139,10 @@ private:
     // or an offscreen target for the duration of RenderTo (D00 T02 §9).
     ComPtr<ID2D1HwndRenderTarget> m_hwndRt;
     ComPtr<ID2D1RenderTarget>     m_rt;
+    ComPtr<ID2D1SolidColorBrush>  m_solidBrush;
+    ID2D1RenderTarget*            m_brushTarget = nullptr;
+    int                           m_brushCreateCount = 0;
+    ID2D1SolidColorBrush*         EnsureBrush();
     void ReleaseDeviceResources();
     HRESULT m_paintHr = S_OK;  // the last paint's EndDraw result, for RenderTo
 
@@ -158,9 +168,11 @@ private:
     uint32_t m_indicatorAnimId = 0;
 
     // Tooltip
-    int      m_tooltipIdx   = -1;
-    UINT_PTR m_tooltipTimer = 0;
-    float    m_tooltipAlpha = 0.0f;
+    int          m_tooltipIdx   = -1;
+    UINT_PTR     m_tooltipTimer = 0;
+    float        m_tooltipAlpha = 0.0f;
+    HWND         m_tooltipHwnd  = nullptr;
+    std::wstring m_activeTooltipText;
 
     // Refresh rotation
     float    m_refreshAngle   = 0.0f;
@@ -185,6 +197,9 @@ private:
     void AnimateRefreshSpin();
     void ShowTooltip(int idx);
     void HideTooltip();
+    void DisplayTooltipNow();
+    void DestroyTooltipWindow();
+    void ActivateItem(int idx);
 
     const char* CurrentThemeIcon() const;
 

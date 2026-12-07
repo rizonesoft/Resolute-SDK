@@ -78,10 +78,15 @@ public:
     int  ItemCount() const;
     std::wstring ItemLabel(int idx) const;
     int  ItemId(int idx) const;
+    int  IndexOfId(int id) const;
+    std::string ItemIconName(int idx) const;
+    int  FocusedIndex() const { return m_focused; }
+    int  BrushCreateCount() const { return m_brushCreateCount; }
 
     // Reorder control (enabled by default; ToolWindow disables it to preserve fixed layout).
     void SetReorderEnabled(bool enabled);
     bool IsReorderEnabled() const { return m_reorderEnabled; }
+    bool MoveItem(int fromIdx, int delta);
 
     // Sliding 3px left accent indicator bar (enabled by ToolWindow per DESIGN.md section 16).
     void  SetShowSelectionIndicator(bool show);
@@ -93,9 +98,11 @@ public:
     static void SetReducedMotionQueryHook(ReducedMotionQueryFn hook);
     static bool IsReducedMotion();
 
-    // Badge counts
+    // Badge counts (by slot index or stable category ID)
     void SetBadge(int idx, int count);
     int  Badge(int idx) const;
+    void SetBadgeById(int id, int count);
+    int  BadgeById(int id) const;
 
     // Collapse/expand
     bool IsCollapsed() const;
@@ -139,6 +146,10 @@ private:
     // or an offscreen target for the duration of RenderTo (D00 T02 §9).
     ComPtr<ID2D1HwndRenderTarget> m_hwndRt;
     ComPtr<ID2D1RenderTarget>     m_rt;
+    ComPtr<ID2D1SolidColorBrush>  m_solidBrush;
+    ID2D1RenderTarget*            m_brushTarget = nullptr;
+    int                           m_brushCreateCount = 0;
+    ID2D1SolidColorBrush*         EnsureBrush();
     void ReleaseDeviceResources();
     HRESULT m_paintHr = S_OK;  // the last paint's EndDraw result, for RenderTo
     std::vector<ComPtr<ID2D1Bitmap>> m_iconBitmaps;       // normal color

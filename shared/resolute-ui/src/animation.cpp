@@ -2,6 +2,21 @@
 
 namespace rui {
 
+AnimationManager::ReducedMotionQueryFn AnimationManager::s_reducedMotionHook = nullptr;
+
+void AnimationManager::SetReducedMotionQueryHook(ReducedMotionQueryFn hook) {
+    s_reducedMotionHook = hook;
+}
+
+bool AnimationManager::IsReducedMotion() {
+    if (s_reducedMotionHook) return s_reducedMotionHook();
+    BOOL enabled = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) {
+        return !enabled;
+    }
+    return false;
+}
+
 // ── Singleton ───────────────────────────────────────────────
 AnimationManager& AnimationManager::Instance() {
     static AnimationManager instance;
@@ -217,6 +232,55 @@ uint32_t AnimationManager::Add(Animation anim) {
     const uint32_t id = m_nextId++;
     anim.id      = id;
     anim.current = anim.from;
+
+    if (IsReducedMotion()) {
+        anim.duration = 0.0f;
+        anim.delay    = 0.0f;
+        anim.Step(0.0f);
+
+        const uint64_t startCancelSeq  = m_cancelAllSeq;
+        const size_t   startCancelled  = m_cancelledIds.size();
+        const size_t   startDeadOwners = m_deadOwners.size();
+        ++m_immediateDepth;
+        struct ImmediateGuard {
+            AnimationManager* self;
+            ~ImmediateGuard() {
+                --self->m_immediateDepth;
+                if (self->m_immediateDepth == 0 && !self->m_ticking) {
+                    self->m_cancelledIds.clear();
+                    self->m_deadOwners.clear();
+                    self->m_cancelAll = false;
+                }
+                self->SyncLiveCount();
+            }
+        } guard{this};
+
+        if (anim.onUpdate) {
+            anim.onUpdate(anim.current, anim);
+        }
+        bool dropped = (m_cancelAllSeq != startCancelSeq);
+        if (!dropped) {
+            for (size_t i = startCancelled; i < m_cancelledIds.size(); ++i) {
+                if (m_cancelledIds[i] == id) {
+                    dropped = true;
+                    break;
+                }
+            }
+        }
+        if (!dropped && anim.owner) {
+            for (size_t i = startDeadOwners; i < m_deadOwners.size(); ++i) {
+                if (m_deadOwners[i] == anim.owner) {
+                    dropped = true;
+                    break;
+                }
+            }
+        }
+        if (!dropped && anim.onComplete) {
+            anim.onComplete();
+        }
+        return id;
+    }
+
     m_animations.push_back(std::move(anim));
     SyncLiveCount();
     return id;
@@ -271,6 +335,7 @@ void AnimationManager::AnimateStaggeredFor(
     const std::function<void(int index, float value)>& onUpdate,
     const std::function<void()>& onAllComplete)
 {
+    if (count <= 0) return;
     auto completed = std::make_shared<int>(0);
 
     for (int i = 0; i < count; i++) {
@@ -296,7 +361,7 @@ void AnimationManager::AnimateStaggeredFor(
 // ── Cancel ──────────────────────────────────────────────────
 void AnimationManager::Cancel(uint32_t id) {
     if (!EnsureUiThread(false)) return;
-    if (m_ticking) m_cancelledIds.push_back(id);
+    if (m_ticking || m_immediateDepth > 0) m_cancelledIds.push_back(id);
     m_animations.erase(
         std::remove_if(m_animations.begin(), m_animations.end(),
             [id](const Animation& a) { return a.id == id; }),
@@ -307,7 +372,8 @@ void AnimationManager::Cancel(uint32_t id) {
 
 void AnimationManager::CancelAll() {
     if (!EnsureUiThread(false)) return;
-    if (m_ticking) m_cancelAll = true;
+    ++m_cancelAllSeq;
+    if (m_ticking || m_immediateDepth > 0) m_cancelAll = true;
     m_animations.clear();
     SyncLiveCount();
 }
@@ -315,7 +381,7 @@ void AnimationManager::CancelAll() {
 void AnimationManager::CancelOwner(const void* owner) {
     if (!owner) return;
     if (!EnsureUiThread(false)) return;
-    if (m_ticking) m_deadOwners.push_back(owner);
+    if (m_ticking || m_immediateDepth > 0) m_deadOwners.push_back(owner);
     m_animations.erase(
         std::remove_if(m_animations.begin(), m_animations.end(),
             [owner](const Animation& a) { return a.owner == owner; }),

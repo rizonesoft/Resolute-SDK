@@ -548,6 +548,90 @@ int Sidebar::Badge(int idx) const {
         ? m_badgeCounts[static_cast<size_t>(idx)] : 0;
 }
 
+int Sidebar::IndexOfId(int id) const {
+    for (int i = 0; i < static_cast<int>(m_items.size()); ++i) {
+        if (m_items[static_cast<size_t>(i)].id == id) return i;
+    }
+    return -1;
+}
+
+std::string Sidebar::ItemIconName(int idx) const {
+    return (idx >= 0 && idx < static_cast<int>(m_items.size()))
+        ? m_items[static_cast<size_t>(idx)].iconName : std::string();
+}
+
+void Sidebar::SetBadgeById(int id, int count) {
+    const int idx = IndexOfId(id);
+    if (idx >= 0) {
+        SetBadge(idx, count);
+    }
+}
+
+int Sidebar::BadgeById(int id) const {
+    const int idx = IndexOfId(id);
+    return (idx >= 0) ? Badge(idx) : 0;
+}
+
+bool Sidebar::MoveItem(int fromIdx, int delta) {
+    if (!m_reorderEnabled || delta == 0) return false;
+    const int n = static_cast<int>(m_items.size());
+    if (fromIdx < 0 || fromIdx >= n) return false;
+    const int toIdx = fromIdx + delta;
+    if (toIdx < 0 || toIdx >= n) return false;
+
+    const auto a = static_cast<size_t>(fromIdx);
+    const auto b = static_cast<size_t>(toIdx);
+    std::swap(m_items[a], m_items[b]);
+    std::swap(m_badgeCounts[a], m_badgeCounts[b]);
+    std::swap(m_hoverAlpha[a], m_hoverAlpha[b]);
+    std::swap(m_iconScale[a], m_iconScale[b]);
+    std::swap(m_enterAlpha[a], m_enterAlpha[b]);
+    {
+        const bool tmp = m_searchVisible[a];
+        m_searchVisible[a] = m_searchVisible[b];
+        m_searchVisible[b] = tmp;
+    }
+    if (a < m_iconBitmaps.size() && b < m_iconBitmaps.size()) {
+        std::swap(m_iconBitmaps[a], m_iconBitmaps[b]);
+    }
+    if (a < m_accentIconBitmaps.size() && b < m_accentIconBitmaps.size()) {
+        std::swap(m_accentIconBitmaps[a], m_accentIconBitmaps[b]);
+    }
+
+    if (m_selected == fromIdx) {
+        m_selected = toIdx;
+    } else if (m_selected == toIdx) {
+        m_selected = fromIdx;
+    }
+    if (m_focused == fromIdx) {
+        m_focused = toIdx;
+    } else if (m_focused == toIdx) {
+        m_focused = fromIdx;
+    }
+
+    if (m_selected >= 0 && m_selected < n) {
+        m_selectionY = ItemYCenter(m_selected);
+        m_selectionTargetY = m_selectionY;
+    }
+    Repaint();
+    return true;
+}
+
+ID2D1SolidColorBrush* Sidebar::EnsureBrush() {
+    if (!m_rt) return nullptr;
+    if (m_brushTarget != m_rt.Get() || !m_solidBrush) {
+        m_solidBrush.Reset();
+        m_brushTarget = nullptr;
+        ComPtr<ID2D1SolidColorBrush> br;
+        if (SUCCEEDED(m_rt->CreateSolidColorBrush(D2D1::ColorF(0, 0), &br)) && br) {
+            m_solidBrush = std::move(br);
+            m_brushTarget = m_rt.Get();
+            ++m_brushCreateCount;
+        }
+    }
+    return m_solidBrush.Get();
+}
+
 void Sidebar::ApplyFilter() {
     const int n = static_cast<int>(m_items.size());
     for (int i = 0; i < n; i++) {
@@ -844,13 +928,20 @@ void Sidebar::OnPaint() {
 
     auto size = m_rt->GetSize();
 
+    // Single cached solid brush reused across frames via SetColor() (Audit #25)
+    ID2D1SolidColorBrush* br = EnsureBrush();
+    if (!br) {
+        m_paintHr = E_FAIL;
+        m_rt->EndDraw();
+        return;
+    }
+
     // Right border
-    ComPtr<ID2D1SolidColorBrush> borderBrush;
-    m_rt->CreateSolidColorBrush(ToD2DColor(c.border), &borderBrush);
+    br->SetColor(ToD2DColor(c.border));
     m_rt->DrawLine(
         D2D1::Point2F(size.width - 0.5f, 0),
         D2D1::Point2F(size.width - 0.5f, size.height),
-        borderBrush.Get(), 1.0f
+        br, 1.0f
     );
 
     // Header text + collapse chevron (standalone launcher sidebar only; omitted in ToolWindow per DESIGN.md §16)
@@ -858,8 +949,7 @@ void Sidebar::OnPaint() {
         float textAlpha = (m_widthFactor - 0.6f) / 0.4f;
         auto headerColor = ToD2DColor(c.textSecondary);
         headerColor.a = textAlpha;
-        ComPtr<ID2D1SolidColorBrush> secBrush;
-        m_rt->CreateSolidColorBrush(headerColor, &secBrush);
+        br->SetColor(headerColor);
         float headerTop = Dpi::ScaleF(14.0f, m_dpi);
         float headerW = size.width - static_cast<float>(padX) * 2 - Dpi::ScaleF(24.0f, m_dpi);
         float headerH = Dpi::ScaleF(20.0f, m_dpi);
@@ -870,7 +960,7 @@ void Sidebar::OnPaint() {
         if (headerLayout) {
             m_rt->DrawTextLayout(
                 D2D1::Point2F(static_cast<float>(padX), headerTop),
-                headerLayout.Get(), secBrush.Get());
+                headerLayout.Get(), br);
         }
     }
 
@@ -899,11 +989,9 @@ void Sidebar::OnPaint() {
             D2D1_RECT_F hoverRc = D2D1::RectF(
                 chevX - pad, chevY - pad,
                 chevX + iconSzF + pad, chevY + iconSzF + pad);
-            auto hoverColor = ToD2DColor(c.surfaceHover);
-            ComPtr<ID2D1SolidColorBrush> chevHoverBrush;
-            m_rt->CreateSolidColorBrush(hoverColor, &chevHoverBrush);
+            br->SetColor(ToD2DColor(c.surfaceHover));
             m_rt->FillRoundedRectangle(
-                D2D1::RoundedRect(hoverRc, 4.0f, 4.0f), chevHoverBrush.Get());
+                D2D1::RoundedRect(hoverRc, 4.0f, 4.0f), br);
         }
 
         D2D1_RECT_F chevIconRc = D2D1::RectF(chevX, chevY, chevX + iconSzF, chevY + iconSzF);
@@ -913,12 +1001,7 @@ void Sidebar::OnPaint() {
         RenderContext::DrawSvgIcon(m_rt.Get(), chevIcon, chevIconRc, Theme::IconColor(), 1.0f);
     }
 
-    // Reusable brushes
     auto itemFmt = Typography::Format(TypeStyle::Body, FontWeight::Regular, m_dpi);
-    ComPtr<ID2D1SolidColorBrush> textBrush, accentBrush, hoverBrush;
-    m_rt->CreateSolidColorBrush(ToD2DColor(c.text), &textBrush);
-    m_rt->CreateSolidColorBrush(ToD2DColor(c.accent), &accentBrush);
-    m_rt->CreateSolidColorBrush(ToD2DColor(c.surfaceHover), &hoverBrush);
 
     float yStart = YStart();
     float margin = Dpi::ScaleF(4.0f, m_dpi);
@@ -926,10 +1009,30 @@ void Sidebar::OnPaint() {
     float gap = Dpi::ScaleF(8.0f, m_dpi);
 
     float contentLeft = margin;
+    const int itemCount = static_cast<int>(m_items.size());
+
+    // Selected item background + accent-tinted border centered on animated m_selectionY (Audit #24).
+    // At rest m_selectionY == ItemYCenter(m_selected), matching settled goldens pixel-for-pixel.
+    if (m_selected >= 0 && m_selected < itemCount &&
+        m_searchVisible[static_cast<size_t>(m_selected)] &&
+        m_enterAlpha[static_cast<size_t>(m_selected)] > 0.0f &&
+        !(m_dragging && m_selected == m_dragSrc)) {
+        const float selAlpha = m_enterAlpha[static_cast<size_t>(m_selected)];
+        const float selTop = m_selectionY - static_cast<float>(itemH) * 0.5f;
+        const float selBot = selTop + static_cast<float>(itemH);
+        const D2D1_RECT_F selRc = D2D1::RectF(
+            contentLeft, selTop + inflate,
+            size.width - margin - 2, selBot - inflate);
+        br->SetColor(ToD2DColor(c.accentSubtle, selAlpha));
+        m_rt->FillRoundedRectangle(D2D1::RoundedRect(selRc, 4.0f, 4.0f), br);
+        if (!m_showSelectionIndicator) {
+            br->SetColor(ToD2DColor(c.accent, 0.45f * selAlpha));
+            m_rt->DrawRoundedRectangle(D2D1::RoundedRect(selRc, 4.0f, 4.0f), br, 1.0f);
+        }
+    }
 
     // ── Items ───────────────────────────────────────────────
     int visIdx = 0;  // visible item counter for layout
-    const int itemCount = static_cast<int>(m_items.size());
     for (int i = 0; i < itemCount; i++) {
         if (!m_searchVisible[i]) continue;
         float alpha = m_enterAlpha[i];
@@ -947,14 +1050,13 @@ void Sidebar::OnPaint() {
         // Skip dragged item in normal rendering (drawn as ghost later)
         if (isDragItem) continue;
 
-        // Hover background (shows on ALL items including selected)
-        if (m_hoverAlpha[i] > 0.001f) {
+        // Hover background (shows on non-selected items; selected item already shows accentSubtle pill)
+        if (!isSelected && m_hoverAlpha[i] > 0.001f) {
             auto hoverColor = ToD2DColor(c.surfaceHover);
             hoverColor.a = m_hoverAlpha[i] * alpha;
-            ComPtr<ID2D1SolidColorBrush> animHoverBrush;
-            m_rt->CreateSolidColorBrush(hoverColor, &animHoverBrush);
+            br->SetColor(hoverColor);
             m_rt->FillRoundedRectangle(
-                D2D1::RoundedRect(itemRc, 4.0f, 4.0f), animHoverBrush.Get());
+                D2D1::RoundedRect(itemRc, 4.0f, 4.0f), br);
 
             // Contrast border on hover (system border in high contrast; subtle contrast tint otherwise)
             D2D1_COLOR_F hoverBorderColor = Theme::IsHighContrast()
@@ -962,8 +1064,7 @@ void Sidebar::OnPaint() {
                 : (Theme::IsDark()
                     ? D2D1::ColorF(1.0f, 1.0f, 1.0f, m_hoverAlpha[i] * 0.15f * alpha)
                     : D2D1::ColorF(0.0f, 0.0f, 0.0f, m_hoverAlpha[i] * 0.15f * alpha));
-            ComPtr<ID2D1SolidColorBrush> hoverBorderBrush;
-            m_rt->CreateSolidColorBrush(hoverBorderColor, &hoverBorderBrush);
+            br->SetColor(hoverBorderColor);
             D2D1_RECT_F hoverBorderRc = Theme::IsHighContrast()
                 ? D2D1::RectF(
                     std::floor(itemRc.left) + 0.5f, std::floor(itemRc.top) + 0.5f,
@@ -971,34 +1072,14 @@ void Sidebar::OnPaint() {
                 : itemRc;
             m_rt->DrawRoundedRectangle(
                 D2D1::RoundedRect(hoverBorderRc, 4.0f, 4.0f),
-                hoverBorderBrush.Get(), 1.0f);
-        }
-
-        // Selected item background + accent-tinted border
-        if (isSelected) {
-            D2D1_COLOR_F selColor = ToD2DColor(c.accentSubtle, alpha);
-            ComPtr<ID2D1SolidColorBrush> selBgBrush;
-            m_rt->CreateSolidColorBrush(selColor, &selBgBrush);
-            m_rt->FillRoundedRectangle(
-                D2D1::RoundedRect(itemRc, 4.0f, 4.0f), selBgBrush.Get());
-
-            if (!m_showSelectionIndicator) {
-                D2D1_COLOR_F selBorderColor = ToD2DColor(c.accent, 0.45f * alpha);
-                ComPtr<ID2D1SolidColorBrush> selBorderBrush;
-                m_rt->CreateSolidColorBrush(selBorderColor, &selBorderBrush);
-                m_rt->DrawRoundedRectangle(
-                    D2D1::RoundedRect(itemRc, 4.0f, 4.0f),
-                    selBorderBrush.Get(), 1.0f);
-            }
+                br, 1.0f);
         }
 
         // ── Active State Depth (darker on mousedown press) ──────
         if (isPressed) {
-            D2D1_COLOR_F pressColor = D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.15f * alpha);
-            ComPtr<ID2D1SolidColorBrush> pressBrush;
-            m_rt->CreateSolidColorBrush(pressColor, &pressBrush);
+            br->SetColor(D2D1::ColorF(0.0f, 0.0f, 0.0f, 0.15f * alpha));
             m_rt->FillRoundedRectangle(
-                D2D1::RoundedRect(itemRc, 4.0f, 4.0f), pressBrush.Get());
+                D2D1::RoundedRect(itemRc, 4.0f, 4.0f), br);
         }
 
         // Icon (center horizontally when collapsed, pad when expanded)
@@ -1040,16 +1121,14 @@ void Sidebar::OnPaint() {
 
             D2D1_COLOR_F textColor = ToD2DColor(
                 isSelected ? Theme::SelectedTextColor() : c.text, labelAlpha);
-
-            ComPtr<ID2D1SolidColorBrush> animTextBrush;
-            m_rt->CreateSolidColorBrush(textColor, &animTextBrush);
+            br->SetColor(textColor);
 
             float labelX = iconX + static_cast<float>(iconSz) + gap;
             D2D1_RECT_F labelRc = D2D1::RectF(labelX, top, size.width - margin - padX, bot);
             const auto& itemLbl = m_items[static_cast<size_t>(i)].label;
             m_rt->DrawText(itemLbl.c_str(),
                 static_cast<UINT32>(itemLbl.size()),
-                itemFmt.Get(), labelRc, animTextBrush.Get());
+                itemFmt.Get(), labelRc, br);
 
             // Badge pill (right-aligned)
             if (m_badgeCounts[i] > 0) {
@@ -1086,16 +1165,13 @@ void Sidebar::OnPaint() {
                     // Background: subtle accent-tinted pill
                     auto pillBg = ToD2DColor(c.accent);
                     pillBg.a = 0.15f * labelAlpha;
-                    ComPtr<ID2D1SolidColorBrush> pillBgBrush;
-                    m_rt->CreateSolidColorBrush(pillBg, &pillBgBrush);
-                    if (pillBgBrush) {
-                        const D2D1_ROUNDED_RECT pillRounded = D2D1::RoundedRect(pillRc, pillR, pillR);
-                        m_rt->FillRoundedRectangle(pillRounded, pillBgBrush.Get());
-                    }
+                    br->SetColor(pillBg);
+                    const D2D1_ROUNDED_RECT pillRounded = D2D1::RoundedRect(pillRc, pillR, pillR);
+                    m_rt->FillRoundedRectangle(pillRounded, br);
 
                     // Text: contrast-safe accent color (>= 4.5:1 on actual row + tinted pill ground)
                     COLORREF rowBg = c.surface;
-                    if (m_hoverAlpha[i] > 0.001f) {
+                    if (!isSelected && m_hoverAlpha[i] > 0.001f) {
                         rowBg = Theme::BlendOver(c.surfaceHover, rowBg, m_hoverAlpha[i] * alpha);
                     }
                     if (isSelected) {
@@ -1107,16 +1183,13 @@ void Sidebar::OnPaint() {
                     COLORREF pillGround = Theme::BlendOver(c.accent, rowBg, 0.15f * labelAlpha);
                     auto pillTextColor = ToD2DColor(Theme::EnsureContrast(c.accent, pillGround, 4.5f));
                     pillTextColor.a = labelAlpha;
-                    ComPtr<ID2D1SolidColorBrush> pillTextBrush;
-                    m_rt->CreateSolidColorBrush(pillTextColor, &pillTextBrush);
-                    if (pillTextBrush) {
-                        D2D1_RECT_F pillTextRc = D2D1::RectF(
-                            pillLeft, pillTop, pillRight, pillTop + pillH);
-                        badgeFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
-                        badgeFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-                        m_rt->DrawText(badge, badgeLen, badgeFmt.Get(),
-                            pillTextRc, pillTextBrush.Get());
-                    }
+                    br->SetColor(pillTextColor);
+                    D2D1_RECT_F pillTextRc = D2D1::RectF(
+                        pillLeft, pillTop, pillRight, pillTop + pillH);
+                    badgeFmt->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                    badgeFmt->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+                    m_rt->DrawText(badge, badgeLen, badgeFmt.Get(),
+                        pillTextRc, br);
                 }
             }
         }
@@ -1134,14 +1207,11 @@ void Sidebar::OnPaint() {
         const COLORREF indCol = Theme::IsHighContrast()
             ? c.accent
             : Theme::EnsureContrast(c.accent, c.surface, 3.0f);
-        ComPtr<ID2D1SolidColorBrush> indBrush;
-        m_rt->CreateSolidColorBrush(ToD2DColor(indCol), &indBrush);
-        if (indBrush) {
-            const float barR = barW * 0.5f;
-            const D2D1_ROUNDED_RECT barRounded = D2D1::RoundedRect(
-                D2D1::RectF(barLeft, barTop, barLeft + barW, barTop + barH), barR, barR);
-            m_rt->FillRoundedRectangle(barRounded, indBrush.Get());
-        }
+        br->SetColor(ToD2DColor(indCol));
+        const float barR = barW * 0.5f;
+        const D2D1_ROUNDED_RECT barRounded = D2D1::RoundedRect(
+            D2D1::RectF(barLeft, barTop, barLeft + barW, barTop + barH), barR, barR);
+        m_rt->FillRoundedRectangle(barRounded, br);
     }
 
     // ── Focus Ring (keyboard navigation only, not on click) ──
@@ -1161,12 +1231,11 @@ void Sidebar::OnPaint() {
         }
         auto focusColor = ToD2DColor(Theme::EnsureContrast(c.accent, focusBg, 3.0f));
         focusColor.a = 1.0f;
-        ComPtr<ID2D1SolidColorBrush> focusBrush;
-        m_rt->CreateSolidColorBrush(focusColor, &focusBrush);
+        br->SetColor(focusColor);
         float focusStroke = Dpi::ScaleF(2.0f, m_dpi);
         m_rt->DrawRoundedRectangle(
             D2D1::RoundedRect(focusRc, 5.0f, 5.0f),
-            focusBrush.Get(), focusStroke);
+            br, focusStroke);
     }
 
     // ── Drag Ghost Preview ──────────────────────────────────
@@ -1180,19 +1249,17 @@ void Sidebar::OnPaint() {
         // Ghost background
         D2D1_COLOR_F ghostBg = ToD2DColor(c.surfaceHover);
         ghostBg.a = 0.7f;
-        ComPtr<ID2D1SolidColorBrush> ghostBgBrush;
-        m_rt->CreateSolidColorBrush(ghostBg, &ghostBgBrush);
+        br->SetColor(ghostBg);
         m_rt->FillRoundedRectangle(
-            D2D1::RoundedRect(ghostRc, 4.0f, 4.0f), ghostBgBrush.Get());
+            D2D1::RoundedRect(ghostRc, 4.0f, 4.0f), br);
 
         // Ghost outline
         auto ghostBorder = ToD2DColor(c.accent);
         ghostBorder.a = 0.4f;
-        ComPtr<ID2D1SolidColorBrush> ghostBorderBrush;
-        m_rt->CreateSolidColorBrush(ghostBorder, &ghostBorderBrush);
+        br->SetColor(ghostBorder);
         m_rt->DrawRoundedRectangle(
             D2D1::RoundedRect(ghostRc, 4.0f, 4.0f),
-            ghostBorderBrush.Get(), 1.0f);
+            br, 1.0f);
 
         // Ghost icon
         int di = m_dragSrc;
@@ -1217,27 +1284,24 @@ void Sidebar::OnPaint() {
         if (m_widthFactor > 0.6f) {
             auto ghostTextColor = ToD2DColor(c.text);
             ghostTextColor.a = 0.6f;
-            ComPtr<ID2D1SolidColorBrush> ghostTextBrush;
-            m_rt->CreateSolidColorBrush(ghostTextColor, &ghostTextBrush);
+            br->SetColor(ghostTextColor);
             float gLabelX = ghostRc.left + static_cast<float>(padX) +
                             static_cast<float>(iconSz) + gap;
             D2D1_RECT_F gLabelRc = D2D1::RectF(gLabelX, ghostTop, size.width, ghostBot);
             const auto& ghostLbl = m_items[static_cast<size_t>(di)].label;
             m_rt->DrawText(ghostLbl.c_str(),
                 static_cast<UINT32>(ghostLbl.size()),
-                itemFmt.Get(), gLabelRc, ghostTextBrush.Get());
+                itemFmt.Get(), gLabelRc, br);
         }
 
         // Drop target indicator line
         if (m_dragTarget >= 0 && m_dragTarget < itemCount && m_dragTarget != m_dragSrc) {
             float lineY = yStart + m_dragTarget * static_cast<float>(itemH);
-            auto lineColor = ToD2DColor(c.accent);
-            ComPtr<ID2D1SolidColorBrush> lineBrush;
-            m_rt->CreateSolidColorBrush(lineColor, &lineBrush);
+            br->SetColor(ToD2DColor(c.accent));
             m_rt->DrawLine(
                 D2D1::Point2F(contentLeft, lineY),
                 D2D1::Point2F(size.width - margin - 2, lineY),
-                lineBrush.Get(), Dpi::ScaleF(2.0f, m_dpi));
+                br, Dpi::ScaleF(2.0f, m_dpi));
         }
     }
 
@@ -1247,6 +1311,7 @@ void Sidebar::OnPaint() {
     // RenderTo lent is the caller's, and the window target stays intact
     // (panel round 4 of the D00 T02 §9 review).
     if (hr == D2DERR_RECREATE_TARGET && m_rt.Get() == static_cast<ID2D1RenderTarget*>(m_hwndRt.Get())) {
+        ReleaseDeviceResources();
         m_rt.Reset();
         m_hwndRt.Reset();
     }
@@ -1679,10 +1744,26 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
 
-    case WM_KEYDOWN:
+    case WM_SYSKEYDOWN:
+        if ((static_cast<ULONG_PTR>(lp) & (1ULL << 29U)) != 0 && (wp == VK_UP || wp == VK_DOWN)) {
+            self->m_kbFocus = true;
+            const int targetIdx = (self->m_focused >= 0) ? self->m_focused : self->m_selected;
+            self->MoveItem(targetIdx, (wp == VK_UP) ? -1 : 1);
+            return 0;
+        }
+        break;
+
+    case WM_KEYDOWN: {
+        const bool ctrlShift = ((static_cast<USHORT>(GetKeyState(VK_CONTROL)) & 0x8000U) != 0) &&
+                               ((static_cast<USHORT>(GetKeyState(VK_SHIFT)) & 0x8000U) != 0);
         switch (wp) {
         case VK_UP:
             self->m_kbFocus = true;
+            if (ctrlShift) {
+                const int targetIdx = (self->m_focused >= 0) ? self->m_focused : self->m_selected;
+                self->MoveItem(targetIdx, -1);
+                return 0;
+            }
             if (self->m_focused > 0) {
                 self->m_focused--;
             }
@@ -1690,6 +1771,11 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             return 0;
         case VK_DOWN:
             self->m_kbFocus = true;
+            if (ctrlShift) {
+                const int targetIdx = (self->m_focused >= 0) ? self->m_focused : self->m_selected;
+                self->MoveItem(targetIdx, 1);
+                return 0;
+            }
             if (self->m_focused < static_cast<int>(self->m_items.size()) - 1) {
                 self->m_focused++;
             }
@@ -1698,11 +1784,13 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         case VK_RETURN:
         case VK_SPACE:
             if (self->m_focused >= 0 && self->m_focused != self->m_selected) {
+                const auto alive = self->m_windowAlive;
                 self->AnimateSelection(self->m_focused);
                 self->m_selected = self->m_focused;
                 SendMessageW(self->m_parent, WM_COMMAND,
                     MAKEWPARAM(GetDlgCtrlID(hwnd), self->m_selected),
                     reinterpret_cast<LPARAM>(hwnd));
+                if (!alive || !*alive) return 0;
             }
             return 0;
         case VK_ESCAPE:
@@ -1715,6 +1803,7 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         }
         }
         break;
+    }
 
 
     case WM_GETDLGCODE: {
@@ -1768,6 +1857,8 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
 
 // ── Offscreen rendering (D00 T02 §9) ────────────────────────
 void Sidebar::ReleaseDeviceResources() {
+    m_solidBrush.Reset();
+    m_brushTarget = nullptr;
     for (auto& b : m_iconBitmaps) b.Reset();
     for (auto& b : m_accentIconBitmaps) b.Reset();
     m_cachedIconSize = 0;

@@ -49,8 +49,9 @@ struct ListItem {
     std::wstring category;    // RESEXT category for sidebar filtering
 };
 
-// ── Item Provider Callback ──────────────────────────────────
-using ItemProvider = std::function<const ListItem&(int index)>;
+// ── Callbacks ───────────────────────────────────────────────
+using ItemProvider       = std::function<const ListItem&(int index)>;
+using EditCommitCallback = std::function<void(int itemIdx, int colIdx, const std::wstring& newText)>;
 
 // ═══════════════════════════════════════════════════════════
 class RESUI_API ListView {
@@ -114,6 +115,10 @@ public:
     void BeginEdit(int itemIdx, int colIdx = 0);
     void EndEdit(bool commit);
     bool IsEditing() const;
+    void SetEditCommitCallback(EditCommitCallback fn);
+    int  LastEditedItem() const { return m_lastEditedItem; }
+    int  LastEditedColumn() const { return m_lastEditedCol; }
+    const std::wstring& LastEditedText() const { return m_lastEditedText; }
 
     // ── Scroll ──────────────────────────────────────────────
     void ScrollToItem(int index);
@@ -122,17 +127,21 @@ public:
     // ── Fallback Icon ───────────────────────────────────────
     void SetFallbackIcon(HICON icon);
 
-    // ── Diagnostics & Safety Helpers (Audit #7, #13) ────────
+    // ── Diagnostics & Safety Helpers (Audit #7, #13, #15, #25) ─
     float ScrollY() const { return m_scrollY; }
     bool  IsResizingColumn() const { return m_resizingCol >= 0; }
     bool  IsScrollbarDragging() const { return m_scrollbarDragging; }
+    int   LastPaintedIconCount() const { return m_lastPaintedIconCount; }
+    std::pair<int, int> LastPaintedIconRange() const { return {m_lastPaintedIconFirst, m_lastPaintedIconLast}; }
+    int   BrushCreateCount() const { return m_brushCreateCount; }
     static bool ComputeIconBufferLayout(int w, int h, size_t& outPixels, size_t& outBytes, UINT32& outPitch);
 
     struct IconConvertTestHooks {
-        bool failGetDIBits = false;
-        bool throwOnAlloc  = false;
-        int  dcReleaseCount = 0;
-        int  bmpDeleteCount = 0;
+        bool failGetDIBits     = false;
+        bool failMaskGetDIBits = false;
+        bool throwOnAlloc      = false;
+        int  dcReleaseCount    = 0;
+        int  bmpDeleteCount    = 0;
     };
     static void SetIconConvertTestHooks(IconConvertTestHooks* hooks);
 
@@ -147,6 +156,13 @@ private:
     // or an offscreen target for the duration of RenderTo (D00 T02 §9).
     ComPtr<ID2D1HwndRenderTarget> m_hwndRt;
     ComPtr<ID2D1RenderTarget>     m_rt;
+    ComPtr<ID2D1SolidColorBrush>  m_solidBrush;
+    ID2D1RenderTarget*            m_brushTarget = nullptr;
+    int                           m_brushCreateCount = 0;
+    int                           m_lastPaintedIconCount = 0;
+    int                           m_lastPaintedIconFirst = -1;
+    int                           m_lastPaintedIconLast  = -1;
+    ID2D1SolidColorBrush*         EnsureBrush();
     void ReleaseDeviceResources();
     HRESULT m_paintHr = S_OK;  // the last paint's EndDraw result, for RenderTo
 
@@ -156,9 +172,10 @@ private:
     ID2D1Bitmap* GetIconBitmap(HICON hIcon);
 
     // ── Data Model ──────────────────────────────────────────
-    int          m_itemCount = 0;
-    ItemProvider m_provider;
+    ItemProvider       m_provider;
+    EditCommitCallback m_editCommitCb;
     std::vector<ListColumn> m_columns;
+    int          m_itemCount = 0;
 
     // ── View ────────────────────────────────────────────────
     ViewMode m_viewMode = ViewMode::Details;
@@ -202,15 +219,18 @@ private:
     float m_resizeOrigW    = 0.0f;
 
     // ── Inline Edit ─────────────────────────────────────────
-    bool         m_editActive     = false;
-    int          m_editItemIdx    = -1;
-    int          m_editColIdx     = 0;
-    std::wstring m_editText;
-    int          m_editCursorPos  = 0;
-    float        m_cursorBlinkPhase = 0.0f;
-    uint32_t     m_cursorAnimId   = 0;
-    UINT_PTR     m_editClickTimer = 0;    // slow double-click detection
-    int          m_lastClickIdx   = -1;
+    std::wstring       m_editText;
+    std::wstring       m_lastEditedText;
+    UINT_PTR           m_editClickTimer = 0;    // slow double-click detection
+    int                m_editItemIdx    = -1;
+    int                m_editColIdx     = 0;
+    int                m_editCursorPos  = 0;
+    float              m_cursorBlinkPhase = 0.0f;
+    uint32_t           m_cursorAnimId   = 0;
+    int                m_lastClickIdx   = -1;
+    int                m_lastEditedItem = -1;
+    int                m_lastEditedCol  = -1;
+    bool               m_editActive     = false;
 
     // ── Header Hover ────────────────────────────────────────
     int      m_headerHovered  = -1;

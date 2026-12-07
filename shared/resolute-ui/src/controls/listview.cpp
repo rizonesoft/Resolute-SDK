@@ -188,12 +188,18 @@ ID2D1Bitmap* ListView::GetIconBitmap(HICON hIcon) {
     BitmapGuard colorGuard{ii.hbmColor};
     BitmapGuard maskGuard{ii.hbmMask};
 
+    const bool isMono = (ii.hbmColor == nullptr);
     BITMAP bm{};
-    if (GetObject(ii.hbmColor ? ii.hbmColor : ii.hbmMask, sizeof(bm), &bm) == 0) {
+    if (GetObject(isMono ? ii.hbmMask : ii.hbmColor, sizeof(bm), &bm) == 0) {
         return nullptr;
     }
     const int w = bm.bmWidth;
-    const int h = bm.bmHeight;
+    int h = bm.bmHeight;
+    if (isMono) {
+        if (h < 2 || (h % 2) != 0) return nullptr;
+        h /= 2;
+    }
+
     size_t pixelCount = 0;
     size_t byteCount  = 0;
     UINT32 pitch      = 0;
@@ -214,14 +220,6 @@ ID2D1Bitmap* ListView::GetIconBitmap(HICON hIcon) {
         }
     } dcGuard{hdc};
 
-    BITMAPINFO bmi{};
-    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    bmi.bmiHeader.biWidth = w;
-    bmi.bmiHeader.biHeight = -h;  // top-down
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 32;
-    bmi.bmiHeader.biCompression = BI_RGB;
-
     std::vector<uint8_t> pixels;
     try {
         if (s_iconHooks && s_iconHooks->throwOnAlloc) {
@@ -232,33 +230,136 @@ ID2D1Bitmap* ListView::GetIconBitmap(HICON hIcon) {
         return nullptr;
     }
 
-    if (ii.hbmColor) {
+    if (isMono) {
+        // Monochrome HICON: hbmMask is double-height (top half = AND mask, bottom half = XOR mask).
+        size_t maskPixelsCount = 0;
+        size_t maskBytes       = 0;
+        UINT32 maskPitch       = 0;
+        if (!ComputeIconBufferLayout(w, bm.bmHeight, maskPixelsCount, maskBytes, maskPitch)) {
+            return nullptr;
+        }
+        std::vector<uint8_t> maskBuf;
+        try {
+            maskBuf.assign(maskBytes, 0u);
+        } catch (const std::bad_alloc&) {
+            return nullptr;
+        }
+        BITMAPINFO maskBmi{};
+        maskBmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+        maskBmi.bmiHeader.biWidth       = w;
+        maskBmi.bmiHeader.biHeight      = -bm.bmHeight;  // top-down
+        maskBmi.bmiHeader.biPlanes      = 1;
+        maskBmi.bmiHeader.biBitCount    = 32;
+        maskBmi.bmiHeader.biCompression = BI_RGB;
+
+        const int scanlines = (s_iconHooks && (s_iconHooks->failGetDIBits || s_iconHooks->failMaskGetDIBits))
+            ? 0
+            : GetDIBits(hdc, ii.hbmMask, 0, static_cast<UINT>(bm.bmHeight), maskBuf.data(), &maskBmi, DIB_RGB_COLORS);
+        if (scanlines != bm.bmHeight) {
+            return nullptr;
+        }
+
+        for (size_t i = 0; i < pixelCount; ++i) {
+            const size_t andOff = i * 4u;
+            const size_t xorOff = (pixelCount + i) * 4u;
+            const bool andBit = (maskBuf[andOff + 0u] != 0 || maskBuf[andOff + 1u] != 0 || maskBuf[andOff + 2u] != 0);
+            const bool xorBit = (maskBuf[xorOff + 0u] != 0 || maskBuf[xorOff + 1u] != 0 || maskBuf[xorOff + 2u] != 0);
+            if (andBit && !xorBit) {
+                // Transparent
+                pixels[i * 4u + 0u] = 0u;
+                pixels[i * 4u + 1u] = 0u;
+                pixels[i * 4u + 2u] = 0u;
+                pixels[i * 4u + 3u] = 0u;
+            } else if (!andBit && !xorBit) {
+                // Opaque black
+                pixels[i * 4u + 0u] = 0u;
+                pixels[i * 4u + 1u] = 0u;
+                pixels[i * 4u + 2u] = 0u;
+                pixels[i * 4u + 3u] = 255u;
+            } else {
+                // Opaque white (AND=0, XOR=1) or inverted stroke (AND=1, XOR=1)
+                pixels[i * 4u + 0u] = 255u;
+                pixels[i * 4u + 1u] = 255u;
+                pixels[i * 4u + 2u] = 255u;
+                pixels[i * 4u + 3u] = 255u;
+            }
+        }
+    } else {
+        BITMAPINFO bmi{};
+        bmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+        bmi.bmiHeader.biWidth       = w;
+        bmi.bmiHeader.biHeight      = -h;  // top-down
+        bmi.bmiHeader.biPlanes      = 1;
+        bmi.bmiHeader.biBitCount    = 32;
+        bmi.bmiHeader.biCompression = BI_RGB;
+
         const int scanlines = (s_iconHooks && s_iconHooks->failGetDIBits)
             ? 0
             : GetDIBits(hdc, ii.hbmColor, 0, static_cast<UINT>(h), pixels.data(), &bmi, DIB_RGB_COLORS);
         if (scanlines != h) {
             return nullptr;
         }
-    }
 
-    // Detect if icon has a real alpha channel:
-    // Scan all pixels — if ANY has non-zero alpha, alpha channel is valid.
-    // Legacy 24-bit icons have all alpha bytes = 0.
-    bool hasAlpha = false;
-    for (size_t i = 0; i < pixelCount; ++i) {
-        if (pixels[i * 4u + 3u] != 0) { hasAlpha = true; break; }
-    }
+        // Detect if icon has a real alpha channel:
+        // Scan all pixels; if ANY has non-zero alpha, alpha channel is valid.
+        // Legacy 24-bit/non-alpha color icons have all alpha bytes = 0 and use hbmMask for transparency.
+        bool hasAlpha = false;
+        for (size_t i = 0; i < pixelCount; ++i) {
+            if (pixels[i * 4u + 3u] != 0) { hasAlpha = true; break; }
+        }
 
-    // Convert BGRA → premultiplied RGBA
-    for (size_t i = 0; i < pixelCount; ++i) {
-        const uint8_t b = pixels[i * 4u + 0u];
-        const uint8_t g = pixels[i * 4u + 1u];
-        const uint8_t r = pixels[i * 4u + 2u];
-        const uint8_t a = hasAlpha ? pixels[i * 4u + 3u] : 255u;
-        pixels[i * 4u + 0u] = static_cast<uint8_t>(r * a / 255u);
-        pixels[i * 4u + 1u] = static_cast<uint8_t>(g * a / 255u);
-        pixels[i * 4u + 2u] = static_cast<uint8_t>(b * a / 255u);
-        pixels[i * 4u + 3u] = a;
+        std::vector<uint8_t> maskBuf;
+        bool useMask = false;
+        if (!hasAlpha && ii.hbmMask) {
+            BITMAP maskBm{};
+            if (GetObject(ii.hbmMask, sizeof(maskBm), &maskBm) == 0 ||
+                maskBm.bmWidth != w || maskBm.bmHeight < h) {
+                return nullptr;
+            }
+            size_t mPixels = 0, mBytes = 0;
+            UINT32 mPitch = 0;
+            if (!ComputeIconBufferLayout(w, h, mPixels, mBytes, mPitch)) {
+                return nullptr;
+            }
+            try {
+                maskBuf.assign(mBytes, 0u);
+            } catch (const std::bad_alloc&) {
+                return nullptr;
+            }
+            BITMAPINFO maskBmi{};
+            maskBmi.bmiHeader.biSize        = sizeof(BITMAPINFOHEADER);
+            maskBmi.bmiHeader.biWidth       = w;
+            maskBmi.bmiHeader.biHeight      = -h;  // top-down
+            maskBmi.bmiHeader.biPlanes      = 1;
+            maskBmi.bmiHeader.biBitCount    = 32;
+            maskBmi.bmiHeader.biCompression = BI_RGB;
+            const int maskLines = (s_iconHooks && s_iconHooks->failMaskGetDIBits)
+                ? 0
+                : GetDIBits(hdc, ii.hbmMask, 0, static_cast<UINT>(h), maskBuf.data(), &maskBmi, DIB_RGB_COLORS);
+            if (maskLines != h) {
+                return nullptr;
+            }
+            useMask = true;
+        }
+
+        // Convert BGRA -> premultiplied RGBA
+        for (size_t i = 0; i < pixelCount; ++i) {
+            const uint8_t b = pixels[i * 4u + 0u];
+            const uint8_t g = pixels[i * 4u + 1u];
+            const uint8_t r = pixels[i * 4u + 2u];
+            uint8_t a = 255u;
+            if (hasAlpha) {
+                a = pixels[i * 4u + 3u];
+            } else if (useMask) {
+                const bool transparent =
+                    (maskBuf[i * 4u + 0u] != 0 || maskBuf[i * 4u + 1u] != 0 || maskBuf[i * 4u + 2u] != 0);
+                a = transparent ? 0u : 255u;
+            }
+            pixels[i * 4u + 0u] = static_cast<uint8_t>(r * a / 255u);
+            pixels[i * 4u + 1u] = static_cast<uint8_t>(g * a / 255u);
+            pixels[i * 4u + 2u] = static_cast<uint8_t>(b * a / 255u);
+            pixels[i * 4u + 3u] = a;
+        }
     }
 
     // Create D2D bitmap
@@ -455,6 +556,12 @@ void ListView::AnimateScrollTo(float targetY) {
 }
 
 void ListView::ScrollToItem(int index) {
+    if (m_viewMode == ViewMode::LargeIcons || m_viewMode == ViewMode::SmallIcons) {
+        const int cols = (std::max)(1, GridCols());
+        const int row  = (std::max)(0, index) / cols;
+        AnimateScrollTo(static_cast<float>(row) * CellHeight());
+        return;
+    }
     float rh = RowHeight();
     AnimateScrollTo(static_cast<float>(index) * rh);
 }
@@ -571,6 +678,10 @@ int ListView::GridHitTest(int mx, int my) const {
 }
 
 // ── Inline Editing ──────────────────────────────────────────
+void ListView::SetEditCommitCallback(EditCommitCallback fn) {
+    m_editCommitCb = std::move(fn);
+}
+
 void ListView::BeginEdit(int itemIdx, int colIdx) {
     if (!m_provider || itemIdx < 0 || itemIdx >= m_itemCount) return;
     auto& item = m_provider(itemIdx);
@@ -581,41 +692,81 @@ void ListView::BeginEdit(int itemIdx, int colIdx) {
     m_editColIdx = colIdx;
     m_editText = item.cells[colIdx];
     m_editCursorPos = static_cast<int>(m_editText.length());
+    m_cursorBlinkPhase = 0.0f;
 
     auto& mgr = AnimationManager::Instance();
-    if (m_cursorAnimId) mgr.Cancel(m_cursorAnimId);
+    if (m_cursorAnimId) {
+        mgr.Cancel(m_cursorAnimId);
+        m_cursorAnimId = 0;
+    }
 
-    struct BlinkLoop {
-        static void Start(ListView* lv) {
-            lv->m_cursorAnimId = AnimationManager::Instance().AnimateFor(lv, 
-                0.0f, 1.0f, 1000.0f, ease::Linear,
-                [lv](float v, const Animation&) { lv->m_cursorBlinkPhase = v; lv->Repaint(); },
-                [lv]() { lv->m_cursorAnimId = 0; BlinkLoop::Start(lv); });
-        }
-    };
-    BlinkLoop::Start(this);
+    // In reduced motion, keep the inline-edit caret steady and visible so BlinkLoop
+    // never recurses synchronously through AnimationManager::Add (Audit #17).
+    if (!AnimationManager::IsReducedMotion()) {
+        struct BlinkLoop {
+            static void Start(ListView* lv) {
+                if (AnimationManager::IsReducedMotion()) {
+                    lv->m_cursorAnimId = 0;
+                    lv->m_cursorBlinkPhase = 0.0f;
+                    return;
+                }
+                lv->m_cursorAnimId = AnimationManager::Instance().AnimateFor(lv,
+                    0.0f, 1.0f, 1000.0f, ease::Linear,
+                    [lv](float v, const Animation&) { lv->m_cursorBlinkPhase = v; lv->Repaint(); },
+                    [lv]() { lv->m_cursorAnimId = 0; BlinkLoop::Start(lv); });
+            }
+        };
+        BlinkLoop::Start(this);
+    }
     Repaint();
 }
 
 void ListView::EndEdit(bool commit) {
     if (!m_editActive) return;
     const auto alive = m_windowAlive;
+    const int itemIdx = m_editItemIdx;
+    const int colIdx  = m_editColIdx;
+    const std::wstring text = m_editText;
     auto& mgr = AnimationManager::Instance();
     if (m_cursorAnimId) { mgr.Cancel(m_cursorAnimId); m_cursorAnimId = 0; }
     m_editActive = false;
 
     if (commit) {
-        SendMessageW(m_parent, WM_COMMAND, MAKEWPARAM(IDC_LISTVIEW_EDITED, 0),
-            reinterpret_cast<LPARAM>(m_hwnd));
-        if (alive && !*alive) return;
+        m_lastEditedItem = itemIdx;
+        m_lastEditedCol  = colIdx;
+        m_lastEditedText = text;
+        auto cb = m_editCommitCb;
+        HWND hwnd   = m_hwnd;
+        HWND parent = m_parent;
+        if (cb) {
+            cb(itemIdx, colIdx, text);
+            if (!alive || !*alive) return;
+        }
+        SendMessageW(parent, WM_COMMAND, MAKEWPARAM(IDC_LISTVIEW_EDITED, 0),
+            reinterpret_cast<LPARAM>(hwnd));
+        if (!alive || !*alive) return;
     }
     Repaint();
 }
 
 // ── Paint ───────────────────────────────────────────────────
-// PERF: A single reusable brush is created once per OnPaint and shared
-// across all sub-routines via SetColor(). This avoids dozens of
-// CreateSolidColorBrush COM allocations per frame.
+// PERF: A single reusable brush is cached per render target and shared
+// across frames and sub-routines via SetColor() (Audit #25).
+
+ID2D1SolidColorBrush* ListView::EnsureBrush() {
+    if (!m_rt) return nullptr;
+    if (m_brushTarget != m_rt.Get() || !m_solidBrush) {
+        m_solidBrush.Reset();
+        m_brushTarget = nullptr;
+        ComPtr<ID2D1SolidColorBrush> br;
+        if (SUCCEEDED(m_rt->CreateSolidColorBrush(D2D1::ColorF(0, 0), &br)) && br) {
+            m_solidBrush = std::move(br);
+            m_brushTarget = m_rt.Get();
+            ++m_brushCreateCount;
+        }
+    }
+    return m_solidBrush.Get();
+}
 
 void ListView::OnPaint() {
     if (!m_rt) { CreateRenderTarget(); if (!m_rt) return; }
@@ -624,20 +775,18 @@ void ListView::OnPaint() {
     m_rt->Clear(ToD2DColor(c.background));
     auto size = m_rt->GetSize();
 
-    // Single reusable brush for the entire paint cycle
-    ComPtr<ID2D1SolidColorBrush> brush;
-    m_rt->CreateSolidColorBrush(D2D1::ColorF(0, 0), &brush);
+    ID2D1SolidColorBrush* brush = EnsureBrush();
     if (!brush) { m_rt->EndDraw(); return; }
 
     switch (m_viewMode) {
-    case ViewMode::Details:   PaintDetails(size, brush.Get()); break;
-    case ViewMode::LargeIcons: PaintIcons(size, true, brush.Get()); break;
-    case ViewMode::SmallIcons: PaintIcons(size, false, brush.Get()); break;
-    case ViewMode::List:      PaintList(size, brush.Get()); break;
+    case ViewMode::Details:   PaintDetails(size, brush); break;
+    case ViewMode::LargeIcons: PaintIcons(size, true, brush); break;
+    case ViewMode::SmallIcons: PaintIcons(size, false, brush); break;
+    case ViewMode::List:      PaintList(size, brush); break;
     }
 
     if (m_scrollbarVisible && m_scrollbarAlpha > 0.001f)
-        PaintScrollbar(size, brush.Get());
+        PaintScrollbar(size, brush);
 
     HRESULT hr = m_rt->EndDraw();
     m_paintHr = hr;
@@ -830,7 +979,26 @@ void ListView::PaintDetails(const D2D1_SIZE_F& size, ID2D1SolidColorBrush* br) {
 }
 
 void ListView::PaintIcons(const D2D1_SIZE_F& size, bool large, ID2D1SolidColorBrush* br) {
-    if (!m_provider) return;
+    m_lastPaintedIconCount = 0;
+    m_lastPaintedIconFirst = -1;
+    m_lastPaintedIconLast  = -1;
+    if (!m_provider || m_itemCount <= 0) return;
+
+    const int cols = GridCols();
+    const float ch = CellHeight();
+    const float contentTop = ContentTop();
+    if (cols <= 0 || ch <= 0.0f) return;
+
+    const int64_t totalRows = (static_cast<int64_t>(m_itemCount) + cols - 1) / cols;
+    int64_t firstRow = static_cast<int64_t>(std::floor((m_scrollY - contentTop) / ch));
+    int64_t lastRow  = static_cast<int64_t>(std::floor((size.height + m_scrollY - contentTop) / ch));
+    firstRow = (std::max)(static_cast<int64_t>(0), firstRow);
+    lastRow  = (std::min)(totalRows - 1, lastRow);
+    if (lastRow < firstRow) return;
+
+    const int64_t firstIdx64 = firstRow * cols;
+    const int64_t lastIdx64  = (std::min)(static_cast<int64_t>(m_itemCount) - 1, (lastRow + 1) * cols - 1);
+
     auto& c = Theme::Colors();
     float iconSz = Dpi::ScaleF(static_cast<float>(large ? BASE_ICON_LARGE : BASE_ICON_SMALL), m_dpi);
     float padX = Dpi::ScaleF(static_cast<float>(BASE_PADDING_X), m_dpi);
@@ -845,7 +1013,12 @@ void ListView::PaintIcons(const D2D1_SIZE_F& size, bool large, ID2D1SolidColorBr
     auto textCol = ToD2DColor(c.text);
     float cornerR = Dpi::ScaleF(4.0f, m_dpi);
 
-    for (int i = 0; i < m_itemCount; i++) {
+    for (int64_t i64 = firstIdx64; i64 <= lastIdx64; ++i64) {
+        const int i = static_cast<int>(i64);
+        ++m_lastPaintedIconCount;
+        if (m_lastPaintedIconFirst < 0) m_lastPaintedIconFirst = i;
+        m_lastPaintedIconLast = i;
+
         auto cellRc = GridCellRect(i);
         if (cellRc.bottom < 0 || cellRc.top > size.height) continue;
 
@@ -1297,6 +1470,27 @@ LRESULT CALLBACK ListView::ListViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case VK_ESCAPE:
             if (self->m_editActive) { self->EndEdit(false); return 0; }
             break;
+        case VK_BACK:
+            if (self->m_editActive) {
+                if (self->m_editCursorPos > 0 && self->m_editCursorPos <= static_cast<int>(self->m_editText.size())) {
+                    self->m_editText.erase(static_cast<size_t>(self->m_editCursorPos - 1), 1);
+                    self->m_editCursorPos--;
+                    self->m_cursorBlinkPhase = 0.0f;
+                    self->Repaint();
+                }
+                return 0;
+            }
+            break;
+        case VK_DELETE:
+            if (self->m_editActive) {
+                if (self->m_editCursorPos >= 0 && self->m_editCursorPos < static_cast<int>(self->m_editText.size())) {
+                    self->m_editText.erase(static_cast<size_t>(self->m_editCursorPos), 1);
+                    self->m_cursorBlinkPhase = 0.0f;
+                    self->Repaint();
+                }
+                return 0;
+            }
+            break;
         case VK_RETURN:
             if (self->m_editActive) { self->EndEdit(true); return 0; }
             break;
@@ -1365,6 +1559,8 @@ LRESULT CALLBACK ListView::ListViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
 
 // ── Offscreen rendering (D00 T02 §9) ────────────────────────
 void ListView::ReleaseDeviceResources() {
+    m_solidBrush.Reset();
+    m_brushTarget = nullptr;
     m_iconCache.clear();
 }
 

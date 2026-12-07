@@ -214,6 +214,11 @@ public:
     uint64_t WrongThreadRejectCount() const;
     void     ResetWrongThreadRejectCount();
 
+    // System reduced-motion support (Audit #17, DESIGN.md section 10)
+    using ReducedMotionQueryFn = bool (*)();
+    static void SetReducedMotionQueryHook(ReducedMotionQueryFn hook);
+    static bool IsReducedMotion();
+
 private:
     AnimationManager() = default;
 
@@ -244,8 +249,12 @@ private:
     bool                          m_cancelAll               = false;
     bool                          m_activeInComplete        = false;
     bool                          m_releaseUiThreadAfterTick = false;
+    int                           m_immediateDepth           = 0;
+    uint64_t                      m_cancelAllSeq             = 0;
     std::vector<uint32_t>         m_cancelledIds;
     std::vector<const void*>      m_deadOwners;
+
+    static ReducedMotionQueryFn   s_reducedMotionHook;
 
     std::atomic<DWORD>            m_uiThreadId{0};
     std::atomic<int>              m_liveCount{0};
