@@ -2559,8 +2559,9 @@ def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tupl
 
 _C05_ACTION_LINE_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) : '
-    r'(?:[^:\r\n"\uff1a]+[:\uff1a] )?'
-    r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)" SESSION="((?:\\.|[^"\\])+)"(?: \| .*)?$'
+    r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)" SESSION="((?:\\.|[^"\\])+)"'
+    r'(?: LEVEL="(?:Information|Success|Warning|Error|Finished)")?'
+    r'(?: \| .*)?$'
 )
 _C05_SESSION_START_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) : SESSION_START="((?:\\.|[^"\\])+)"(?: |$)'
@@ -2786,7 +2787,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         for idx, (act_k, tgt_k) in enumerate(stage1_expected.keys()):
             esc_act = act_k.replace("\\", "\\\\").replace('"', '\\"')
             esc_tgt = tgt_k.replace("\\", "\\\\").replace('"', '\\"')
-            ln = f'2026-12-07 09:00:0{idx + 1} : Success: ACTION="{esc_act}" TARGET="{esc_tgt}" SESSION="{prior_session}"'
+            ln = f'2026-12-07 09:00:0{idx + 1} : ACTION="{esc_act}" TARGET="{esc_tgt}" SESSION="{prior_session}" LEVEL="Success"'
             (prior_lines_1 if idx == 0 else prior_lines_2).append(ln)
         (act_logs / f"{tool}.1.log").write_text("\n".join(prior_lines_1) + "\n", encoding="utf-8")
         (act_logs / f"{tool}.log").write_text(
@@ -4919,7 +4920,7 @@ def self_test() -> int:
             '        std::string esc;\n'
             '        for (char c : tgt) { if (c == \'\\\\\' || c == \'"\') esc.push_back(\'\\\\\'); esc.push_back(c); }\n'
             '        lf << "2026-12-07 09:15:02 : SESSION_START=\\"" << sess << "\\" tool=CustomTool\\r\\n";\n'
-            '        lf << "2026-12-07 09:15:02 : Success: ACTION=\\"custom-scan\\" TARGET=\\"" << esc << "\\" SESSION=\\"" << sess << "\\"\\r\\n";\n'
+            '        lf << "2026-12-07 09:15:02 : ACTION=\\"custom-scan\\" TARGET=\\"" << esc << "\\" SESSION=\\"" << sess << "\\" LEVEL=\\"Success\\"\\r\\n";\n'
             '        return 0;\n'
             '    }\n'
             '    if (argc >= 5 && std::string(argv[1]) == "--log-and-terminate") {\n'
@@ -5113,7 +5114,7 @@ def self_test() -> int:
         )
         log_file.write_text(
             '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-recovered"\n'
-            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-recovered"\n',
+            '2026-12-07 09:15:03 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-recovered" LEVEL="Success"\n',
             encoding="utf-8",
         )
         v5_replay, d5_replay = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="sess-prior")
@@ -5124,23 +5125,16 @@ def self_test() -> int:
         assert v5_rec == "PASS", (v5_rec, d5_rec)
         rot_file.unlink()
 
-        # 5a. Spoofed diagnostic text echoing ACTION/TARGET/SESSION MUST NOT certify a missing LogAction;
-        # localized severity prefixes (e.g. German/CJK) MUST be accepted.
+        # 5a. Spoofed diagnostic text echoing ACTION/TARGET/SESSION (with or without a colon prefix)
+        # MUST NOT certify a missing LogAction; canonical LEVEL="..." LogAction lines MUST pass.
         log_file.write_text(
             '2026-12-07 09:15:02 : diagnostic echoed ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1"\n'
-            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | ok\n',
+            '2026-12-07 09:15:03 : diagnostic echoed: ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1"\n'
+            '2026-12-07 09:15:04 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | ok\n',
             encoding="utf-8",
         )
         v5_spoof, d5_spoof = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_spoof == "FAIL" and "expected 1, found 0" in d5_spoof, (v5_spoof, d5_spoof)
-
-        log_file.write_text(
-            '2026-12-07 09:15:02 : Erfolg: ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | ok\n'
-            '2026-12-07 09:15:03 : \u6210\u529f\uff1a ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | ok\n',
-            encoding="utf-8",
-        )
-        v5_loc, d5_loc = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
-        assert v5_loc == "PASS", (v5_loc, d5_loc)
 
         # 5b. 1 missing + 1 duplicate MUST FAIL (counts cannot cancel out).
         log_file.write_text(
@@ -5167,7 +5161,7 @@ def self_test() -> int:
             encoding="utf-8",
         )
         log_file.write_text(
-            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | post-rotate\n',
+            '2026-12-07 09:15:03 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | post-rotate\n',
             encoding="utf-8",
         )
         v5_rot_ok, d5_rot_ok = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
@@ -5188,8 +5182,8 @@ def self_test() -> int:
             encoding="utf-8",
         )
         log_file.write_text(
-            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | first\n'
-            '2026-12-07 09:15:04 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | dup\n',
+            '2026-12-07 09:15:03 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | first\n'
+            '2026-12-07 09:15:04 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | dup\n',
             encoding="utf-8",
         )
         v5_act_dup, d5_act_dup = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
@@ -5203,7 +5197,7 @@ def self_test() -> int:
         # Missing first action with active log still present (no rotated sibling) -> FAIL.
         rot_file.unlink()
         log_file.write_text(
-            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | current run\n',
+            '2026-12-07 09:15:03 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | current run\n',
             encoding="utf-8",
         )
         v5_miss_act, d5_miss_act = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")

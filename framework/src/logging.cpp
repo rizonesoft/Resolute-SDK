@@ -431,9 +431,12 @@ bool Logger::WriteSingleLineLocked(
     LogLevel level,
     std::wstring_view message,
     bool countErrorLevel,
-    std::vector<LogEvent>& outEvents) {
+    std::vector<LogEvent>& outEvents,
+    bool includeLevelPrefix) {
     const SYSTEMTIME st = NowLocalTimeLocked();
-    const std::wstring formatted = FormatLogLine(st, level, message, m_prefixLookup);
+    const std::wstring formatted = includeLevelPrefix
+                                       ? FormatLogLine(st, level, message, m_prefixLookup)
+                                       : FormatLogLine(st, LogLevel::Information, message, {});
     const std::string payload = WideToUtf8(formatted) + "\r\n";
 
     if (!EnsureOpenLocked()) {
@@ -623,13 +626,25 @@ bool Logger::Write(LogLevel level, std::wstring_view message) {
     return allOk;
 }
 
+static std::wstring_view CanonicalLogLevelName(LogLevel level) noexcept {
+    switch (level) {
+        case LogLevel::Information: return L"Information";
+        case LogLevel::Success: return L"Success";
+        case LogLevel::Warning: return L"Warning";
+        case LogLevel::Error: return L"Error";
+        case LogLevel::Finished: return L"Finished";
+    }
+    return L"Information";
+}
+
 bool Logger::LogAction(
     std::wstring_view action,
     std::wstring_view target,
     LogLevel level,
     std::wstring_view detail) {
     std::wstring msg = L"ACTION=\"" + EscapeQuotedField(action) + L"\" TARGET=\"" + EscapeQuotedField(target) +
-                       L"\" SESSION=\"" + EscapeQuotedField(m_sessionId) + L"\"";
+                       L"\" SESSION=\"" + EscapeQuotedField(m_sessionId) + L"\" LEVEL=\"" +
+                       std::wstring(CanonicalLogLevelName(level)) + L"\"";
     if (!detail.empty()) {
         msg.append(L" | ");
         msg.append(SanitizeSingleLine(detail));
@@ -639,7 +654,7 @@ bool Logger::LogAction(
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_enabled) return true;
         std::vector<LogEvent> events;
-        ok = WriteSingleLineLocked(level, msg, true, events);
+        ok = WriteSingleLineLocked(level, msg, true, events, false);
         QueueEventsLocked(std::move(events));
     }
     DrainNotifications();

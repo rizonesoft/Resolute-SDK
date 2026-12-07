@@ -180,7 +180,8 @@ private:
         LogLevel level,
         std::wstring_view message,
         bool countErrorLevel,
-        std::vector<LogEvent>& outEvents);
+        std::vector<LogEvent>& outEvents,
+        bool includeLevelPrefix = true);
     bool IsOwnedLogFileName(std::wstring_view filename) const;
     void QueueEventsLocked(std::vector<LogEvent>&& events);
     void DrainNotifications();

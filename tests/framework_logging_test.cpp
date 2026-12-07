@@ -238,6 +238,29 @@ TEST_CASE("Framework logging: LogAction and child-process TerminateProcess prove
     REQUIRE_FALSE(a.SessionId().empty());
     REQUIRE_FALSE(b.SessionId().empty());
     REQUIRE(a.SessionId() != b.SessionId());
+
+    // LogAction always emits canonical anchored ACTION/TARGET/SESSION/LEVEL fields even when a
+    // language pack returns a custom colonless prefix (e.g. "OK") for regular Log() lines.
+    ScopedTempDir locTmp;
+    rui::fw::SettingsResolution locRes;
+    locRes.ok = true;
+    locRes.mode = rui::fw::SettingsMode::Portable;
+    locRes.dataDir = locTmp.Path();
+    rui::fw::LogIoHooks locHooks;
+    locHooks.nowLocalTime = []() { return FixedTime(2); };
+    locHooks.sessionIdOverride = L"sess-loc";
+    auto colonlessPack = [](rui::fw::LogLevel lvl) -> std::wstring {
+        return (lvl == rui::fw::LogLevel::Success) ? L"OK" : L"";
+    };
+    rui::fw::Logger locLogger(MakeTool(), locRes, std::move(locHooks), std::move(colonlessPack));
+    REQUIRE(locLogger.Open());
+    REQUIRE(locLogger.Write(rui::fw::LogLevel::Success, L"Human line"));
+    REQUIRE(locLogger.LogAction(L"scan", L"C:\\Target", rui::fw::LogLevel::Success, L"done"));
+    locLogger.Close();
+    const auto locLines = ReadLines(locTmp.Path() / L"Logs" / L"SampleTool.log");
+    REQUIRE(locLines.size() == 2);
+    REQUIRE(locLines[0] == "2026-12-07 09:15:02 : OK Human line");
+    REQUIRE(locLines[1] == "2026-12-07 09:15:02 : ACTION=\"scan\" TARGET=\"C:\\\\Target\" SESSION=\"sess-loc\" LEVEL=\"Success\" | done");
 }
 
 TEST_CASE("Framework logging: s2 settings live toggle, rotation, and restart read-back", "[framework]") {
