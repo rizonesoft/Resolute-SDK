@@ -23,7 +23,7 @@ Resolute `python scripts/todo-graph.py query stats` before moving Domain 01 (`b5
 | `D01 T01 §9` | Standalone Proof in an Empty Folder | Moved | `D05 T01 §10` |
 | `D01 T01 §10` | Crash Handling and Single Instance | Moved | `D05 T01 §7` |
 | `D01 T01 §11` | Command Line and Exit Codes | Moved | `D05 T01 §8` |
-| `D01 T01 §12` | About Dialog, From the Registry | Prior move | Resolute `D06 T01 §17`; descriptor About in `D05 T02 §3` |
+| `D01 T01 §12` | About Dialog, From the Registry | Prior move | Resolute `D06 T01 §17`; desc. About `D05 T02 §3` |
 | `D01 T01 §13` | F1 Context Help | Prior move | Resolute `D06 T01 §18`; Help slot in `D05 T02 §1` |
 | `D01 T01 §14` | Embedded Dataset Loader | Moved | `D05 T01 §9` (depends on `D02 T01 §3`) |
 | `D01 T02 §1` | Tokens Made Unbypassable | Moved | `D05 T03 §1` |
@@ -35,13 +35,13 @@ Resolute `python scripts/todo-graph.py query stats` before moving Domain 01 (`b5
 | `D01 T02 §7` | Text Presentation and Machine Values | Moved | `D05 T03 §7` |
 | `D01 T02 §8` | Menu Bar and the Complete Popup Menu | Moved | `D05 T03 §8` |
 | `D01 T02 §9` | Form Controls: Button, Checkbox, Input, and Combo | Moved | `D05 T03 §9` |
-| `D01 T03 §1` | Standard Window, Menus, and Message Layer | Verified | Spec in Resolute; 25-row matrix in `D05 T02 §1` |
-| `D01 T03 §2` | Preferences Shell, General, and Performance | Verified | Spec in Resolute; 37 rows `D05 T02 §2`, startup `T01 §2` |
-| `D01 T03 §3` | Preferences Language Page and Tool-Page Contract | Verified | Spec; `D05 T02 §2`, restart `T01 §7`, RTL `T03 §7` |
-| `D01 T03 §4` | Per-Tool Log Surface | Verified | Spec in Resolute; `D05 T01 §3` and `D05 T02 §1` |
-| `D01 T03 §5` | Update Dialog and Announcement | Verified | Spec in Resolute; `D05 T01 §5`, user links `D05 T02 §1` |
-| `D01 T03 §6` | Refusal, Crash, Singleton, and Shutdown Notices | Verified | Spec; 34-row matrix in `D05 T01 §6`, `§7`, `§8` |
-| `D01 T03 §7` | Splash, Donate, and the String Audit | Verified | Spec; no-splash `D05 T01 §1`, no-Donate `T02 §1`/`§3` |
+| `D01 T03 §1` | Standard Window, Menus, and Message Layer | Verified | Spec; 25-row matrix in `D05 T02 §1` |
+| `D01 T03 §2` | Preferences Shell, General, and Performance | Verified | Spec; 37 rows `D05 T02 §2`, start `T01 §2` |
+| `D01 T03 §3` | Preferences Language and Tool-Page Contract | Verified | Spec; `D05 T02 §2`, `T01 §7`, `T03 §7` |
+| `D01 T03 §4` | Per-Tool Log Surface | Verified | Spec; `D05 T01 §3` and `D05 T02 §1` |
+| `D01 T03 §5` | Update Dialog and Announcement | Verified | Spec; `D05 T01 §5`, user links `D05 T02 §1` |
+| `D01 T03 §6` | Refusal, Crash, Singleton, Shutdown Notices | Verified | Spec; 34 rows `D05 T01 §6`, `§7`, `§8` |
+| `D01 T03 §7` | Splash, Donate, and the String Audit | Verified | Spec; `D05 T01 §1`, `D05 T02 §1`, `§3` |
 
 ### Verified Specification Evidence (`rizonesoft/Resolute` `D01 T03 §1` to `§7`)
 
