@@ -318,6 +318,8 @@ Filed from `D01 T01 §1` Reconciliation 3 P3 finding (`docs/reviews/01-design/D0
 
 ## 11. In-Memory Golden Geometry Unit Tests
 
+> **Started:** 2026-12-07T00:40:00Z
+
 Filed from `D01 T01 §3` Completion Review (`docs/reviews/01-design/D01-T01-s3.md`): `scripts/tests/test_golden_geometry_check.py` relies on `tempfile.TemporaryDirectory()` for every test case, so read-only review sandboxes error during setup before any assertion runs.
 
 **Phase:** 2
