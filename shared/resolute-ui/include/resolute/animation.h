@@ -218,6 +218,7 @@ public:
     using ReducedMotionQueryFn = bool (*)();
     static void SetReducedMotionQueryHook(ReducedMotionQueryFn hook);
     static bool IsReducedMotion();
+    void        StepForTest(float dtMs);
 
 private:
     AnimationManager() = default;
@@ -254,7 +255,7 @@ private:
     std::vector<uint32_t>         m_cancelledIds;
     std::vector<const void*>      m_deadOwners;
 
-    static ReducedMotionQueryFn   s_reducedMotionHook;
+    static std::atomic<ReducedMotionQueryFn> s_reducedMotionHook;
 
     std::atomic<DWORD>            m_uiThreadId{0};
     std::atomic<int>              m_liveCount{0};

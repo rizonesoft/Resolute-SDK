@@ -40,3 +40,4 @@ Synthetic input: none. No test calls `SendInput`, `keybd_event`, or `mouse_event
 | `statusbar.cpp` `SetCapture` | no default test | harmless under disabled host |
 | `popupmenu.cpp` modal loop | popup cases | exits cleanly on owner teardown |
 | `chart.cpp` UIA `SetFocus` (`FocusSeries` -> Win32 `SetFocus`) | Chart headful UIA SetFocus case | fenced |
+| `toolbar.cpp` tooltip popup (`ShowWindow(SW_SHOWNOACTIVATE)`) | Toolbar tooltip visible-host headful case | fenced |

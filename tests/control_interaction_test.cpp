@@ -325,6 +325,24 @@ TEST_CASE("Audit #4: ListView inline edit delivers committed coordinates and tex
     REQUIRE(state.order.empty());
     REQUIRE(lv->LastEditedText() == L"Row2Col1Z");
 
+    // UTF-16 surrogate pair deletion and caret navigation (VK_LEFT, VK_HOME, VK_DELETE, VK_BACK).
+    lv->SetItemCount(static_cast<int>(rows.size()));
+    rows[0].cells[0] = L"A\xD83D\xDE00" L"B";
+    lv->BeginEdit(0, 0);
+    SendMessageW(lv->Handle(), WM_KEYDOWN, VK_LEFT, 0);    // before 'B'
+    SendMessageW(lv->Handle(), WM_KEYDOWN, VK_BACK, 0);    // removes full emoji surrogate pair -> "AB"
+    SendMessageW(lv->Handle(), WM_KEYDOWN, VK_HOME, 0);    // before 'A'
+    SendMessageW(lv->Handle(), WM_KEYDOWN, VK_DELETE, 0);  // removes 'A' -> "B"
+    SendMessageW(lv->Handle(), WM_KEYDOWN, VK_RETURN, 0);
+    REQUIRE(lv->LastEditedText() == L"B");
+
+    rows[0].cells[0] = L"\xD83D\xDE00Z";
+    lv->BeginEdit(0, 0);
+    SendMessageW(lv->Handle(), WM_KEYDOWN, VK_HOME, 0);
+    SendMessageW(lv->Handle(), WM_KEYDOWN, VK_DELETE, 0);  // removes full emoji surrogate pair -> "Z"
+    SendMessageW(lv->Handle(), WM_KEYDOWN, VK_RETURN, 0);
+    REQUIRE(lv->LastEditedText() == L"Z");
+
     // Re-entrant destroy inside EditCommitCallback aborts WM_COMMAND cleanly.
     lv->SetItemCount(static_cast<int>(rows.size()));
     state.order.clear();
@@ -441,26 +459,44 @@ TEST_CASE("Audit #15: ListView icon-mode painting virtualizes 100,000 items to v
     item.cells = {L"Item"};
     lv.SetItemProvider([&](int) -> const rui::ListItem& { return item; });
 
-    // LargeIcons: 400x240 -> 4 cols x 3 visible rows (12 items) out of 100,000.
+    // LargeIcons: 400x240 -> 4 cols (cellW=100, cellH=110), partial-row scroll via WM_MOUSEWHEEL.
     lv.SetViewMode(rui::ViewMode::LargeIcons);
     lv.SetItemCount(100000);
     lv.ScrollToItem(50000);
     rui::AnimationManager::Instance().Flush();
+    // Scroll down by 1 wheel notch (~48px) so m_scrollY is NOT row-aligned (partial top and bottom rows).
+    SendMessageW(lv.Handle(), WM_MOUSEWHEEL, MAKEWPARAM(0, static_cast<SHORT>(-WHEEL_DELTA)), 0);
+    rui::AnimationManager::Instance().Flush();
     (void)RenderControlToImg(lv, 400, 240);
-    REQUIRE(lv.LastPaintedIconCount() > 0);
-    REQUIRE(lv.LastPaintedIconCount() <= 24);
     const auto largeRange = lv.LastPaintedIconRange();
-    REQUIRE(largeRange.first >= 49900);
-    REQUIRE(largeRange.second <= 50100);
+    // 4 cols, 240px viewport over 110px rows at non-aligned offset covers exactly 3 or 4 rows (12..16 items).
+    REQUIRE(lv.LastPaintedIconCount() >= 12);
+    REQUIRE(lv.LastPaintedIconCount() <= 16);
+    REQUIRE(lv.LastPaintedIconCount() == (largeRange.second - largeRange.first + 1));
+    REQUIRE((largeRange.first % 4) == 0);
+    REQUIRE(((largeRange.second + 1) % 4) == 0);
+    REQUIRE(largeRange.first >= 50000);
+    REQUIRE(largeRange.second <= 50020);
+
+    // Icon-grid keyboard navigation calls EnsureVisible: must keep selected item in view (not scroll to idx * RowHeight).
+    lv.Select(50000);
+    SendMessageW(lv.Handle(), WM_KEYDOWN, VK_DOWN, 0);
+    rui::AnimationManager::Instance().Flush();
+    (void)RenderControlToImg(lv, 400, 240);
+    const auto navRange = lv.LastPaintedIconRange();
+    REQUIRE(50001 >= navRange.first);
+    REQUIRE(50001 <= navRange.second);
 
     // SmallIcons: 400x240 -> scrolled near incomplete final row (item 99,999).
     lv.SetViewMode(rui::ViewMode::SmallIcons);
     lv.ScrollToItem(99999);
     rui::AnimationManager::Instance().Flush();
     (void)RenderControlToImg(lv, 400, 240);
+    const auto smallRange = lv.LastPaintedIconRange();
     REQUIRE(lv.LastPaintedIconCount() > 0);
-    REQUIRE(lv.LastPaintedIconCount() <= 40);
-    REQUIRE(lv.LastPaintedIconRange().second == 99999);
+    REQUIRE(lv.LastPaintedIconCount() <= 20);
+    REQUIRE(lv.LastPaintedIconCount() == (smallRange.second - smallRange.first + 1));
+    REQUIRE(smallRange.second == 99999);
 
     // Shrink to empty -> visits 0 items.
     lv.SetItemCount(0);
@@ -575,6 +611,23 @@ TEST_CASE("Audit #16 and #19: Sidebar keyboard reorder and stable IDs preserve b
     REQUIRE(sb.BadgeById(9999) == 0);
     sb.SetBadgeById(9999, 5);  // unknown ID no-op
 
+    // Capture initial rendered icon pixels for row 0 and row 1 before reorder (search box is top ~48px, icons at x=16..34).
+    rui::AnimationManager::Instance().Flush();
+    const Img beforeImg = RenderControlToImg(sb, static_cast<UINT>(sb.ScaledWidth()), 320);
+    auto extractRowIcon = [](const Img& img, int rowIdx) {
+        std::vector<uint32_t> patch;
+        const int yBase = 48 + rowIdx * 40 + 10;
+        for (int y = yBase; y < yBase + 20 && y < static_cast<int>(img.h); ++y) {
+            for (int x = 14; x < 38 && x < static_cast<int>(img.w); ++x) {
+                patch.push_back(img.px[static_cast<size_t>(y) * img.w + static_cast<size_t>(x)]);
+            }
+        }
+        return patch;
+    };
+    const auto origRow0Icon = extractRowIcon(beforeImg, 0);
+    const auto origRow1Icon = extractRowIcon(beforeImg, 1);
+    REQUIRE(origRow0Icon != origRow1Icon);
+
     // Focus item 1 while item 0 remains selected (focus != selection).
     SendMessageW(sb.Handle(), WM_SETFOCUS, 0, 0);
     SendMessageW(sb.Handle(), WM_KEYDOWN, VK_DOWN, 0);
@@ -601,21 +654,46 @@ TEST_CASE("Audit #16 and #19: Sidebar keyboard reorder and stable IDs preserve b
     SendMessageW(sb.Handle(), WM_SYSKEYDOWN, VK_UP, altFlags);
     REQUIRE(sb.ItemId(0) == id1);
 
-    // Rebuild icon cache (via DPI change) must keep icons aligned to moved items.
+    // Rebuild icon cache (via DPI change) must keep rendered icon pixels aligned to moved items.
     sb.UpdateDpi(144);
     sb.UpdateDpi(96);
     REQUIRE(sb.ItemIconName(0) == icon1);
     REQUIRE(sb.ItemIconName(1) == icon0);
+    sb.Select(2);  // move selection away from rows 0 and 1 so background color matches
+    rui::AnimationManager::Instance().Flush();
+    const Img afterImg = RenderControlToImg(sb, static_cast<UINT>(sb.ScaledWidth()), 320);
+    const auto movedRow0Icon = extractRowIcon(afterImg, 0);
+    const auto movedRow1Icon = extractRowIcon(afterImg, 1);
+    // Row 0 now has id1's icon (originally row 1, which was unselected -> exact match!).
+    REQUIRE(movedRow0Icon == origRow1Icon);
+    REQUIRE(movedRow0Icon != movedRow1Icon);
+    sb.Select(1);
+    rui::AnimationManager::Instance().Flush();
 
-    // Reverse action: Alt+Down moves id1 back to slot 1.
-    SendMessageW(sb.Handle(), WM_SYSKEYDOWN, VK_DOWN, altFlags);
+    // Reorder while a selection animation is in flight must cancel the live animation so highlight stays on moved item.
+    static bool g_rmOffSb = false;
+    rui::AnimationManager::SetReducedMotionQueryHook([]() { return g_rmOffSb; });
+    rui::Sidebar::SetReducedMotionQueryHook([]() { return g_rmOffSb; });
+    sb.Select(0);
+    REQUIRE(sb.IsSelectionAnimating());
+    // Move slot 0 (selected id1) down to slot 1 via MoveItem (shared by context menu & keyboard).
+    REQUIRE(sb.MoveItem(0, +1));
+    REQUIRE_FALSE(sb.IsSelectionAnimating());
+    REQUIRE(sb.Selected() == 1);
+    REQUIRE(sb.FocusedIndex() == 1);
+    const float snappedY = sb.SelectionIndicatorY();
+    rui::AnimationManager::Instance().Flush();
+    REQUIRE(sb.SelectionIndicatorY() == snappedY);
     REQUIRE(sb.ItemId(0) == id0);
     REQUIRE(sb.ItemId(1) == id1);
-    REQUIRE(sb.SelectedId() == id0);
+    REQUIRE(sb.SelectedId() == id1);
+    sb.Select(0);
+    rui::AnimationManager::Instance().Flush();
 
-    // When reorder is disabled (e.g. ToolWindow), Alt+Down/Up refuses reorder.
+    // When reorder is disabled (e.g. ToolWindow), Alt+Down/Up and MoveItem refuse reorder.
     sb.SetReorderEnabled(false);
     SendMessageW(sb.Handle(), WM_SYSKEYDOWN, VK_DOWN, altFlags);
+    REQUIRE_FALSE(sb.MoveItem(0, +1));
     REQUIRE(sb.ItemId(0) == id0);
     REQUIRE(sb.ItemId(1) == id1);
 }
@@ -679,6 +757,20 @@ TEST_CASE("Audit #17: AnimationManager reduced motion completes synchronously an
     REQUIRE(staggeredAllDone == 1);
     REQUIRE(mgr.Count() == 0);
 
+    // Staggered owner teardown in item 0 must halt remaining items and skip onAllComplete.
+    int staggerOwner = 0;
+    int teardownUpdates = 0, teardownDone = 0;
+    mgr.AnimateStaggeredFor(
+        &staggerOwner, 5, 0.0f, 1.0f, 200.0f, 40.0f, rui::ease::Linear,
+        [&](int idx, float) {
+            ++teardownUpdates;
+            if (idx == 0) mgr.CancelOwner(&staggerOwner);
+        },
+        [&]() { ++teardownDone; });
+    REQUIRE(teardownUpdates == 1);
+    REQUIRE(teardownDone == 0);
+    REQUIRE(mgr.Count() == 0);
+
     // Wrong-thread refusal runs BEFORE any callback.
     mgr.ResetWrongThreadRejectCount();
     std::atomic<int> wrongThreadCb{0};
@@ -738,13 +830,18 @@ TEST_CASE("Audit #23: Toolbar tooltip timer creates non-activating tooltip windo
     tb->Resize(0, 0, 220, tb->ScaledHeight());
     (void)RenderControlToImg(*tb, 220, static_cast<UINT>(tb->ScaledHeight()));
 
-    // Hover item 0 (View Mode) and fire timer 0xAA01.
+    // Hover item 0 (View Mode) and fire its pending timer.
     SendMessageW(tb->Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(18, 20));
-    SendMessageW(tb->Handle(), WM_TIMER, 0xAA01, 0);
+    const UINT_PTR timer0 = tb->PendingTooltipTimerId();
+    REQUIRE(timer0 != 0);
+    SendMessageW(tb->Handle(), WM_TIMER, timer0, 0);
 
     HWND tipHwnd = tb->TooltipHandle();
     REQUIRE(tipHwnd != nullptr);
     REQUIRE(IsWindow(tipHwnd));
+    const LONG_PTR tipEx = GetWindowLongPtrW(tipHwnd, GWL_EXSTYLE);
+    REQUIRE((tipEx & WS_EX_NOACTIVATE) != 0);
+    REQUIRE((tipEx & WS_EX_TOOLWINDOW) != 0);
     wchar_t buf[128] = {};
     GetWindowTextW(tipHwnd, buf, static_cast<int>(_countof(buf)));
     REQUIRE(std::wstring(buf) == L"View Mode");
@@ -753,20 +850,46 @@ TEST_CASE("Audit #23: Toolbar tooltip timer creates non-activating tooltip windo
     REQUIRE_FALSE(tb->IsTooltipVisible());
     REQUIRE_FALSE(IsWindowVisible(tipHwnd));
 
+    // Moving hover from item A (0) to item B (2, Refresh) uses a distinct timer ID so a stale timer A
+    // cannot display item B's tooltip early or cancel item B's timer.
+    SendMessageW(tb->Handle(), WM_MOUSELEAVE, 0, 0);
+    SendMessageW(tb->Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(18, 20));
+    const UINT_PTR timerA = tb->PendingTooltipTimerId();
+    // In compact mode (width=220), item 0 is x=8..44, sep 1 is 48..57, item 2 (Refresh) is x=61..97.
+    SendMessageW(tb->Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(75, 20));
+    const UINT_PTR timerB = tb->PendingTooltipTimerId();
+    REQUIRE(timerA != 0);
+    REQUIRE(timerB != 0);
+    REQUIRE(timerB != timerA);
+    SendMessageW(tb->Handle(), WM_TIMER, timerA, 0);
+    REQUIRE(tb->ActiveTooltipText().empty());
+    REQUIRE(tb->PendingTooltipTimerId() == timerB);
+    SendMessageW(tb->Handle(), WM_TIMER, timerB, 0);
+    REQUIRE(tb->ActiveTooltipText() == L"Refresh");
+
     // WM_MOUSELEAVE dismisses tooltip; a stale WM_TIMER cannot reopen it.
     SendMessageW(tb->Handle(), WM_MOUSELEAVE, 0, 0);
     REQUIRE(tb->ActiveTooltipText().empty());
-    SendMessageW(tb->Handle(), WM_TIMER, 0xAA01, 0);
+    SendMessageW(tb->Handle(), WM_TIMER, timerB, 0);
     REQUIRE(tb->ActiveTooltipText().empty());
 
     // Hover + timer + WM_LBUTTONDOWN dismisses tooltip (modal hook prevents blocking on dropdown popup).
     rui::Toolbar::SetModalChoiceHookForTest([](HWND, bool) -> WORD { return 0; });
     SendMessageW(tb->Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(18, 20));
-    SendMessageW(tb->Handle(), WM_TIMER, 0xAA01, 0);
+    const UINT_PTR timerClick = tb->PendingTooltipTimerId();
+    SendMessageW(tb->Handle(), WM_TIMER, timerClick, 0);
     REQUIRE(tb->ActiveTooltipText() == L"View Mode");
     SendMessageW(tb->Handle(), WM_LBUTTONDOWN, MK_LBUTTON, MAKELPARAM(18, 20));
     SendMessageW(tb->Handle(), WM_LBUTTONUP, 0, MAKELPARAM(18, 20));
     REQUIRE(tb->ActiveTooltipText().empty());
+
+    // Verify WM_MOUSEACTIVATE refuses activation, rect is DPI-scaled non-empty, and WM_PAINT runs cleanly.
+    REQUIRE(SendMessageW(tipHwnd, WM_MOUSEACTIVATE, 0, 0) == MA_NOACTIVATE);
+    RECT tipRc{};
+    REQUIRE(GetWindowRect(tipHwnd, &tipRc) != FALSE);
+    REQUIRE(tipRc.right - tipRc.left > 20);
+    REQUIRE(tipRc.bottom - tipRc.top > 12);
+    SendMessageW(tipHwnd, WM_PAINT, 0, 0);
 
     // Destroying the toolbar destroys its tooltip window via WM_NCDESTROY.
     DestroyWindow(tb->Handle());
@@ -797,16 +920,21 @@ TEST_CASE("Audit #24: Sidebar default selection highlight renders at interpolate
 
     sb.Select(3);
     REQUIRE(sb.IsSelectionAnimating());
-    // Step halfway by flushing? No: advance a few frames via SelectionIndicatorY check after Select(3) before Flush.
-    // Right after Select(3) starts animation, m_selectionY is still at y0 while m_selected == 3!
-    // Render before Flush: the accentSubtle pill must appear around y0, NOT jumped to row 3!
+    // Advance 60ms into the 250ms OutCubic selection transition to sample a genuine interpolated frame.
+    rui::AnimationManager::Instance().StepForTest(60.0f);
+    const float midY = sb.SelectionIndicatorY();
+    const float y3   = y0 + 3.0f * 40.0f;
+    REQUIRE(midY > y0 + 10.0f);
+    REQUIRE(midY < y3 - 10.0f);
     const Img midImg = RenderControlToImg(sb, 200, 320);
     const COLORREF accentSubtle = rui::Theme::Colors().accentSubtle;
     const COLORREF surface      = rui::Theme::Colors().surface;
     const int sampleX = 160;  // right of label text, inside pill
     const int row0Y = static_cast<int>(std::round(y0));
-    const int row3Y = row0Y + 3 * 40;
-    REQUIRE(PixelMatchesColor(midImg.px[static_cast<size_t>(row0Y) * midImg.w + sampleX], accentSubtle, 10));
+    const int midRowY = static_cast<int>(std::round(midY));
+    const int row3Y = static_cast<int>(std::round(y3));
+    REQUIRE(PixelMatchesColor(midImg.px[static_cast<size_t>(midRowY) * midImg.w + sampleX], accentSubtle, 10));
+    REQUIRE(PixelMatchesColor(midImg.px[static_cast<size_t>(row0Y) * midImg.w + sampleX], surface, 10));
     REQUIRE(PixelMatchesColor(midImg.px[static_cast<size_t>(row3Y) * midImg.w + sampleX], surface, 10));
 
     // After Flush, pill settles at row 3.
@@ -898,7 +1026,19 @@ TEST_CASE("Audit #25: Sidebar, Toolbar, and ListView reuse one cached Direct2D s
             SendMessageW(lv.Handle(), WM_PAINT, 0, 0);
         }
         REQUIRE(lv.BrushCreateCount() == 1);
-        (void)RenderControlToImg(lv, 400, 240);
+        // Simulate brush creation failure on a fresh offscreen target, then verify safe retry succeeds.
+        ComPtr<IWICBitmap> bmp;
+        REQUIRE(SUCCEEDED(InteractionWic()->CreateBitmap(400, 240, GUID_WICPixelFormat32bppPBGRA,
+                                                         WICBitmapCacheOnLoad, &bmp)));
+        auto props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        ComPtr<ID2D1RenderTarget> rt;
+        REQUIRE(SUCCEEDED(rui::RenderContext::D2D()->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt)));
+        lv.SetFailNextBrushCreateForTest(true);
+        REQUIRE_FALSE(lv.RenderTo(rt.Get()));
+        REQUIRE(lv.BrushCreateCount() == 1);
+        REQUIRE(lv.RenderTo(rt.Get()));
         REQUIRE(lv.BrushCreateCount() == 2);
     }
 }

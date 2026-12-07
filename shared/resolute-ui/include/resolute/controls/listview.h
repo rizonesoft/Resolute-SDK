@@ -134,6 +134,7 @@ public:
     int   LastPaintedIconCount() const { return m_lastPaintedIconCount; }
     std::pair<int, int> LastPaintedIconRange() const { return {m_lastPaintedIconFirst, m_lastPaintedIconLast}; }
     int   BrushCreateCount() const { return m_brushCreateCount; }
+    static void SetFailNextBrushCreateForTest(bool fail);
     static bool ComputeIconBufferLayout(int w, int h, size_t& outPixels, size_t& outBytes, UINT32& outPitch);
 
     struct IconConvertTestHooks {
@@ -148,6 +149,7 @@ public:
 private:
     std::shared_ptr<bool> m_windowAlive;
     static IconConvertTestHooks* s_iconHooks;
+    static bool s_failNextBrushCreate;
     HWND m_hwnd     = nullptr;
     HWND m_parent   = nullptr;
     int  m_id       = 0;

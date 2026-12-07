@@ -2,19 +2,27 @@
 
 namespace rui {
 
-AnimationManager::ReducedMotionQueryFn AnimationManager::s_reducedMotionHook = nullptr;
+std::atomic<AnimationManager::ReducedMotionQueryFn> AnimationManager::s_reducedMotionHook{nullptr};
 
 void AnimationManager::SetReducedMotionQueryHook(ReducedMotionQueryFn hook) {
-    s_reducedMotionHook = hook;
+    s_reducedMotionHook.store(hook, std::memory_order_release);
 }
 
 bool AnimationManager::IsReducedMotion() {
-    if (s_reducedMotionHook) return s_reducedMotionHook();
+    if (auto fn = s_reducedMotionHook.load(std::memory_order_acquire)) {
+        return fn();
+    }
     BOOL enabled = TRUE;
     if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) {
         return !enabled;
     }
     return false;
+}
+
+void AnimationManager::StepForTest(float dtMs) {
+    if (!EnsureUiThread(false)) return;
+    if (m_ticking || m_animations.empty()) return;
+    TickAll(dtMs);
 }
 
 // ── Singleton ───────────────────────────────────────────────
@@ -336,6 +344,55 @@ void AnimationManager::AnimateStaggeredFor(
     const std::function<void()>& onAllComplete)
 {
     if (count <= 0) return;
+    if (!EnsureUiThread(true)) return;
+
+    if (IsReducedMotion()) {
+        // Scope cancellation across the entire reduced-motion batch so owner
+        // teardown in an early item stops all remaining items and onAllComplete.
+        const uint64_t startCancelSeq  = m_cancelAllSeq;
+        const size_t   startDeadOwners = m_deadOwners.size();
+        ++m_immediateDepth;
+        struct BatchGuard {
+            AnimationManager* self;
+            ~BatchGuard() {
+                --self->m_immediateDepth;
+                if (self->m_immediateDepth == 0 && !self->m_ticking) {
+                    self->m_cancelledIds.clear();
+                    self->m_deadOwners.clear();
+                    self->m_cancelAll = false;
+                }
+                self->SyncLiveCount();
+            }
+        } batchGuard{this};
+
+        auto isBatchCancelled = [&]() -> bool {
+            if (m_cancelAllSeq != startCancelSeq) return true;
+            if (owner) {
+                for (size_t k = startDeadOwners; k < m_deadOwners.size(); ++k) {
+                    if (m_deadOwners[k] == owner) return true;
+                }
+            }
+            return false;
+        };
+
+        auto completed = std::make_shared<int>(0);
+        for (int i = 0; i < count; ++i) {
+            if (isBatchCancelled()) return;
+            auto updateFn = [i, onUpdate](float val, const Animation&) {
+                if (onUpdate) onUpdate(i, val);
+            };
+            auto completeFn = [completed, count, onAllComplete]() {
+                (*completed)++;
+                if (*completed >= count && onAllComplete) {
+                    onAllComplete();
+                }
+            };
+            AnimateFor(owner, from, to, 0.0f, easing,
+                       std::move(updateFn), std::move(completeFn), 0.0f);
+        }
+        return;
+    }
+
     auto completed = std::make_shared<int>(0);
 
     for (int i = 0; i < count; i++) {

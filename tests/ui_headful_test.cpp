@@ -530,3 +530,48 @@ TEST_CASE("Chart UIA child SetFocus selects target series and updates focus",
         REQUIRE(out.sameElement != FALSE);
     }
 }
+
+TEST_CASE("Toolbar tooltip shows without activating on a visible host",
+          "[ui][headful][place:primary]") {
+    RESOLUTE_HEADFUL_GATE();
+    REQUIRE(uitest::EnsureUi());
+    rui::Theme::Init();
+
+    const POINT pos = OnPrimary();
+    WNDCLASSW wc{};
+    wc.lpfnWndProc   = DefWindowProcW;
+    wc.hInstance     = GetModuleHandleW(nullptr);
+    wc.lpszClassName = L"ResoluteToolbarTipHeadfulHost";
+    RegisterClassW(&wc);
+    HWND host = CreateWindowExW(0, L"ResoluteToolbarTipHeadfulHost", L"ResoluteToolbarTipHeadfulHost",
+                                WS_OVERLAPPEDWINDOW | WS_VISIBLE | WS_CLIPCHILDREN,
+                                pos.x, pos.y, 320, 120, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+    REQUIRE(host != nullptr);
+    struct DestroyOnExit {
+        HWND hwnd;
+        ~DestroyOnExit() {
+            if (IsWindow(hwnd)) DestroyWindow(hwnd);
+        }
+    } hostGuard{host};
+
+    rui::Toolbar tb;
+    tb.Create(host, GetModuleHandleW(nullptr), 4102);
+    REQUIRE(tb.Handle() != nullptr);
+    tb.UpdateDpi(96);
+    tb.Resize(0, 0, 220, tb.ScaledHeight());
+    SetFocus(tb.Handle());
+
+    SendMessageW(tb.Handle(), WM_MOUSEMOVE, 0, MAKELPARAM(18, 20));
+    const UINT_PTR tid = tb.PendingTooltipTimerId();
+    REQUIRE(tid != 0);
+    SendMessageW(tb.Handle(), WM_TIMER, tid, 0);
+    REQUIRE(tb.IsTooltipVisible());
+    REQUIRE(IsWindowVisible(tb.TooltipHandle()) != FALSE);
+    REQUIRE(tb.ActiveTooltipText() == L"View Mode");
+    REQUIRE(GetFocus() != tb.TooltipHandle());
+
+    SendMessageW(tb.Handle(), WM_MOUSELEAVE, 0, 0);
+    REQUIRE_FALSE(tb.IsTooltipVisible());
+    REQUIRE(tb.ActiveTooltipText().empty());
+    RESOLUTE_HEADFUL_CHECK_INPUT();
+}

@@ -75,6 +75,7 @@ public:
     bool IsCompact() const { return m_compact; }
     int  BrushCreateCount() const { return m_brushCreateCount; }
     HWND TooltipHandle() const { return m_tooltipHwnd; }
+    UINT_PTR PendingTooltipTimerId() const { return m_tooltipTimer; }
     bool IsTooltipVisible() const;
     const std::wstring& ActiveTooltipText() const { return m_activeTooltipText; }
     struct OverflowMenuTestHooks {
@@ -169,6 +170,7 @@ private:
 
     // Tooltip
     int          m_tooltipIdx   = -1;
+    uint32_t     m_tooltipEpoch = 0;
     UINT_PTR     m_tooltipTimer = 0;
     float        m_tooltipAlpha = 0.0f;
     HWND         m_tooltipHwnd  = nullptr;

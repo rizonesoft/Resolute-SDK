@@ -11,9 +11,14 @@
 namespace rui {
 
 ListView::IconConvertTestHooks* ListView::s_iconHooks = nullptr;
+bool ListView::s_failNextBrushCreate = false;
 
 void ListView::SetIconConvertTestHooks(IconConvertTestHooks* hooks) {
     s_iconHooks = hooks;
+}
+
+void ListView::SetFailNextBrushCreateForTest(bool fail) {
+    s_failNextBrushCreate = fail;
 }
 
 bool ListView::ComputeIconBufferLayout(int w, int h, size_t& outPixels, size_t& outBytes, UINT32& outPitch) {
@@ -570,9 +575,19 @@ void ListView::EnsureVisible(int index) {
     if (index < 0) return;
     RECT rc; GetClientRect(m_hwnd, &rc);
     float viewH = static_cast<float>(rc.bottom) - ContentTop();
-    float rh = RowHeight();
-    float itemTop = static_cast<float>(index) * rh;
-    float itemBot = itemTop + rh;
+    float itemTop = 0.0f;
+    float itemBot = 0.0f;
+    if (m_viewMode == ViewMode::LargeIcons || m_viewMode == ViewMode::SmallIcons) {
+        const int cols = (std::max)(1, GridCols());
+        const int row  = index / cols;
+        const float ch = CellHeight();
+        itemTop = static_cast<float>(row) * ch;
+        itemBot = itemTop + ch;
+    } else {
+        float rh = RowHeight();
+        itemTop = static_cast<float>(index) * rh;
+        itemBot = itemTop + rh;
+    }
 
     if (itemTop < m_scrollTargetY)
         AnimateScrollTo(itemTop);
@@ -758,6 +773,10 @@ ID2D1SolidColorBrush* ListView::EnsureBrush() {
     if (m_brushTarget != m_rt.Get() || !m_solidBrush) {
         m_solidBrush.Reset();
         m_brushTarget = nullptr;
+        if (s_failNextBrushCreate) {
+            s_failNextBrushCreate = false;
+            return nullptr;
+        }
         ComPtr<ID2D1SolidColorBrush> br;
         if (SUCCEEDED(m_rt->CreateSolidColorBrush(D2D1::ColorF(0, 0), &br)) && br) {
             m_solidBrush = std::move(br);
@@ -1470,11 +1489,69 @@ LRESULT CALLBACK ListView::ListViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case VK_ESCAPE:
             if (self->m_editActive) { self->EndEdit(false); return 0; }
             break;
+        case VK_LEFT:
+            if (self->m_editActive) {
+                if (self->m_editCursorPos > 0) {
+                    int step = 1;
+                    const size_t p = static_cast<size_t>(self->m_editCursorPos);
+                    if (p >= 2 && p <= self->m_editText.size() &&
+                        self->m_editText[p - 1] >= 0xDC00 && self->m_editText[p - 1] <= 0xDFFF &&
+                        self->m_editText[p - 2] >= 0xD800 && self->m_editText[p - 2] <= 0xDBFF) {
+                        step = 2;
+                    }
+                    self->m_editCursorPos -= step;
+                    self->m_cursorBlinkPhase = 0.0f;
+                    self->Repaint();
+                }
+                return 0;
+            }
+            break;
+        case VK_RIGHT:
+            if (self->m_editActive) {
+                const int len = static_cast<int>(self->m_editText.size());
+                if (self->m_editCursorPos < len) {
+                    int step = 1;
+                    const size_t p = static_cast<size_t>(self->m_editCursorPos);
+                    if (p + 1 < self->m_editText.size() &&
+                        self->m_editText[p] >= 0xD800 && self->m_editText[p] <= 0xDBFF &&
+                        self->m_editText[p + 1] >= 0xDC00 && self->m_editText[p + 1] <= 0xDFFF) {
+                        step = 2;
+                    }
+                    self->m_editCursorPos += step;
+                    self->m_cursorBlinkPhase = 0.0f;
+                    self->Repaint();
+                }
+                return 0;
+            }
+            break;
+        case VK_HOME:
+            if (self->m_editActive) {
+                self->m_editCursorPos = 0;
+                self->m_cursorBlinkPhase = 0.0f;
+                self->Repaint();
+                return 0;
+            }
+            break;
+        case VK_END:
+            if (self->m_editActive) {
+                self->m_editCursorPos = static_cast<int>(self->m_editText.size());
+                self->m_cursorBlinkPhase = 0.0f;
+                self->Repaint();
+                return 0;
+            }
+            break;
         case VK_BACK:
             if (self->m_editActive) {
                 if (self->m_editCursorPos > 0 && self->m_editCursorPos <= static_cast<int>(self->m_editText.size())) {
-                    self->m_editText.erase(static_cast<size_t>(self->m_editCursorPos - 1), 1);
-                    self->m_editCursorPos--;
+                    size_t count = 1;
+                    const size_t p = static_cast<size_t>(self->m_editCursorPos);
+                    if (p >= 2 &&
+                        self->m_editText[p - 1] >= 0xDC00 && self->m_editText[p - 1] <= 0xDFFF &&
+                        self->m_editText[p - 2] >= 0xD800 && self->m_editText[p - 2] <= 0xDBFF) {
+                        count = 2;
+                    }
+                    self->m_editText.erase(p - count, count);
+                    self->m_editCursorPos -= static_cast<int>(count);
                     self->m_cursorBlinkPhase = 0.0f;
                     self->Repaint();
                 }
@@ -1484,7 +1561,14 @@ LRESULT CALLBACK ListView::ListViewProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM l
         case VK_DELETE:
             if (self->m_editActive) {
                 if (self->m_editCursorPos >= 0 && self->m_editCursorPos < static_cast<int>(self->m_editText.size())) {
-                    self->m_editText.erase(static_cast<size_t>(self->m_editCursorPos), 1);
+                    size_t count = 1;
+                    const size_t p = static_cast<size_t>(self->m_editCursorPos);
+                    if (p + 1 < self->m_editText.size() &&
+                        self->m_editText[p] >= 0xD800 && self->m_editText[p] <= 0xDBFF &&
+                        self->m_editText[p + 1] >= 0xDC00 && self->m_editText[p + 1] <= 0xDFFF) {
+                        count = 2;
+                    }
+                    self->m_editText.erase(p, count);
                     self->m_cursorBlinkPhase = 0.0f;
                     self->Repaint();
                 }

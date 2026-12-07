@@ -609,6 +609,10 @@ bool Sidebar::MoveItem(int fromIdx, int delta) {
         m_focused = fromIdx;
     }
 
+    if (m_selAnimId) {
+        AnimationManager::Instance().Cancel(m_selAnimId);
+        m_selAnimId = 0;
+    }
     if (m_selected >= 0 && m_selected < n) {
         m_selectionY = ItemYCenter(m_selected);
         m_selectionTargetY = m_selectionY;
@@ -1479,13 +1483,24 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
             self->m_iconBitmaps[dst] = std::move(tmpIcon);
             self->m_accentIconBitmaps[dst] = std::move(tmpAccent);
 
-            // Track selection to follow the moved item
+            // Track selection and focus to follow the moved item
             if (self->m_selected == src) {
                 self->m_selected = dst;
             } else if (src < dst && self->m_selected > src && self->m_selected <= dst) {
                 self->m_selected--;
             } else if (src > dst && self->m_selected >= dst && self->m_selected < src) {
                 self->m_selected++;
+            }
+            if (self->m_focused == src) {
+                self->m_focused = dst;
+            } else if (src < dst && self->m_focused > src && self->m_focused <= dst) {
+                self->m_focused--;
+            } else if (src > dst && self->m_focused >= dst && self->m_focused < src) {
+                self->m_focused++;
+            }
+            if (self->m_selAnimId) {
+                AnimationManager::Instance().Cancel(self->m_selAnimId);
+                self->m_selAnimId = 0;
             }
             self->m_selectionY = self->ItemYCenter(self->m_selected);
             self->m_selectionTargetY = self->m_selectionY;
@@ -1550,37 +1565,10 @@ LRESULT CALLBACK Sidebar::SidebarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         if (idx < 0 || idx >= curCount) return 0;
 
         if (cmd == IDM_CTX_MOVEUP && idx > 0) {
-            const size_t curIdx  = static_cast<size_t>(idx);
-            const size_t prevIdx = curIdx - 1u;
-            std::swap(self->m_items[curIdx], self->m_items[prevIdx]);
-            std::swap(self->m_badgeCounts[curIdx], self->m_badgeCounts[prevIdx]);
-            const bool v0 = self->m_searchVisible[curIdx];
-            const bool v1 = self->m_searchVisible[prevIdx];
-            self->m_searchVisible[curIdx]  = v1;
-            self->m_searchVisible[prevIdx] = v0;
-            std::swap(self->m_iconBitmaps[curIdx], self->m_iconBitmaps[prevIdx]);
-            std::swap(self->m_accentIconBitmaps[curIdx], self->m_accentIconBitmaps[prevIdx]);
-            if (self->m_selected == idx) self->m_selected = idx - 1;
-            else if (self->m_selected == idx - 1) self->m_selected = idx;
-            self->m_selectionY = self->ItemYCenter(self->m_selected);
-            self->m_selectionTargetY = self->m_selectionY;
+            self->MoveItem(idx, -1);
         } else if (cmd == IDM_CTX_MOVEDOWN && idx < curCount - 1) {
-            const size_t curIdx  = static_cast<size_t>(idx);
-            const size_t nextIdx = curIdx + 1u;
-            std::swap(self->m_items[curIdx], self->m_items[nextIdx]);
-            std::swap(self->m_badgeCounts[curIdx], self->m_badgeCounts[nextIdx]);
-            const bool v0 = self->m_searchVisible[curIdx];
-            const bool v1 = self->m_searchVisible[nextIdx];
-            self->m_searchVisible[curIdx]  = v1;
-            self->m_searchVisible[nextIdx] = v0;
-            std::swap(self->m_iconBitmaps[curIdx], self->m_iconBitmaps[nextIdx]);
-            std::swap(self->m_accentIconBitmaps[curIdx], self->m_accentIconBitmaps[nextIdx]);
-            if (self->m_selected == idx) self->m_selected = idx + 1;
-            else if (self->m_selected == idx + 1) self->m_selected = idx;
-            self->m_selectionY = self->ItemYCenter(self->m_selected);
-            self->m_selectionTargetY = self->m_selectionY;
+            self->MoveItem(idx, +1);
         }
-        InvalidateRect(hwnd, nullptr, FALSE);
         return 0;
     }
 

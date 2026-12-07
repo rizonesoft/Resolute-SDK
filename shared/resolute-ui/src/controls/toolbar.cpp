@@ -9,6 +9,18 @@ namespace rui {
 
 namespace {
 
+int TooltipPadX(int dpi) { return Dpi::Scale(8, dpi); }
+int TooltipPadY(int dpi) { return Dpi::Scale(4, dpi); }
+
+HFONT CreateTooltipFont(int dpi) {
+    const float basePx = kTypeSizes[static_cast<int>(TypeStyle::Caption)];
+    const int heightPx = -static_cast<int>(std::lround(Dpi::ScaleF(basePx, dpi)));
+    return CreateFontW(
+        heightPx, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
+        DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+        CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_DONTCARE, L"Segoe UI");
+}
+
 LRESULT CALLBACK ToolbarTooltipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (msg == WM_PAINT) {
         PAINTSTRUCT ps{};
@@ -16,20 +28,23 @@ LRESULT CALLBACK ToolbarTooltipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         if (hdc) {
             RECT rc{};
             GetClientRect(hwnd, &rc);
+            int dpi = static_cast<int>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+            if (dpi <= 0) dpi = 96;
             const auto& c = Theme::Colors();
             HBRUSH bgBr = CreateSolidBrush(c.surfaceHigh);
             FillRect(hdc, &rc, bgBr);
             DeleteObject(bgBr);
             SetBkMode(hdc, TRANSPARENT);
             SetTextColor(hdc, c.text);
-            HFONT hFont = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-            HGDIOBJ oldFont = SelectObject(hdc, hFont);
+            HFONT tipFont = CreateTooltipFont(dpi);
+            HGDIOBJ oldFont = SelectObject(hdc, tipFont ? tipFont : GetStockObject(DEFAULT_GUI_FONT));
             wchar_t text[128] = {};
             GetWindowTextW(hwnd, text, static_cast<int>(_countof(text)));
             RECT textRc = rc;
-            InflateRect(&textRc, -6, -2);
+            InflateRect(&textRc, -TooltipPadX(dpi), -TooltipPadY(dpi));
             DrawTextW(hdc, text, -1, &textRc, DT_SINGLELINE | DT_VCENTER | DT_LEFT | DT_NOPREFIX);
             SelectObject(hdc, oldFont);
+            if (tipFont) DeleteObject(tipFont);
         }
         EndPaint(hwnd, &ps);
         return 0;
@@ -362,8 +377,13 @@ void Toolbar::ShowTooltip(int idx) {
     }
     m_activeTooltipText.clear();
     m_tooltipIdx = idx;
-    if (m_tooltipTimer) KillTimer(m_hwnd, m_tooltipTimer);
-    m_tooltipTimer = SetTimer(m_hwnd, 0xAA01, 500, nullptr);
+    if (m_tooltipTimer) {
+        KillTimer(m_hwnd, m_tooltipTimer);
+        m_tooltipTimer = 0;
+    }
+    ++m_tooltipEpoch;
+    const UINT_PTR nextId = static_cast<UINT_PTR>(0xAA01u) + static_cast<UINT_PTR>(m_tooltipEpoch & 0xFFu);
+    m_tooltipTimer = SetTimer(m_hwnd, nextId, 500, nullptr);
 }
 
 void Toolbar::HideTooltip() {
@@ -424,23 +444,29 @@ void Toolbar::DisplayTooltipNow() {
     if (!m_tooltipHwnd || !IsWindow(m_tooltipHwnd)) return;
 
     m_activeTooltipText = tip;
+    SetWindowLongPtrW(m_tooltipHwnd, GWLP_USERDATA, static_cast<LONG_PTR>(m_dpi));
     SetWindowTextW(m_tooltipHwnd, tip);
 
     RECT rc{};
     GetClientRect(m_hwnd, &rc);
     const D2D1_RECT_F itemRc = ItemRect(m_tooltipIdx, static_cast<float>(rc.right));
-    POINT pt{static_cast<LONG>(itemRc.left), static_cast<LONG>(itemRc.bottom + 4.0f)};
+    POINT pt{static_cast<LONG>(itemRc.left), static_cast<LONG>(itemRc.bottom + static_cast<float>(Pad()))};
     ClientToScreen(m_hwnd, &pt);
 
+    const int padX = TooltipPadX(m_dpi);
+    const int padY = TooltipPadY(m_dpi);
+    const int borderPx = 2;  // 1px WS_BORDER on each edge
     SIZE textSz{Dpi::Scale(80, m_dpi), Dpi::Scale(22, m_dpi)};
     if (HDC hdc = GetDC(m_tooltipHwnd)) {
-        HGDIOBJ oldFont = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+        HFONT tipFont = CreateTooltipFont(m_dpi);
+        HGDIOBJ oldFont = SelectObject(hdc, tipFont ? tipFont : GetStockObject(DEFAULT_GUI_FONT));
         SIZE measured{};
         if (GetTextExtentPoint32W(hdc, tip, static_cast<int>(wcslen(tip)), &measured)) {
-            textSz.cx = measured.cx + Dpi::Scale(14, m_dpi);
-            textSz.cy = measured.cy + Dpi::Scale(8, m_dpi);
+            textSz.cx = measured.cx + 2 * padX + borderPx;
+            textSz.cy = measured.cy + 2 * padY + borderPx;
         }
         SelectObject(hdc, oldFont);
+        if (tipFont) DeleteObject(tipFont);
         ReleaseDC(m_tooltipHwnd, hdc);
     }
 
@@ -1017,7 +1043,7 @@ LRESULT CALLBACK Toolbar::ToolbarProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
         return 0;
 
     case WM_TIMER:
-        if (wp == 0xAA01 && self->m_tooltipIdx >= 0) {
+        if (self->m_tooltipTimer != 0 && wp == self->m_tooltipTimer && self->m_tooltipIdx >= 0) {
             KillTimer(hwnd, self->m_tooltipTimer);
             self->m_tooltipTimer = 0;
             self->DisplayTooltipNow();
