@@ -3049,10 +3049,11 @@ def _is_func_body_open_brace(tokens: list[tuple[str, str, int]], brace_idx: int)
     header = tokens[start + 1 : brace_idx]
     if not header:
         return False
-    # Reject container declarations (namespace/class/struct/union/enum/extern "C") and initializer assignments.
+    # Reject initializer assignments (`int x = { ... }`) at depth 0, while allowing
+    # `extern "C"` linkage and elaborated return types (`struct Foo f() {`).
     p_depth = 0
     a_depth = 0
-    for tk, tx, _ in header:
+    for tk, _, _ in header:
         if tk == "l_paren":
             p_depth += 1
         elif tk == "r_paren":
@@ -3061,18 +3062,25 @@ def _is_func_body_open_brace(tokens: list[tuple[str, str, int]], brace_idx: int)
             a_depth += 1
         elif tk == "greater":
             a_depth = max(0, a_depth - 1)
-        elif p_depth == 0 and a_depth == 0:
-            if tk == "equal":
-                return False
-            if tk == "raw_identifier" and tx in ("namespace", "class", "struct", "union", "enum", "extern"):
-                return False
-    # A function/method header has a parameter list '(...)' whose '(' is not a control-statement keyword.
+        elif p_depth == 0 and a_depth == 0 and tk == "equal":
+            return False
+    # A function/method header has a parameter list '(...)' outside attributes/templates
+    # whose '(' is not preceded by a control-statement or type-attribute keyword.
+    _NON_FUNC_PAREN_KEYWORDS = {
+        "if", "for", "while", "switch", "catch",
+        "__declspec", "__attribute__", "alignas", "decltype", "static_assert",
+    }
+    sq_depth = 0
     for hi, (tk, _, _) in enumerate(header):
-        if tk == "l_paren":
+        if tk == "l_square":
+            sq_depth += 1
+        elif tk == "r_square":
+            sq_depth = max(0, sq_depth - 1)
+        elif sq_depth == 0 and tk == "l_paren":
             before_k = header[hi - 1][0] if hi > 0 else ""
             before_t = header[hi - 1][1] if hi > 0 else ""
-            if before_k == "raw_identifier" and before_t in ("if", "for", "while", "switch", "catch"):
-                return False
+            if before_k == "raw_identifier" and before_t in _NON_FUNC_PAREN_KEYWORDS:
+                continue
             return True
     return False
 
@@ -5840,7 +5848,7 @@ def self_test() -> int:
                 '#include <fstream>\n'
                 '#include <windows.h>\n'
                 'struct Loc { const wchar_t* Get(const wchar_t*, const wchar_t*) { return L""; } };\n'
-                'auto isLngFilter(const std::filesystem::path& path) -> bool {\n'
+                'extern "C" auto isLngFilter(const std::filesystem::path& path) -> bool {\n'
                 '    const wchar_t* title = L"TrailingReturnDebug";\n'
                 '    (void)title;\n'
                 '    return path.extension() == L".lng";\n'
