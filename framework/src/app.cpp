@@ -102,6 +102,7 @@ Application::~Application() {
     if (!m_shutDown && !m_steps.empty()) {
         PerformShutdown(ShutdownReason::ForcedClose);
     }
+    StopLogWorker();
 }
 
 void Application::RecordStep(LifecycleStep step) {
@@ -209,6 +210,46 @@ void Application::StopMemoryTrimTimer() {
         KillTimer(m_mainWindow, kMemoryTrimTimerId);
     }
     m_memoryTrimTimerActive = false;
+}
+
+void Application::EnqueueActionLog(
+    std::wstring action, std::wstring target, LogLevel level, std::wstring detail) {
+    if (!m_logger) return;
+    std::lock_guard<std::mutex> lock(m_logQueueMutex);
+    if (m_logWorkerStop) return;
+    if (!m_logWorker.joinable()) {
+        m_logWorker = std::thread([this]() {
+            for (;;) {
+                PendingActionLog item;
+                {
+                    std::unique_lock<std::mutex> qlock(m_logQueueMutex);
+                    m_logQueueCv.wait(qlock, [this]() { return m_logWorkerStop || !m_logQueue.empty(); });
+                    if (m_logQueue.empty()) {
+                        if (m_logWorkerStop) break;
+                        continue;
+                    }
+                    item = std::move(m_logQueue.front());
+                    m_logQueue.pop_front();
+                }
+                if (m_logger) {
+                    (void)m_logger->LogAction(item.action, item.target, item.level, item.detail);
+                }
+            }
+        });
+    }
+    m_logQueue.push_back(PendingActionLog{std::move(action), std::move(target), level, std::move(detail)});
+    m_logQueueCv.notify_one();
+}
+
+void Application::StopLogWorker() {
+    {
+        std::lock_guard<std::mutex> lock(m_logQueueMutex);
+        m_logWorkerStop = true;
+    }
+    m_logQueueCv.notify_all();
+    if (m_logWorker.joinable()) {
+        m_logWorker.join();
+    }
 }
 
 int Application::DefaultRunMessageLoop(HWND hwnd) const {
@@ -413,6 +454,7 @@ void Application::FinishShutdown(ShutdownReason reason) {
     m_shutdownReason = reason;
 
     StopMemoryTrimTimer();
+    StopLogWorker();
 
     if (m_loggingReady) {
         RecordStep(LifecycleStep::FlushLog);
@@ -460,7 +502,7 @@ bool Application::HandleTimerMessage(Application* app, WPARAM timerId) {
     }
     const bool trimmed = EvaluateMemoryTrimOnce(app->m_memoryTrimConfig, app->m_hooks.memoryTrimHooks);
     if (trimmed && app->m_logger) {
-        (void)app->m_logger->LogAction(
+        app->EnqueueActionLog(
             L"memory-trim",
             app->m_descriptor.shortName,
             LogLevel::Information,

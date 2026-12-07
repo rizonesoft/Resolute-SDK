@@ -6,6 +6,7 @@
 #include <windows.h>
 
 #include <cstdint>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <mutex>
@@ -46,6 +47,7 @@ struct LogDirectoryResolution {
 
 [[nodiscard]] LogDirectoryResolution ResolveLogDirectory(
     const ToolDescriptor& desc, const SettingsResolution& settingsResolution);
+[[nodiscard]] std::filesystem::path ResolveLogDirectory(const SettingsResolution& settingsResolution);
 
 struct LogEntry {
     LogLevel level = LogLevel::Information;
@@ -94,6 +96,8 @@ struct LogIoHooks {
     std::function<bool(HANDLE handle, DWORD& winErr)> flushHandle;
     std::function<void(HANDLE handle)> closeHandle;
     std::function<bool(const std::filesystem::path& path, DWORD& winErr)> deleteFile;
+    std::function<bool(const std::filesystem::path& dir, std::vector<std::filesystem::path>& outFiles, DWORD& winErr)>
+        listDir;
     std::function<SYSTEMTIME()> nowLocalTime;
 };
 
@@ -175,7 +179,10 @@ private:
         bool countErrorLevel,
         std::vector<LogEvent>& outEvents);
     bool IsOwnedLogFileName(std::wstring_view filename) const;
-    void NotifySubscribers(const std::vector<LogEvent>& events);
+    void QueueEventsLocked(std::vector<LogEvent>&& events);
+    void DrainNotifications();
+    void RollbackUnflushedWriteLocked(uint64_t preWriteSize);
+    void ReconcileEntriesFromDiskLocked(uint64_t maxBytes = UINT64_MAX);
     void RecordWriteFailureLocked(DWORD winErr, std::vector<LogEvent>& outEvents);
     void RecordRecoveryLocked(std::vector<LogEvent>& outEvents);
     SYSTEMTIME NowLocalTimeLocked() const;
@@ -188,6 +195,7 @@ private:
 
     mutable std::mutex m_mutex;
     HANDLE m_handle = INVALID_HANDLE_VALUE;
+    bool m_initialized = false;
     bool m_enabled = true;
     uint64_t m_maxStorageBytes = kDefaultMaxStorageBytes;
     bool m_writeFailed = false;
@@ -195,6 +203,8 @@ private:
     std::wstring m_lastWriteErrorReason;
     size_t m_errorCount = 0;
     std::vector<LogEntry> m_entries;
+    std::deque<LogEvent> m_pendingEvents;
+    bool m_dispatching = false;
     size_t m_nextSubscriberToken = 1;
     std::vector<std::pair<size_t, LogSubscriber>> m_subscribers;
 };

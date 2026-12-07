@@ -2426,25 +2426,65 @@ def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tupl
         scanned_files.append(f)
         tokens = _tokenize_cpp_with_clang(f, clang_exe, keep_strings=True)
         rel_posix = f.relative_to(root).as_posix()
-        file_open_lines: list[int] = []
-        has_dot_log_literal = False
+
+        def _extract_call_args(start_idx: int, open_tok: str, close_tok: str) -> list[tuple[str, str, int]]:
+            args_out: list[tuple[str, str, int]] = []
+            depth = 0
+            for j in range(start_idx, len(tokens)):
+                tk, tx, ln = tokens[j]
+                if tk == open_tok:
+                    depth += 1
+                    if depth == 1:
+                        continue
+                elif tk == close_tok:
+                    depth -= 1
+                    if depth == 0:
+                        break
+                if depth >= 1:
+                    args_out.append((tk, tx, ln))
+            return args_out
+
+        def _is_log_path_literal(tok_kind: str, tok_text: str) -> bool:
+            if not tok_kind.endswith("string_literal"):
+                return False
+            low = tok_text.lower()
+            return ".log" in low and "*.log" not in low
+
         for idx, (kind, text, lineno) in enumerate(tokens):
-            if kind in ("string_literal", "wide_string_literal", "utf8_string_literal") and ".log" in text.lower():
-                has_dot_log_literal = True
-                continue
             if kind != "raw_identifier":
                 continue
             nxt_kind, nxt_text, _ = tokens[idx + 1] if idx + 1 < len(tokens) else ("", "", 0)
-            if text in _C04_FILE_OPEN_IDENTIFIERS and nxt_kind in ("l_paren", "raw_identifier"):
-                file_open_lines.append(lineno)
+            if text in _C04_FILE_OPEN_IDENTIFIERS:
+                arg_tokens: list[tuple[str, str, int]] = []
+                if nxt_kind == "l_paren":
+                    arg_tokens = _extract_call_args(idx + 1, "l_paren", "r_paren")
+                elif text in ("ofstream", "wofstream") and nxt_kind == "raw_identifier":
+                    k2 = tokens[idx + 2][0] if idx + 2 < len(tokens) else ""
+                    if k2 == "l_paren":
+                        arg_tokens = _extract_call_args(idx + 2, "l_paren", "r_paren")
+                    elif k2 == "l_brace":
+                        arg_tokens = _extract_call_args(idx + 2, "l_brace", "r_brace")
+                if arg_tokens and any(_is_log_path_literal(ak, ax) for ak, ax, _ in arg_tokens):
+                    arg_idents = {ax for ak, ax, _ in arg_tokens if ak == "raw_identifier"}
+                    arg_strings = [ax.strip('LuU8"') for ak, ax, _ in arg_tokens if ak.endswith("string_literal")]
+                    is_read_only = False
+                    if text.startswith("CreateFile"):
+                        if "GENERIC_READ" in arg_idents and not (
+                            {"GENERIC_WRITE", "FILE_APPEND_DATA", "FILE_WRITE_DATA", "GENERIC_ALL"} & arg_idents
+                        ):
+                            is_read_only = True
+                    elif text in ("fopen", "_wfopen", "fopen_s", "_wfopen_s") and len(arg_strings) >= 2:
+                        mode_s = arg_strings[-1].lower()
+                        if mode_s and all(c in "rbt" for c in mode_s) and "r" in mode_s:
+                            is_read_only = True
+                    if not is_read_only:
+                        _add_hit(f"private .log file open/append call at {rel_posix}:{lineno}")
             if nxt_kind == "l_paren" and text in _C04_FUNC_DEFINITIONS:
                 ast_header_candidates.add(f)
             if nxt_kind == "raw_identifier":
                 type_label = _C04_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
                     _add_hit(f"{type_label} at {rel_posix}:{lineno}")
-        if has_dot_log_literal and file_open_lines:
-            _add_hit(f"private .log file open/append call at {rel_posix}:{file_open_lines[0]}")
 
     if hits:
         return "FAIL", "; ".join(hits[:6])
@@ -2518,12 +2558,18 @@ def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tupl
 
 
 _C05_ACTION_LINE_RE = re.compile(
-    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} : .*?\baction=([^\s;]+)\s+target=([^\s;]+)"
+    r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} : '
+    r'(?:(?:Success|Warning|Error|Finished): )?'
+    r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)"(?: \| .*)?$'
 )
 
 
+def _unescape_c05_field(raw: str) -> str:
+    return re.sub(r'\\(.)', r'\1', raw)
+
+
 def _parse_c05_action_counts(log_path: Path) -> tuple[dict[tuple[str, str], int] | None, str]:
-    """Read an on-disk log file and count exact (action, target) pairs from timestamped lines."""
+    """Read an on-disk log file and count exact (action, target) pairs from anchored LogAction lines."""
     if not log_path.is_file():
         return None, f"log file does not exist: {log_path}"
     try:
@@ -2534,7 +2580,7 @@ def _parse_c05_action_counts(log_path: Path) -> tuple[dict[tuple[str, str], int]
     for line in text.splitlines():
         m = _C05_ACTION_LINE_RE.match(line.strip())
         if m:
-            pair = (m.group(1), m.group(2))
+            pair = (_unescape_c05_field(m.group(1)), _unescape_c05_field(m.group(2)))
             counts[pair] = counts.get(pair, 0) + 1
     return counts, ""
 
@@ -4464,9 +4510,15 @@ def self_test() -> int:
         scratch.append(tmp)
         src = tmp / "extensions" / "SampleTool" / "src"
         src.mkdir(parents=True)
-        # 1. Clean tool using shared framework logger passes C04.
+        # 1. Clean tool with unrelated *.log filter and CreateFileW config read passes C04.
         (src / "main.cpp").write_text(
-            "int RunTool() { return 0; }\n",
+            'void* CreateFileW(const wchar_t*, unsigned);\n'
+            'const unsigned GENERIC_READ = 1;\n'
+            'int RunTool() {\n'
+            '    const wchar_t* filter = L"*.log";\n'
+            '    void* h = CreateFileW(L"config.dat", GENERIC_READ);\n'
+            '    return (filter && h) ? 0 : 1;\n'
+            '}\n',
             encoding="utf-8",
         )
         v, d = eval_logging_absent(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, {})
@@ -4483,19 +4535,21 @@ def self_test() -> int:
 
         # 3. Direct .log file append call fails C04.
         (src / "bad_append.cpp").write_text(
-            'void f() { void* p = (void*)CreateFileW(L"tool.log"); (void)p; }\n',
+            'void* CreateFileW(const wchar_t*, unsigned);\n'
+            'const unsigned FILE_APPEND_DATA = 4;\n'
+            'void f() { void* p = CreateFileW(L"tool.log", FILE_APPEND_DATA); (void)p; }\n',
             encoding="utf-8",
         )
         v_app, d_app = eval_logging_absent(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, {})
         assert v_app == "FAIL" and ".log file open/append" in d_app, (v_app, d_app)
         (src / "bad_append.cpp").unlink()
 
-        # 4. C05 positive: 2 driven actions match 2 exact on-disk lines 1:1.
+        # 4. C05 positive: 2 driven actions (including Windows path with spaces) match 2 anchored lines 1:1.
         log_file = tmp / "Logs" / "SampleTool.log"
         log_file.parent.mkdir(parents=True)
         log_file.write_text(
-            "2026-12-07 09:15:02 : action=reset-winsock target=network-stack; ok\n"
-            "2026-12-07 09:15:03 : Success: action=flush-dns target=resolver-cache; ok\n",
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | ok\n'
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" | ok\n',
             encoding="utf-8",
         )
         ok_res = {
@@ -4503,7 +4557,7 @@ def self_test() -> int:
                 "SampleTool": {
                     "log_path": "Logs/SampleTool.log",
                     "driven_actions": [
-                        {"action": "reset-winsock", "target": "network-stack"},
+                        {"action": "scan", "target": r"C:\Program Files\App"},
                         {"action": "flush-dns", "target": "resolver-cache"},
                     ],
                 }
@@ -4512,10 +4566,19 @@ def self_test() -> int:
         v5, d5 = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
         assert v5 == "PASS", (v5, d5)
 
+        # 4b. C05 negative: diagnostic text echoing ACTION/TARGET MUST NOT spoof a missing LogAction.
+        log_file.write_text(
+            '2026-12-07 09:15:02 : diagnostic echoed ACTION="scan" TARGET="C:\\\\Program Files\\\\App"\n'
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" | ok\n',
+            encoding="utf-8",
+        )
+        v5_spoof, d5_spoof = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
+        assert v5_spoof == "FAIL" and "expected 1, found 0" in d5_spoof, (v5_spoof, d5_spoof)
+
         # 5. C05 negative: 1 missing + 1 duplicate MUST FAIL (counts cannot cancel out).
         log_file.write_text(
-            "2026-12-07 09:15:02 : action=reset-winsock target=network-stack; first\n"
-            "2026-12-07 09:15:03 : action=reset-winsock target=network-stack; duplicate\n",
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | first\n'
+            '2026-12-07 09:15:03 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | duplicate\n',
             encoding="utf-8",
         )
         v5_dup, d5_dup = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)

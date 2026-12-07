@@ -6,10 +6,14 @@
 
 #include <windows.h>
 
+#include <condition_variable>
+#include <deque>
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace rui::fw {
@@ -144,15 +148,29 @@ private:
     bool DefaultInitLogging();
     PersistResult DefaultPersistConfiguration();
     void StartMemoryTrimTimer();
+    void EnqueueActionLog(std::wstring action, std::wstring target, LogLevel level, std::wstring detail);
+    void StopLogWorker();
     int DefaultRunMessageLoop(HWND hwnd) const;
     void PerformShutdown(ShutdownReason reason);
     void FinishShutdown(ShutdownReason reason);
+
+    struct PendingActionLog {
+        std::wstring action;
+        std::wstring target;
+        LogLevel level = LogLevel::Information;
+        std::wstring detail;
+    };
 
     ToolDescriptor m_descriptor;
     AppHooks m_hooks;
     AppPaths m_paths;
     std::unique_ptr<Settings> m_settings;
     std::unique_ptr<Logger> m_logger;
+    std::mutex m_logQueueMutex;
+    std::condition_variable m_logQueueCv;
+    std::deque<PendingActionLog> m_logQueue;
+    bool m_logWorkerStop = false;
+    std::thread m_logWorker;
     PriorityState m_priorityState;
     MemoryTrimConfig m_memoryTrimConfig;
     bool m_memoryTrimTimerActive = false;

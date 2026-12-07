@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cwctype>
+#include <fstream>
 #include <system_error>
 #include <utility>
 
@@ -55,10 +56,32 @@ bool EqualsIgnoreCase(std::wstring_view a, std::wstring_view b) {
     return true;
 }
 
+std::wstring Utf8ToWide(std::string_view s) {
+    if (s.empty()) return {};
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), out.data(), needed);
+    return out;
+}
+
+std::wstring EscapeQuotedField(std::wstring_view text) {
+    const std::wstring clean = SanitizeSingleLine(text);
+    std::wstring out;
+    out.reserve(clean.size() + 4);
+    for (wchar_t ch : clean) {
+        if (ch == L'\\' || ch == L'"') {
+            out.push_back(L'\\');
+        }
+        out.push_back(ch);
+    }
+    return out;
+}
+
 HANDLE DefaultOpenForAppend(const std::filesystem::path& path, DWORD& winErr) {
     winErr = ERROR_SUCCESS;
     HANDLE h = CreateFileW(
-        path.c_str(), FILE_APPEND_DATA | SYNCHRONIZE,
+        path.c_str(), FILE_APPEND_DATA | FILE_WRITE_DATA | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -176,6 +199,13 @@ LogDirectoryResolution ResolveLogDirectory(
     res.logDir = settingsResolution.dataDir / L"Logs";
     res.activeLogPath = res.logDir / (desc.shortName + L".log");
     return res;
+}
+
+std::filesystem::path ResolveLogDirectory(const SettingsResolution& settingsResolution) {
+    if (!settingsResolution.ok || settingsResolution.dataDir.empty()) {
+        return {};
+    }
+    return settingsResolution.dataDir / L"Logs";
 }
 
 Logger::Logger(
@@ -307,6 +337,60 @@ bool Logger::RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& o
     return true;
 }
 
+void Logger::RollbackUnflushedWriteLocked(uint64_t preWriteSize) {
+    if (m_handle != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER pos{};
+        pos.QuadPart = static_cast<LONGLONG>(preWriteSize);
+        if (SetFilePointerEx(m_handle, pos, nullptr, FILE_BEGIN) && SetEndOfFile(m_handle)) {
+            return;
+        }
+    }
+    CloseLocked();
+    HANDLE truncHandle = CreateFileW(
+        m_resolution.activeLogPath.c_str(), FILE_WRITE_DATA,
+        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (truncHandle != INVALID_HANDLE_VALUE) {
+        LARGE_INTEGER pos{};
+        pos.QuadPart = static_cast<LONGLONG>(preWriteSize);
+        if (SetFilePointerEx(truncHandle, pos, nullptr, FILE_BEGIN)) {
+            (void)SetEndOfFile(truncHandle);
+        }
+        CloseHandle(truncHandle);
+    }
+}
+
+void Logger::ReconcileEntriesFromDiskLocked(uint64_t maxBytes) {
+    std::ifstream in(m_resolution.activeLogPath, std::ios::binary);
+    if (!in.is_open()) return;
+    std::string content;
+    if (maxBytes == UINT64_MAX) {
+        content.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    } else {
+        content.resize(static_cast<size_t>(maxBytes));
+        in.read(content.data(), static_cast<std::streamsize>(maxBytes));
+        content.resize(static_cast<size_t>(in.gcount()));
+    }
+    std::vector<std::wstring> diskLines;
+    size_t pos = 0;
+    while (pos < content.size()) {
+        size_t eol = content.find('\n', pos);
+        if (eol == std::string::npos) eol = content.size();
+        std::string raw = content.substr(pos, eol - pos);
+        if (!raw.empty() && raw.back() == '\r') raw.pop_back();
+        if (!raw.empty()) {
+            diskLines.push_back(Utf8ToWide(raw));
+        }
+        pos = (eol < content.size()) ? (eol + 1) : content.size();
+    }
+    if (diskLines.size() <= m_entries.size()) return;
+    for (size_t i = m_entries.size(); i < diskLines.size(); ++i) {
+        const auto& line = diskLines[i];
+        std::wstring ts = (line.size() >= 19) ? line.substr(0, 19) : std::wstring{};
+        m_entries.push_back(LogEntry{LogLevel::Information, std::move(ts), line});
+    }
+}
+
 bool Logger::WriteSingleLineLocked(
     LogLevel level,
     std::wstring_view message,
@@ -324,6 +408,7 @@ bool Logger::WriteSingleLineLocked(
         return false;
     }
 
+    const uint64_t preWriteSize = QueryActiveFileSizeLocked();
     DWORD writeErr = ERROR_SUCCESS;
     const bool wrote = m_ioHooks.writeBytes ? m_ioHooks.writeBytes(m_handle, payload, writeErr)
                                             : DefaultWriteBytes(m_handle, payload, writeErr);
@@ -338,11 +423,16 @@ bool Logger::WriteSingleLineLocked(
     const bool flushed = m_ioHooks.flushHandle ? m_ioHooks.flushHandle(m_handle, flushErr)
                                                : DefaultFlushHandle(m_handle, flushErr);
     if (!flushed) {
+        // Roll back the unflushed bytes so disk and Entries() never diverge.
+        RollbackUnflushedWriteLocked(preWriteSize);
         CloseLocked();
         RecordWriteFailureLocked(flushErr, outEvents);
         return false;
     }
 
+    if (m_writeFailed) {
+        ReconcileEntriesFromDiskLocked(preWriteSize);
+    }
     RecordRecoveryLocked(outEvents);
 
     if (countErrorLevel && level == LogLevel::Error) {
@@ -359,21 +449,34 @@ bool Logger::WriteSingleLineLocked(
     return true;
 }
 
-void Logger::NotifySubscribers(const std::vector<LogEvent>& events) {
-    if (events.empty()) return;
-    std::vector<LogSubscriber> subs;
-    {
-        std::lock_guard<std::mutex> lock(m_mutex);
+void Logger::QueueEventsLocked(std::vector<LogEvent>&& events) {
+    for (auto& ev : events) {
+        m_pendingEvents.push_back(std::move(ev));
+    }
+    events.clear();
+}
+
+void Logger::DrainNotifications() {
+    std::unique_lock<std::mutex> lock(m_mutex);
+    if (m_dispatching) {
+        return;
+    }
+    m_dispatching = true;
+    while (!m_pendingEvents.empty()) {
+        LogEvent ev = std::move(m_pendingEvents.front());
+        m_pendingEvents.pop_front();
+        std::vector<LogSubscriber> subs;
         subs.reserve(m_subscribers.size());
         for (const auto& [tok, fn] : m_subscribers) {
             if (fn) subs.push_back(fn);
         }
-    }
-    for (const auto& ev : events) {
+        lock.unlock();
         for (const auto& fn : subs) {
             fn(ev);
         }
+        lock.lock();
     }
+    m_dispatching = false;
 }
 
 void Logger::ApplySettings(const Settings& settings) {
@@ -385,14 +488,24 @@ void Logger::ApplySettings(const Settings& settings) {
 }
 
 void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
-    std::vector<LogEvent> events;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        std::vector<LogEvent> events;
+        const bool wasInitialized = m_initialized;
         const bool wasEnabled = m_enabled;
+        m_initialized = true;
         m_maxStorageBytes = (maxStorageBytes > 0) ? maxStorageBytes : kDefaultMaxStorageBytes;
 
-        if (wasEnabled && !enabled) {
-            // Turning logging off writes one final line saying logging was turned off, then stops.
+        if (!wasInitialized) {
+            // Startup configuration load: apply saved state without writing a live-toggle notice.
+            m_enabled = enabled;
+            if (!m_enabled) {
+                CloseLocked();
+            } else if (m_handle != INVALID_HANDLE_VALUE && QueryActiveFileSizeLocked() > m_maxStorageBytes) {
+                (void)ForceRotateLocked(events);
+            }
+        } else if (wasEnabled && !enabled) {
+            // Live toggle off writes one final line saying logging was turned off, then stops.
             (void)WriteSingleLineLocked(LogLevel::Information, L"Logging turned off.", false, events);
             CloseLocked();
             m_enabled = false;
@@ -412,15 +525,17 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
                 (void)ForceRotateLocked(events);
             }
         }
+        QueueEventsLocked(std::move(events));
     }
-    NotifySubscribers(events);
+    DrainNotifications();
 }
 
 bool Logger::Open() {
-    std::vector<LogEvent> events;
     bool ok = true;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        std::vector<LogEvent> events;
+        m_initialized = true;
         if (!m_enabled) return true;
         if (!EnsureOpenLocked()) {
             RecordWriteFailureLocked(m_lastWriteError, events);
@@ -428,8 +543,9 @@ bool Logger::Open() {
         } else {
             RecordRecoveryLocked(events);
         }
+        QueueEventsLocked(std::move(events));
     }
-    NotifySubscribers(events);
+    DrainNotifications();
     return ok;
 }
 
@@ -439,11 +555,11 @@ void Logger::Close() {
 }
 
 bool Logger::Write(LogLevel level, std::wstring_view message) {
-    std::vector<LogEvent> events;
     bool allOk = true;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_enabled) return true;
+        std::vector<LogEvent> events;
 
         // Split multiline messages into non-empty lines (matching AutoIt _Logging_EditWrite).
         size_t pos = 0;
@@ -465,8 +581,9 @@ bool Logger::Write(LogLevel level, std::wstring_view message) {
         if (!wroteAny && !message.empty()) {
             allOk = WriteSingleLineLocked(level, message, true, events);
         }
+        QueueEventsLocked(std::move(events));
     }
-    NotifySubscribers(events);
+    DrainNotifications();
     return allOk;
 }
 
@@ -475,36 +592,38 @@ bool Logger::LogAction(
     std::wstring_view target,
     LogLevel level,
     std::wstring_view detail) {
-    std::wstring msg = L"action=" + SanitizeSingleLine(action) + L" target=" + SanitizeSingleLine(target);
+    std::wstring msg = L"ACTION=\"" + EscapeQuotedField(action) + L"\" TARGET=\"" + EscapeQuotedField(target) + L"\"";
     if (!detail.empty()) {
-        msg.append(L"; ");
+        msg.append(L" | ");
         msg.append(SanitizeSingleLine(detail));
     }
-    std::vector<LogEvent> events;
     bool ok = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_enabled) return true;
+        std::vector<LogEvent> events;
         ok = WriteSingleLineLocked(level, msg, true, events);
+        QueueEventsLocked(std::move(events));
     }
-    NotifySubscribers(events);
+    DrainNotifications();
     return ok;
 }
 
 bool Logger::Flush() {
-    std::vector<LogEvent> events;
     bool ok = true;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (m_handle == INVALID_HANDLE_VALUE) return true;
+        std::vector<LogEvent> events;
         DWORD err = ERROR_SUCCESS;
         ok = m_ioHooks.flushHandle ? m_ioHooks.flushHandle(m_handle, err) : DefaultFlushHandle(m_handle, err);
         if (!ok) {
             CloseLocked();
             RecordWriteFailureLocked(err, events);
         }
+        QueueEventsLocked(std::move(events));
     }
-    NotifySubscribers(events);
+    DrainNotifications();
     return ok;
 }
 
@@ -529,25 +648,66 @@ bool Logger::IsOwnedLogFileName(std::wstring_view filename) const {
 
 ClearLogResult Logger::ClearLog() {
     ClearLogResult res{};
-    std::vector<LogEvent> events;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
+        std::vector<LogEvent> events;
         CloseLocked();
 
         std::vector<std::filesystem::path> ownedFiles;
-        std::error_code ec;
-        if (std::filesystem::is_directory(m_resolution.logDir, ec)) {
-            for (const auto& entry : std::filesystem::directory_iterator(m_resolution.logDir, ec)) {
-                if (ec) break;
-                if (!entry.is_regular_file(ec)) continue;
-                const auto name = entry.path().filename().wstring();
-                if (IsOwnedLogFileName(name)) {
-                    ownedFiles.push_back(entry.path());
+        DWORD listErr = ERROR_SUCCESS;
+        bool listFailed = false;
+        if (m_ioHooks.listDir) {
+            std::vector<std::filesystem::path> allFiles;
+            if (!m_ioHooks.listDir(m_resolution.logDir, allFiles, listErr)) {
+                if (listErr != ERROR_FILE_NOT_FOUND && listErr != ERROR_PATH_NOT_FOUND) {
+                    listFailed = true;
+                }
+            } else {
+                for (const auto& p : allFiles) {
+                    if (IsOwnedLogFileName(p.filename().wstring())) {
+                        ownedFiles.push_back(p);
+                    }
+                }
+            }
+        } else {
+            std::error_code dirEc;
+            const bool isDir = std::filesystem::is_directory(m_resolution.logDir, dirEc);
+            if (dirEc) {
+                const DWORD errCode = static_cast<DWORD>(dirEc.value());
+                if (errCode != ERROR_FILE_NOT_FOUND && errCode != ERROR_PATH_NOT_FOUND) {
+                    listFailed = true;
+                    listErr = errCode;
+                }
+            } else if (isDir) {
+                std::error_code itEc;
+                std::filesystem::directory_iterator it(m_resolution.logDir, itEc);
+                if (itEc) {
+                    listFailed = true;
+                    listErr = static_cast<DWORD>(itEc.value());
+                } else {
+                    for (; !itEc && it != std::filesystem::directory_iterator(); it.increment(itEc)) {
+                        std::error_code regEc;
+                        if (!it->is_regular_file(regEc) || regEc) continue;
+                        const auto name = it->path().filename().wstring();
+                        if (IsOwnedLogFileName(name)) {
+                            ownedFiles.push_back(it->path());
+                        }
+                    }
+                    if (itEc) {
+                        listFailed = true;
+                        listErr = static_cast<DWORD>(itEc.value());
+                    }
                 }
             }
         }
 
-        if (ownedFiles.empty()) {
+        if (listFailed) {
+            res.status = ClearLogStatus::PartiallyCleared;
+            res.failedCount = 1;
+            res.firstFailedFile = m_resolution.logDir.filename().wstring();
+            res.winError = listErr;
+            res.errorReason = FormatWindowsError(listErr);
+        } else if (ownedFiles.empty()) {
             res.status = ClearLogStatus::NothingToClear;
         } else {
             bool activeFileDeleted = false;
@@ -589,7 +749,7 @@ ClearLogResult Logger::ClearLog() {
         clearEv.detail = res.errorReason;
         events.push_back(std::move(clearEv));
 
-        if (m_enabled && res.status != ClearLogStatus::NothingToClear) {
+        if (m_enabled && !listFailed && res.status != ClearLogStatus::NothingToClear) {
             if (EnsureOpenLocked()) {
                 res.reopenedAfterClear = WriteSingleLineLocked(
                     LogLevel::Information, L"Log cleared.", false, events);
@@ -598,17 +758,18 @@ ClearLogResult Logger::ClearLog() {
                 RecordWriteFailureLocked(m_lastWriteError, events);
             }
         }
+        QueueEventsLocked(std::move(events));
     }
-    NotifySubscribers(events);
+    DrainNotifications();
     return res;
 }
 
 bool Logger::TryAgain() {
-    std::vector<LogEvent> events;
     bool ok = false;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_enabled) return true;
+        std::vector<LogEvent> events;
         CloseLocked();
         if (!EnsureOpenLocked()) {
             RecordWriteFailureLocked(m_lastWriteError, events);
@@ -622,12 +783,14 @@ bool Logger::TryAgain() {
                 RecordWriteFailureLocked(flushErr, events);
                 ok = false;
             } else {
+                ReconcileEntriesFromDiskLocked();
                 RecordRecoveryLocked(events);
                 ok = true;
             }
         }
+        QueueEventsLocked(std::move(events));
     }
-    NotifySubscribers(events);
+    DrainNotifications();
     return ok;
 }
 

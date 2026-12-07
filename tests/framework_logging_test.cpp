@@ -146,6 +146,7 @@ TEST_CASE("Framework logging: ResolveLogDirectory covers installed and portable 
     REQUIRE(pLog.mode == rui::fw::SettingsMode::Portable);
     REQUIRE(pLog.logDir == exeDir / L"Logs");
     REQUIRE(pLog.activeLogPath == exeDir / L"Logs" / L"NetRepair.log");
+    REQUIRE(rui::fw::ResolveLogDirectory(portableRes) == exeDir / L"Logs");
     REQUIRE_FALSE(fs::exists(pLog.logDir));
 
     rui::fw::SettingsResolution installedRes;
@@ -157,6 +158,7 @@ TEST_CASE("Framework logging: ResolveLogDirectory covers installed and portable 
     REQUIRE(iLog.mode == rui::fw::SettingsMode::Installed);
     REQUIRE(iLog.logDir == localAppData / L"Rizonesoft" / L"NetRepair" / L"Logs");
     REQUIRE(iLog.activeLogPath == localAppData / L"Rizonesoft" / L"NetRepair" / L"Logs" / L"NetRepair.log");
+    REQUIRE(rui::fw::ResolveLogDirectory(installedRes) == localAppData / L"Rizonesoft" / L"NetRepair" / L"Logs");
 }
 
 TEST_CASE("Framework logging: all five levels match committed AutoIt fixture, pack seam, and level-only ErrorCount",
@@ -220,8 +222,7 @@ TEST_CASE("Framework logging: LogAction and child-process TerminateProcess prove
 
     size_t matched = 0;
     for (const auto& line : lines) {
-        if (line.find("action=reset-winsock") != std::string::npos &&
-            line.find("target=network-stack") != std::string::npos) {
+        if (line.find("ACTION=\"reset-winsock\" TARGET=\"network-stack\"") != std::string::npos) {
             ++matched;
         }
     }
@@ -359,6 +360,19 @@ TEST_CASE("Framework logging: ClearLog removes only own files, handles locked fi
 
     const auto nothingClear = logger.ClearLog();
     REQUIRE(nothingClear.status == rui::fw::ClearLogStatus::NothingToClear);
+
+    // Inaccessible directory must report PartiallyCleared with error code, never NothingToClear.
+    rui::fw::LogIoHooks denyHooks;
+    denyHooks.listDir = [](const fs::path&, std::vector<fs::path>&, DWORD& err) {
+        err = ERROR_ACCESS_DENIED;
+        return false;
+    };
+    rui::fw::Logger deniedLogger(MakeTool(L"SampleTool"), res, denyHooks);
+    const auto deniedClear = deniedLogger.ClearLog();
+    REQUIRE(deniedClear.status == rui::fw::ClearLogStatus::PartiallyCleared);
+    REQUIRE(deniedClear.failedCount == 1);
+    REQUIRE(deniedClear.winError == ERROR_ACCESS_DENIED);
+    REQUIRE_FALSE(deniedClear.errorReason.empty());
 }
 
 TEST_CASE("Framework logging: write/flush failure emits RecordingStopped, maintains disk parity, and TryAgain recovers",
@@ -418,12 +432,13 @@ TEST_CASE("Framework logging: write/flush failure emits RecordingStopped, mainta
     REQUIRE_FALSE(logger.TryAgain());
     REQUIRE(logger.IsWriteFailed());
 
-    // Restore flush + open: TryAgain succeeds and emits RecordingRecovered.
+    // Restore flush + open: TryAgain succeeds, emits RecordingRecovered, and disk matches Entries() 1:1.
     failFlush.store(false);
     failOpen.store(false);
     REQUIRE(logger.TryAgain());
     REQUIRE_FALSE(logger.IsWriteFailed());
     REQUIRE(events.back() == rui::fw::LogEventKind::RecordingRecovered);
+    REQUIRE(ReadLines(logger.ActiveLogPath()).size() == logger.Entries().size());
 
     // Also prove recovery on next ordinary Write without calling TryAgain.
     failFlush.store(true);
@@ -435,59 +450,149 @@ TEST_CASE("Framework logging: write/flush failure emits RecordingStopped, mainta
     REQUIRE(events.size() >= 2);
     REQUIRE(events[events.size() - 2] == rui::fw::LogEventKind::RecordingRecovered);
     REQUIRE(events.back() == rui::fw::LogEventKind::LineCommitted);
+    REQUIRE(ReadLines(logger.ActiveLogPath()).size() == logger.Entries().size());
+
+    // Re-entrant subscriber ordering: if subscriber 1 logs B while handling A, subscriber 2 sees A then B.
+    std::vector<std::wstring> sub2Order;
+    bool triggeredReentrant = false;
+    const auto tok1 = logger.Subscribe([&](const rui::fw::LogEvent& ev) {
+        if (ev.kind == rui::fw::LogEventKind::LineCommitted && !triggeredReentrant &&
+            ev.entry.line.find(L"OrderA") != std::wstring::npos) {
+            triggeredReentrant = true;
+            (void)logger.Write(rui::fw::LogLevel::Information, L"OrderB");
+        }
+    });
+    const auto tok2 = logger.Subscribe([&](const rui::fw::LogEvent& ev) {
+        if (ev.kind == rui::fw::LogEventKind::LineCommitted) {
+            sub2Order.push_back(ev.entry.line);
+        }
+    });
+    REQUIRE(logger.Write(rui::fw::LogLevel::Information, L"OrderA"));
+    logger.Unsubscribe(tok1);
+    logger.Unsubscribe(tok2);
+    REQUIRE(sub2Order.size() == 2);
+    REQUIRE(sub2Order[0].find(L"OrderA") != std::wstring::npos);
+    REQUIRE(sub2Order[1].find(L"OrderB") != std::wstring::npos);
 }
 
-TEST_CASE("Framework logging: delayed flush on worker thread keeps UI message pump responsive", "[framework]") {
+TEST_CASE("Framework logging: delayed flush on production Application WM_TIMER keeps UI message pump responsive",
+          "[framework]") {
     ScopedTempDir tmp;
-    rui::fw::SettingsResolution res;
-    res.ok = true;
-    res.mode = rui::fw::SettingsMode::Portable;
-    res.dataDir = tmp.Path();
+    {
+        std::ofstream out(tmp.Path() / L"SampleTool.ini", std::ios::binary);
+        out << "[SampleTool]\r\nLoggingEnabled=1\r\nReduceMemory=1\r\nReduceEveryMill=20\r\nMinSysMemoryPerc=1\r\n";
+    }
 
     std::atomic<bool> flushEntered{false};
     std::atomic<bool> flushCompleted{false};
-    rui::fw::LogIoHooks hooks;
-    hooks.flushHandle = [&](HANDLE h, DWORD& winErr) -> bool {
-        flushEntered.store(true);
-        Sleep(120);
+    std::atomic<int> trimCalls{0};
+    int pumpedDuringFlush = 0;
+
+    rui::fw::Application* appPtr = nullptr;
+    HWND hwnd = nullptr;
+
+    rui::fw::AppHooks hooks;
+    hooks.settingsEnv = {
+        .executableDir = tmp.Path(),
+        .localAppDataDir = tmp.Path(),
+        .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
+    };
+    hooks.memoryTrimHooks.queryMemoryLoad = [](uint32_t& out) -> bool {
+        out = 95;
+        return true;
+    };
+    hooks.memoryTrimHooks.trimWorkingSet = [&]() -> bool { return trimCalls.fetch_add(1) == 0; };
+    hooks.logIoHooks.flushHandle = [&](HANDLE h, DWORD& winErr) -> bool {
+        if (trimCalls.load() > 0 && !flushEntered.exchange(true)) {
+            Sleep(120);
+            const BOOL ok = FlushFileBuffers(h);
+            winErr = ok ? ERROR_SUCCESS : GetLastError();
+            flushCompleted.store(true);
+            return ok != FALSE;
+        }
         const BOOL ok = FlushFileBuffers(h);
         winErr = ok ? ERROR_SUCCESS : GetLastError();
-        flushCompleted.store(true);
         return ok != FALSE;
     };
+    hooks.constructMainWindow = [&](const rui::fw::ToolDescriptor&, const rui::fw::AppPaths&) -> HWND {
+        hwnd = CreateWindowExW(
+            0, L"STATIC", L"App UI Pump Probe", 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr),
+            nullptr);
+        return hwnd;
+    };
+    hooks.runMessageLoop = [&](HWND w) -> int {
+        // Trigger production WM_TIMER memory-trim handler on the UI thread; it must return immediately.
+        const auto t0 = std::chrono::steady_clock::now();
+        bool handled = false;
+        rui::fw::Application::HandleSessionMessage(
+            appPtr, WM_TIMER, rui::fw::Application::kMemoryTrimTimerId, 0, handled);
+        const auto dtMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - t0)
+                              .count();
+        REQUIRE(handled);
+        REQUIRE(dtMs < 80);
 
-    rui::fw::Logger logger(MakeTool(), res, hooks);
-    REQUIRE(logger.Open());
-
-    HWND hwnd = CreateWindowExW(
-        0, L"STATIC", L"UI Pump Probe", 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr, GetModuleHandleW(nullptr), nullptr);
-    REQUIRE(hwnd != nullptr);
-
-    std::atomic<bool> workerDone{false};
-    bool writeResult = false;
-    std::thread worker([&]() {
-        writeResult = logger.LogAction(L"repair", L"dns-cache", rui::fw::LogLevel::Success, L"flushed off UI thread");
-        workerDone.store(true);
-    });
-
-    // Pump messages on the UI thread while the worker is blocked inside FlushFileBuffers.
-    int pumped = 0;
-    while (!workerDone.load()) {
-        PostMessageW(hwnd, WM_APP + 1, 0, 0);
-        MSG msg{};
-        if (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) {
-            DispatchMessageW(&msg);
-            ++pumped;
+        // Pump real messages while the background worker is blocked in the 120 ms flush.
+        while (!flushCompleted.load()) {
+            PostMessageW(w, WM_APP + 2, 0, 0);
+            MSG msg{};
+            if (PeekMessageW(&msg, w, 0, 0, PM_REMOVE)) {
+                DispatchMessageW(&msg);
+                ++pumpedDuringFlush;
+            }
+            Sleep(5);
         }
-        Sleep(5);
-    }
-    worker.join();
-    DestroyWindow(hwnd);
+        return 0;
+    };
+    hooks.releaseResources = [&](rui::fw::ShutdownReason) {
+        if (hwnd) {
+            DestroyWindow(hwnd);
+            hwnd = nullptr;
+        }
+    };
 
-    REQUIRE(writeResult);
+    rui::fw::Application app(MakeTool(), std::move(hooks));
+    appPtr = &app;
+    REQUIRE(app.Run() == 0);
     REQUIRE(flushEntered.load());
     REQUIRE(flushCompleted.load());
-    REQUIRE(pumped >= 5);
+    REQUIRE(pumpedDuringFlush >= 5);
+
+    const auto lines = ReadLines(tmp.Path() / L"Logs" / L"SampleTool.log");
+    size_t trimActionLines = 0;
+    for (const auto& line : lines) {
+        if (line.find("ACTION=\"memory-trim\" TARGET=\"SampleTool\"") != std::string::npos) {
+            ++trimActionLines;
+        }
+    }
+    REQUIRE(trimActionLines == 1);
+}
+
+TEST_CASE("Framework logging: launching twice with LoggingEnabled=0 creates no log file and writes no toggle notice",
+          "[framework]") {
+    ScopedTempDir tmp;
+    {
+        std::ofstream out(tmp.Path() / L"SampleTool.ini", std::ios::binary);
+        out << "[SampleTool]\r\nLoggingEnabled=0\r\n";
+    }
+    for (int run = 0; run < 2; ++run) {
+        rui::fw::AppHooks hooks;
+        hooks.settingsEnv = {
+            .executableDir = tmp.Path(),
+            .localAppDataDir = tmp.Path(),
+            .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
+        };
+        hooks.constructMainWindow = [](const rui::fw::ToolDescriptor&, const rui::fw::AppPaths&) -> HWND {
+            return reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
+        };
+        hooks.runMessageLoop = [](HWND) -> int { return 0; };
+        hooks.releaseResources = [](rui::fw::ShutdownReason) {};
+        rui::fw::Application app(MakeTool(), std::move(hooks));
+        REQUIRE(app.Run() == 0);
+        REQUIRE(app.AppLogger() != nullptr);
+        REQUIRE_FALSE(app.AppLogger()->IsEnabled());
+    }
+    REQUIRE_FALSE(fs::exists(tmp.Path() / L"Logs" / L"SampleTool.log"));
 }
 
 TEST_CASE("Framework logging: Application default lifecycle delivers s2 startup logs once and flushes on shutdown",
