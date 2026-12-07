@@ -632,8 +632,8 @@ TEST_CASE("Application default lifecycle loads/saves settings, hands off startup
         std::vector<std::wstring> startupLogs;
         bool initLoggingDone = false;
         bool logsDeliveredAfterInitLogging = true;
-        uint32_t simulatedLoad = 80;  // at threshold -> must NOT trim
-        int trimCount = 0;
+        std::atomic<uint32_t> simulatedLoad{80};  // at threshold -> must NOT trim
+        std::atomic<int> trimCount{0};
 
         rui::fw::AppHooks hooks{};
         hooks.settingsEnv = {

@@ -204,6 +204,8 @@ private:
     bool m_initialized = false;
     bool m_enabled = true;
     bool m_sessionHeaderCommitted = false;
+    bool m_sessionDiskStartCaptured = false;
+    uint64_t m_sessionDiskStartOffset = 0;
     uint64_t m_maxStorageBytes = kDefaultMaxStorageBytes;
     bool m_writeFailed = false;
     DWORD m_lastWriteError = ERROR_SUCCESS;

@@ -352,6 +352,86 @@ TEST_CASE("Framework logging: LogAction and child-process TerminateProcess prove
     REQUIRE(recLines[2] == "2026-12-07 09:15:02 : OK ACTION=\"op2\" TARGET=\"T\" SESSION=\"sess-recover\" LEVEL=\"Success\"");
 }
 
+TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain parity, and throwing subscriber safety", "[framework]") {
+    // 1. Partial write failure rolls back to preWriteSize (no truncated fragment left on disk).
+    ScopedTempDir tmp;
+    rui::fw::SettingsResolution res;
+    res.ok = true;
+    res.mode = rui::fw::SettingsMode::Portable;
+    res.dataDir = tmp.Path();
+
+    // Seed one historical line from an earlier launch before constructing Logger.
+    fs::create_directories(tmp.Path() / L"Logs");
+    {
+        std::ofstream hist(tmp.Path() / L"Logs" / L"SampleTool.log", std::ios::binary | std::ios::trunc);
+        hist << "2026-12-06 08:00:00 : Yesterday line\r\n";
+    }
+
+    bool failPartialWrite = false;
+    rui::fw::LogIoHooks hooks;
+    hooks.nowLocalTime = []() { return FixedTime(2); };
+    hooks.writeBytes = [&](HANDLE h, const std::string& bytes, DWORD& err) -> bool {
+        if (failPartialWrite) {
+            // Simulate chunk 1 succeeding partially, then chunk 2 failing with ERROR_DISK_FULL.
+            DWORD written = 0;
+            const DWORD half = static_cast<DWORD>(bytes.size() / 2);
+            (void)WriteFile(h, bytes.data(), half, &written, nullptr);
+            err = ERROR_DISK_FULL;
+            return false;
+        }
+        DWORD written = 0;
+        if (!WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr) ||
+            written != bytes.size()) {
+            err = GetLastError();
+            return false;
+        }
+        return true;
+    };
+
+    rui::fw::Logger logger(MakeTool(), res, std::move(hooks));
+    REQUIRE(logger.Open());
+    REQUIRE(logger.Write(rui::fw::LogLevel::Warning, L"Today warning"));
+    REQUIRE(logger.Entries().size() == 1);
+
+    // Partial write failure must roll back the partial chunk so disk stays clean.
+    failPartialWrite = true;
+    REQUIRE_FALSE(logger.Write(rui::fw::LogLevel::Error, L"Truncated error"));
+    REQUIRE(logger.IsWriteFailed());
+    failPartialWrite = false;
+
+    // TryAgain() on a file with a historical line must NOT duplicate "Today warning".
+    REQUIRE(logger.TryAgain());
+    REQUIRE_FALSE(logger.IsWriteFailed());
+    REQUIRE(logger.Entries().size() == 1);
+    REQUIRE(logger.Entries()[0].level == rui::fw::LogLevel::Warning);
+    REQUIRE(logger.Write(rui::fw::LogLevel::Success, L"After recovery"));
+    logger.Close();
+
+    const auto diskLines = ReadLines(tmp.Path() / L"Logs" / L"SampleTool.log");
+    REQUIRE(diskLines.size() == 3);
+    REQUIRE(diskLines[0] == "2026-12-06 08:00:00 : Yesterday line");
+    REQUIRE(diskLines[1] == "2026-12-07 09:15:02 : Warning: Today warning");
+    REQUIRE(diskLines[2] == "2026-12-07 09:15:02 : Success: After recovery");
+
+    // 2. A throwing subscriber must NOT leave m_dispatching permanently stuck.
+    bool secondSubscriberCalled = false;
+    REQUIRE(logger.Open());
+    const size_t badTok = logger.Subscribe([](const rui::fw::LogEvent&) {
+        throw std::runtime_error("subscriber boom");
+    });
+    REQUIRE_THROWS_AS(logger.Write(rui::fw::LogLevel::Information, L"Triggers throw"), std::runtime_error);
+    logger.Unsubscribe(badTok);
+    const size_t goodTok = logger.Subscribe([&](const rui::fw::LogEvent& ev) {
+        if (ev.kind == rui::fw::LogEventKind::LineCommitted) {
+            secondSubscriberCalled = true;
+        }
+    });
+    REQUIRE(logger.Write(rui::fw::LogLevel::Information, L"Delivered after throw"));
+    logger.Unsubscribe(goodTok);
+    logger.Close();
+    REQUIRE(secondSubscriberCalled);
+}
+
 TEST_CASE("Framework logging: s2 settings live toggle, rotation, and restart read-back", "[framework]") {
     ScopedTempDir tmp;
     rui::fw::SettingsEnvironment env{
@@ -655,8 +735,10 @@ TEST_CASE("Framework logging: delayed flush on production Application WM_TIMER k
         REQUIRE(handled);
         REQUIRE(dtMs < 80);
 
-        // Pump real messages while the background worker is blocked in the 120 ms flush.
-        while (!flushCompleted.load()) {
+        // Pump real messages while the background worker is blocked in the 120 ms flush,
+        // bounded by a 5-second deadline so a regression fails cleanly instead of hanging.
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!flushCompleted.load() && std::chrono::steady_clock::now() < deadline) {
             PostMessageW(w, WM_APP + 2, 0, 0);
             MSG msg{};
             if (PeekMessageW(&msg, w, 0, 0, PM_REMOVE)) {
@@ -665,6 +747,7 @@ TEST_CASE("Framework logging: delayed flush on production Application WM_TIMER k
             }
             Sleep(5);
         }
+        REQUIRE(flushCompleted.load());
         return 0;
     };
     hooks.releaseResources = [&](rui::fw::ShutdownReason) {

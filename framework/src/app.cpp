@@ -213,34 +213,53 @@ void Application::StopMemoryTrimTimer() {
         KillTimer(m_mainWindow, kMemoryTrimTimerId);
     }
     m_memoryTrimTimerActive = false;
+    std::unique_lock<std::mutex> lock(m_logQueueMutex);
+    m_trimPending = false;
+    m_logQueueCv.wait(lock, [this]() { return !m_trimRunning; });
 }
 
-void Application::EnqueueActionLog(
-    std::wstring action, std::wstring target, LogLevel level, std::wstring detail) {
-    if (!m_logger) return;
+void Application::ScheduleMemoryTrim(MemoryTrimConfig cfg) {
     std::lock_guard<std::mutex> lock(m_logQueueMutex);
     if (m_logWorkerStop) return;
     if (!m_logWorker.joinable()) {
         m_logWorker = std::thread([this]() {
             for (;;) {
-                PendingActionLog item;
+                MemoryTrimConfig runCfg{};
                 {
                     std::unique_lock<std::mutex> qlock(m_logQueueMutex);
-                    m_logQueueCv.wait(qlock, [this]() { return m_logWorkerStop || !m_logQueue.empty(); });
-                    if (m_logQueue.empty()) {
+                    m_logQueueCv.wait(qlock, [this]() { return m_logWorkerStop || m_trimPending; });
+                    if (!m_trimPending) {
                         if (m_logWorkerStop) break;
                         continue;
                     }
-                    item = std::move(m_logQueue.front());
-                    m_logQueue.pop_front();
+                    runCfg = m_pendingTrimCfg;
+                    m_trimPending = false;
+                    m_trimRunning = true;
                 }
-                if (m_logger) {
-                    (void)m_logger->LogAction(item.action, item.target, item.level, item.detail);
+                try {
+                    const bool trimmed = EvaluateMemoryTrimOnce(runCfg, m_hooks.memoryTrimHooks);
+                    if (trimmed && m_logger) {
+                        (void)m_logger->LogAction(
+                            L"memory-trim",
+                            m_descriptor.shortName,
+                            LogLevel::Information,
+                            L"Automatic working-set trim");
+                    }
+                } catch (...) {
+                    // Never allow a throwing subscriber or hook on the worker thread to terminate the process.
                 }
+                {
+                    std::lock_guard<std::mutex> qlock(m_logQueueMutex);
+                    m_trimRunning = false;
+                }
+                m_logQueueCv.notify_all();
             }
         });
     }
-    m_logQueue.push_back(PendingActionLog{std::move(action), std::move(target), level, std::move(detail)});
+    // Coalesce repeated timer ticks to at most one pending automatic trim+log operation so
+    // sustained storage latency can never accumulate an unbounded backlog.
+    m_pendingTrimCfg = cfg;
+    m_trimPending = true;
     m_logQueueCv.notify_one();
 }
 
@@ -456,7 +475,10 @@ void Application::FinishShutdown(ShutdownReason reason) {
     m_shutDown = true;
     m_shutdownReason = reason;
 
-    StopMemoryTrimTimer();
+    if (m_memoryTrimTimerActive && m_mainWindow && IsWindow(m_mainWindow)) {
+        KillTimer(m_mainWindow, kMemoryTrimTimerId);
+    }
+    m_memoryTrimTimerActive = false;
     StopLogWorker();
 
     if (m_loggingReady) {
@@ -503,14 +525,7 @@ bool Application::HandleTimerMessage(Application* app, WPARAM timerId) {
     if (app->m_shutDown || !app->m_memoryTrimTimerActive || !app->m_memoryTrimConfig.reduceMemory) {
         return true;
     }
-    const bool trimmed = EvaluateMemoryTrimOnce(app->m_memoryTrimConfig, app->m_hooks.memoryTrimHooks);
-    if (trimmed && app->m_logger) {
-        app->EnqueueActionLog(
-            L"memory-trim",
-            app->m_descriptor.shortName,
-            LogLevel::Information,
-            L"Automatic working-set trim");
-    }
+    app->ScheduleMemoryTrim(app->m_memoryTrimConfig);
     return true;
 }
 

@@ -148,18 +148,11 @@ private:
     bool DefaultInitLogging();
     PersistResult DefaultPersistConfiguration();
     void StartMemoryTrimTimer();
-    void EnqueueActionLog(std::wstring action, std::wstring target, LogLevel level, std::wstring detail);
+    void ScheduleMemoryTrim(MemoryTrimConfig cfg);
     void StopLogWorker();
     int DefaultRunMessageLoop(HWND hwnd) const;
     void PerformShutdown(ShutdownReason reason);
     void FinishShutdown(ShutdownReason reason);
-
-    struct PendingActionLog {
-        std::wstring action;
-        std::wstring target;
-        LogLevel level = LogLevel::Information;
-        std::wstring detail;
-    };
 
     ToolDescriptor m_descriptor;
     AppHooks m_hooks;
@@ -168,7 +161,9 @@ private:
     std::unique_ptr<Logger> m_logger;
     std::mutex m_logQueueMutex;
     std::condition_variable m_logQueueCv;
-    std::deque<PendingActionLog> m_logQueue;
+    bool m_trimPending = false;
+    bool m_trimRunning = false;
+    MemoryTrimConfig m_pendingTrimCfg;
     bool m_logWorkerStop = false;
     std::thread m_logWorker;
     PriorityState m_priorityState;

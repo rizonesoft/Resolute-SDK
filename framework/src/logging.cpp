@@ -335,6 +335,10 @@ bool Logger::EnsureOpenLocked() {
         return false;
     }
     m_handle = h;
+    if (!m_sessionDiskStartCaptured) {
+        m_sessionDiskStartOffset = QueryActiveFileSizeLocked();
+        m_sessionDiskStartCaptured = true;
+    }
     return true;
 }
 
@@ -353,6 +357,7 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
     }
     m_entries.clear();
     m_sessionHeaderCommitted = false;
+    m_sessionDiskStartOffset = 0;
     if (!EnsureOpenLocked()) {
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
         return false;
@@ -397,15 +402,38 @@ void Logger::RollbackUnflushedWriteLocked(uint64_t preWriteSize) {
     }
 }
 
+static LogLevel InferRecoveredLogLevel(std::wstring_view line, const LogPrefixLookup& lookup) {
+    if (line.find(L"LEVEL=\"Error\"") != std::wstring_view::npos) return LogLevel::Error;
+    if (line.find(L"LEVEL=\"Warning\"") != std::wstring_view::npos) return LogLevel::Warning;
+    if (line.find(L"LEVEL=\"Success\"") != std::wstring_view::npos) return LogLevel::Success;
+    if (line.find(L"LEVEL=\"Finished\"") != std::wstring_view::npos) return LogLevel::Finished;
+    if (line.find(L"LEVEL=\"Information\"") != std::wstring_view::npos) return LogLevel::Information;
+    if (line.size() <= 22) return LogLevel::Information;
+    const std::wstring_view body = line.substr(22);
+    for (LogLevel lvl : {LogLevel::Error, LogLevel::Warning, LogLevel::Success, LogLevel::Finished}) {
+        std::wstring pref;
+        if (lookup) pref = lookup(lvl);
+        if (pref.empty()) pref = DefaultLogLevelPrefix(lvl);
+        if (!pref.empty() && body.starts_with(pref) &&
+            (body.size() == pref.size() || body[pref.size()] == L' ')) {
+            return lvl;
+        }
+    }
+    return LogLevel::Information;
+}
+
 void Logger::ReconcileEntriesFromDiskLocked(uint64_t maxBytes) {
     std::ifstream in(m_resolution.activeLogPath, std::ios::binary);
     if (!in.is_open()) return;
-    std::string content;
-    if (maxBytes == UINT64_MAX) {
-        content.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    } else {
-        content.resize(static_cast<size_t>(maxBytes));
-        in.read(content.data(), static_cast<std::streamsize>(maxBytes));
+    in.seekg(0, std::ios::end);
+    const auto fileEnd = static_cast<uint64_t>(in.tellg());
+    const uint64_t endPos = (maxBytes == UINT64_MAX) ? fileEnd : std::min<uint64_t>(maxBytes, fileEnd);
+    const uint64_t startPos = std::min<uint64_t>(m_sessionDiskStartOffset, endPos);
+    in.seekg(static_cast<std::streamoff>(startPos), std::ios::beg);
+    const size_t toRead = static_cast<size_t>(endPos - startPos);
+    std::string content(toRead, '\0');
+    if (toRead > 0) {
+        in.read(content.data(), static_cast<std::streamsize>(toRead));
         content.resize(static_cast<size_t>(in.gcount()));
     }
     std::vector<std::wstring> diskLines;
@@ -424,7 +452,8 @@ void Logger::ReconcileEntriesFromDiskLocked(uint64_t maxBytes) {
     for (size_t i = m_entries.size(); i < diskLines.size(); ++i) {
         const auto& line = diskLines[i];
         std::wstring ts = (line.size() >= 19) ? line.substr(0, 19) : std::wstring{};
-        m_entries.push_back(LogEntry{LogLevel::Information, std::move(ts), line});
+        const LogLevel lvl = InferRecoveredLogLevel(line, m_prefixLookup);
+        m_entries.push_back(LogEntry{lvl, std::move(ts), line});
     }
 }
 
@@ -465,6 +494,9 @@ bool Logger::WriteSingleLineLocked(
     const bool wrote = m_ioHooks.writeBytes ? m_ioHooks.writeBytes(m_handle, payload, writeErr)
                                             : DefaultWriteBytes(m_handle, payload, writeErr);
     if (!wrote) {
+        // Roll back any partial chunk written before failure so the active file never holds a
+        // truncated record fragment.
+        RollbackUnflushedWriteLocked(preWriteSize);
         CloseLocked();
         RecordWriteFailureLocked(writeErr, outEvents);
         return false;
@@ -517,6 +549,16 @@ void Logger::DrainNotifications() {
         return;
     }
     m_dispatching = true;
+    struct DispatchGuard {
+        std::unique_lock<std::mutex>& lk;
+        bool& flag;
+        ~DispatchGuard() {
+            if (!lk.owns_lock()) {
+                lk.lock();
+            }
+            flag = false;
+        }
+    } guard{lock, m_dispatching};
     while (!m_pendingEvents.empty()) {
         LogEvent ev = std::move(m_pendingEvents.front());
         m_pendingEvents.pop_front();
@@ -531,7 +573,6 @@ void Logger::DrainNotifications() {
         }
         lock.lock();
     }
-    m_dispatching = false;
 }
 
 void Logger::ApplySettings(const Settings& settings) {
@@ -851,6 +892,7 @@ ClearLogResult Logger::ClearLog() {
             if (activeFileDeleted) {
                 m_entries.clear();
                 m_sessionHeaderCommitted = false;
+                m_sessionDiskStartOffset = 0;
             }
         }
 

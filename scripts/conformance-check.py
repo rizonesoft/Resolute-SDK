@@ -2450,6 +2450,27 @@ def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tupl
             low = tok_text.lower()
             return ".log" in low and "*.log" not in low
 
+        # Collect identifiers initialized or assigned from a .log path literal in this file
+        # (e.g. `const char* path = "diagnostics.log"; std::ofstream out(path);`) so private
+        # log writers that pass a path variable instead of an inline literal are caught too.
+        log_path_vars: set[str] = set()
+        for idx, (kind, text, _) in enumerate(tokens):
+            if kind != "raw_identifier":
+                continue
+            nxt_k = tokens[idx + 1][0] if idx + 1 < len(tokens) else ""
+            if nxt_k == "equal":
+                # Scan up to ';' or end of statement for any .log literal.
+                j = idx + 2
+                while j < len(tokens) and tokens[j][0] != "semi":
+                    if _is_log_path_literal(tokens[j][0], tokens[j][1]):
+                        log_path_vars.add(text)
+                        break
+                    j += 1
+            elif nxt_k in ("l_paren", "l_brace"):
+                init_toks = _extract_call_args(idx + 1, nxt_k, "r_paren" if nxt_k == "l_paren" else "r_brace")
+                if any(_is_log_path_literal(ak, ax) for ak, ax, _ in init_toks):
+                    log_path_vars.add(text)
+
         for idx, (kind, text, lineno) in enumerate(tokens):
             if kind != "raw_identifier":
                 continue
@@ -2464,7 +2485,11 @@ def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tupl
                         arg_tokens = _extract_call_args(idx + 2, "l_paren", "r_paren")
                     elif k2 == "l_brace":
                         arg_tokens = _extract_call_args(idx + 2, "l_brace", "r_brace")
-                if arg_tokens and any(_is_log_path_literal(ak, ax) for ak, ax, _ in arg_tokens):
+                has_log_arg = any(
+                    _is_log_path_literal(ak, ax) or (ak == "raw_identifier" and ax in log_path_vars)
+                    for ak, ax, _ in arg_tokens
+                )
+                if arg_tokens and has_log_arg:
                     arg_idents = {ax for ak, ax, _ in arg_tokens if ak == "raw_identifier"}
                     arg_strings = [ax.strip('LuU8"') for ak, ax, _ in arg_tokens if ak.endswith("string_literal")]
                     is_read_only = False
@@ -4837,6 +4862,20 @@ def self_test() -> int:
         )
         v, d = eval_logging_absent(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, {})
         assert v == "PASS", (v, d)
+
+        # 1b. Private log writer opening a .log path held in a variable inside an ordinary function -> FAIL.
+        (src / "private_var_log.cpp").write_text(
+            '#include <fstream>\n'
+            'void SaveDiagnostics(const char* msg) {\n'
+            '    const char* path = "diagnostics.log";\n'
+            '    std::ofstream out(path);\n'
+            '    out << msg;\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        v_var, d_var = eval_logging_absent(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, {})
+        assert v_var == "FAIL" and "private .log" in d_var, (v_var, d_var)
+        (src / "private_var_log.cpp").unlink()
 
         # 2. Private WriteLogLine definition fails C04.
         (src / "bad_log.cpp").write_text(
