@@ -167,11 +167,11 @@ Records baseline startup time, large-list frame cost, and working set; completes
 
 1. Record startup, large-list frame cost, and working-set baselines, complete resource pooling, scoped invalidation, static caching, GPU target verification, and async responsiveness proof, and re-verify all committed goldens. Done when: before/after numbers are recorded and all render goldens pass unchanged.
 
-- [ ] Measure and record startup time, large-list frame cost, and working set baselines, complete brush and text-format pooling across remaining controls, scope repaints to dirty regions, and cache static control content. Done when: before/after allocation and frame-cost numbers are recorded and verified in `tests/design_system_test.cpp`. Cheaper substitute: optimizing without baseline/after measurements.
+- [ ] Measure and record named-machine baselines (startup time, large-list frame cost, working set), then record per-change before/after measurements for brush/text-format pooling (allocation count per frame), static bitmap caching (large-list frame cost), and dirty-region scoped repaints (explicitly measuring single-row hover invalidation to prove hovering one row repaints only that row's dirty region rather than the entire list). Done when: named-machine baselines, pooling counts, static-cache frame cost, and single-row hover invalidation measurements are recorded and verified in `tests/design_system_test.cpp`. Cheaper substitute: improving aggregate frame cost via pooling while single-row hover still invalidates the whole control.
 - [ ] Verify GPU-backed render target creation at runtime (documenting software fallback), prove a long fixture operation leaves the UI thread responsive, and prove zero unintended pixel regressions against committed `tests/golden/*.png`. Done when: GPU check, responsiveness test, and Debug/Release `ctest -L render` pass.
 - [ ] Commit: `design: meet the performance floor`
 
-**Test checkpoint:** Debug and Release `ctest -L ui` and `-L render` (golden overrides unset) pass with before/after performance measurements recorded.
+**Test checkpoint:** Debug and Release `ctest -L ui` and `-L render` (golden overrides unset) pass with named-machine baselines, per-change pooling/caching measurements, and measured single-row hover invalidation recorded.
 
 ## 7. Text Presentation and Machine Values
 
@@ -212,10 +212,10 @@ Extends `PopupMenu` (separators, disabled items with reason tooltips, right-alig
 1. Extend `PopupMenu` and implement `MenuBar` with full keyboard navigation, disabled-item reason tooltips, and UIA roles in `shared/resolute-ui/`. Done when: 100/150% DPI Light/Dark captures, keyboard navigation, disabled-reason tooltip, and UIA role tests pass.
 
 - [ ] Extend `rui::PopupMenu` with separators, disabled items carrying reason tooltips, and right-aligned accelerator text, and add `rui::MenuBar` (`shared/resolute-ui/include/resolute/controls/menubar.h`, `src/controls/menubar.cpp`). Done when: 100% and 150% DPI Light/Dark captures render cleanly in `tests/design_system_test.cpp`. Cheaper substitute: standard unthemed Win32 menu bar.
-- [ ] Implement full keyboard navigation (Alt/F10 focus, Left/Right neighbour menu switching, arrow focus onto disabled items displaying their reason tooltip without invoking, Escape dismissal) and UIA `MenuBar`/`MenuItem` providers exposing name, access key, accelerator, and enabled state. Done when: keyboard and UIA tests pass plus `design-lint.py` and `tidy-ratchet.py`.
+- [ ] Implement full keyboard navigation with driven per-key focused-item read-back: Alt/F10 focus, Up/Down, Home/End, Right to open a submenu, Left to return to the parent menu, Left/Right switching between top-level menu titles while open, arrow focus onto disabled items displaying their reason tooltip without invoking, Escape dismissing one submenu level at a time, and Enter/mnemonic activation; expose UIA `MenuBar`/`MenuItem` providers with name, access key, accelerator, and enabled state. Done when: the full driven key sequence with focused-item read-back and UIA assertions pass plus `design-lint.py` and `tidy-ratchet.py`.
 - [ ] Commit: `ui: menu bar and the complete popup menu`
 
-**Test checkpoint:** Debug and Release `ctest -L ui` and `-L render` pass `MenuBar`/`PopupMenu` keyboard, disabled-reason tooltip, UIA role, and 100/150% DPI capture tests plus `design-lint.py` and `tidy-ratchet.py`.
+**Test checkpoint:** Debug and Release `ctest -L ui` and `-L render` pass `MenuBar`/`PopupMenu` per-key focused-item read-back (Alt/F10, Up/Down, Home/End, Right submenu open, Left return, Escape one level at a time, disabled-reason tooltip), UIA role, and 100/150% DPI capture tests plus `design-lint.py` and `tidy-ratchet.py`.
 
 ## 9. Form Controls: Button, Checkbox, Input, and Combo
 
