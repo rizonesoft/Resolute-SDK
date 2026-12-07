@@ -40,7 +40,7 @@ title: "TODO-01 -- Framework Core"
 
 | Order | Section | Deliverable | Depends On | Status |
 | ----- | ------- | ----------- | ---------- | ------ |
-| 1 | §1 | Application shell, lifecycle, and ToolDescriptor | -- | [ ] |
+| 1 | §1 | Application shell, lifecycle, and ToolDescriptor | -- | [x] |
 | 2 | §2 | Settings: one writer, one path | §1 | [ ] |
 | 3 | §3 | Logging and the log surface | §1 | [ ] |
 | 4 | §4 | Localization and the pack loader | §2 | [ ] |
@@ -74,6 +74,9 @@ Defines the `framework/` library layout (`ResoluteFramework_static`), `ToolDescr
 - [x] Commit: `framework: application shell, lifecycle, and ToolDescriptor`
 
 **Test checkpoint:** `ctest --preset debug -L framework --no-tests=error` and `--preset release -L framework --no-tests=error` pass, proving lifecycle order, forced-close persist, and no-splash/no-Donate startup.
+
+> **Verified:** 2026-12-07 | §1 | ebd927cec016f47eaaef723a30a9e7b43bb14129
+> **Review:** `docs/reviews/d05-t01-s1.json`
 
 ## 2. Settings: One Writer, One Path
 

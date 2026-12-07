@@ -65,7 +65,7 @@ Sections: 26 | Checklist items: 107
 | [x]    | D02 T01 §1  | Framework Plan Authored From Resolute's Domain 01 | none                          | 7     |
 | [x]    | D02 T01 §3  | Reference-Data Tooling Moved From Resolute        | windows-host                  | 5     |
 | [x]    | D02 T01 §4  | AutoIt Framework Reference Named                  | none                          | 4     |
-| [ ]    | D05 T01 §1  | Application Shell, Lifecycle, and ToolDescriptor  | windows-host                  | 6     |
+| [x]    | D05 T01 §1  | Application Shell, Lifecycle, and ToolDescriptor  | windows-host                  | 6     |
 | [ ]    | D05 T01 §2  | Settings: One Writer, One Path                    | windows-host                  | 6     |
 | [ ]    | D05 T01 §3  | Logging and the Log Surface                       | windows-host                  | 5     |
 | [ ]    | D05 T01 §4  | Localization and the Pack Loader                  | windows-host                  | 5     |
@@ -158,6 +158,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 29/110 verified sections, 9 ready to run now.
+Progress: 30/110 verified sections, 11 ready to run now.
 
 Checklist: 151/560 items completed (includes Commit items).
