@@ -2569,19 +2569,30 @@ def _unescape_c05_field(raw: str) -> str:
 
 
 def _parse_c05_action_counts(log_path: Path) -> tuple[dict[tuple[str, str], int] | None, str]:
-    """Read an on-disk log file and count exact (action, target) pairs from anchored LogAction lines."""
+    """Read the active log file and any rotated `<stem>.<digits>.log` siblings in the same
+    directory, counting exact `(action, target)` pairs from anchored LogAction lines."""
     if not log_path.is_file():
         return None, f"log file does not exist: {log_path}"
+    stem = log_path.stem
+    rotated_re = re.compile(rf"^{re.escape(stem)}\.\d+\.log$", re.IGNORECASE)
+    files_to_read: list[Path] = [log_path]
     try:
-        text = log_path.read_text(encoding="utf-8", errors="replace")
+        for sibling in sorted(log_path.parent.iterdir()):
+            if sibling.is_file() and sibling != log_path and rotated_re.match(sibling.name):
+                files_to_read.append(sibling)
     except OSError as exc:
-        return None, f"could not read log file {log_path}: {exc}"
+        return None, f"could not list log directory {log_path.parent}: {exc}"
     counts: dict[tuple[str, str], int] = {}
-    for line in text.splitlines():
-        m = _C05_ACTION_LINE_RE.match(line.strip())
-        if m:
-            pair = (_unescape_c05_field(m.group(1)), _unescape_c05_field(m.group(2)))
-            counts[pair] = counts.get(pair, 0) + 1
+    for fpath in files_to_read:
+        try:
+            text = fpath.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return None, f"could not read log file {fpath}: {exc}"
+        for line in text.splitlines():
+            m = _C05_ACTION_LINE_RE.match(line.strip())
+            if m:
+                pair = (_unescape_c05_field(m.group(1)), _unescape_c05_field(m.group(2)))
+                counts[pair] = counts.get(pair, 0) + 1
     return counts, ""
 
 
@@ -2613,7 +2624,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         tgt = item.get("target")
         if not isinstance(act, str) or not act.strip() or not isinstance(tgt, str) or not tgt.strip():
             return ("FAIL", f"logging_actions.driven_actions[{idx}] requires non-empty 'action' and 'target'")
-        pair = (act.strip(), tgt.strip())
+        pair = (act, tgt)
         expected[pair] = expected.get(pair, 0) + 1
 
     actual, err = _parse_c05_action_counts(log_path)
@@ -4583,6 +4594,44 @@ def self_test() -> int:
         )
         v5_dup, d5_dup = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
         assert v5_dup == "FAIL" and "expected 1, found 2" in d5_dup and "expected 1, found 0" in d5_dup, (v5_dup, d5_dup)
+
+        # 5b. C05 exact identity: leading-space filename passes verbatim and fails when trimmed.
+        lead_res = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "driven_actions": [{"action": "scan", "target": " Report.txt"}],
+                }
+            }
+        }
+        log_file.write_text('2026-12-07 09:15:02 : ACTION="scan" TARGET=" Report.txt"\n', encoding="utf-8")
+        v5_lead_ok, d5_lead_ok = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, lead_res)
+        assert v5_lead_ok == "PASS", (v5_lead_ok, d5_lead_ok)
+        log_file.write_text('2026-12-07 09:15:02 : ACTION="scan" TARGET="Report.txt"\n', encoding="utf-8")
+        v5_lead_bad, d5_lead_bad = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, lead_res)
+        assert v5_lead_bad == "FAIL", (v5_lead_bad, d5_lead_bad)
+
+        # 5c. C05 rotation-spanning: two actions split across SampleTool.1.log and SampleTool.log pass 1:1,
+        # and removing or duplicating either fails.
+        rot_file = tmp / "Logs" / "SampleTool.1.log"
+        rot_file.write_text(
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | pre-rotate\n',
+            encoding="utf-8",
+        )
+        log_file.write_text(
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" | post-rotate\n',
+            encoding="utf-8",
+        )
+        v5_rot_ok, d5_rot_ok = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
+        assert v5_rot_ok == "PASS", (v5_rot_ok, d5_rot_ok)
+        rot_file.write_text(
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | first\n'
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | dup\n',
+            encoding="utf-8",
+        )
+        v5_rot_dup, d5_rot_dup = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
+        assert v5_rot_dup == "FAIL" and "expected 1, found 2" in d5_rot_dup, (v5_rot_dup, d5_rot_dup)
+        rot_file.unlink()
 
         # 6. C05 negative: missing log file -> clean FAIL.
         log_file.unlink()
