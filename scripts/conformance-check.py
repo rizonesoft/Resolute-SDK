@@ -3203,6 +3203,7 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                 continue
             is_decl = prev_k in ("raw_identifier", "greater", "star", "amp") and prev_t not in (
                 "return", "if", "while", "for", "switch", "catch", "else", "do",
+                "goto", "delete", "throw", "co_return", "co_yield", "case",
             )
             if nxt_k == "equal":
                 tainted = False
@@ -3244,6 +3245,8 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                         tainted = True
                         break
                 lng_scopes[-1][text] = tainted
+            elif nxt_k in ("semi", "comma") and is_decl:
+                lng_scopes[-1][text] = False
 
     if not scanned:
         return ("FAIL", f"no C/C++ source files found under {src_rel}")
@@ -3400,6 +3403,7 @@ def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
                 continue
             is_decl = prev_k in ("raw_identifier", "greater", "star", "amp") and prev_t not in (
                 "return", "if", "while", "for", "switch", "catch", "else", "do",
+                "goto", "delete", "throw", "co_return", "co_yield", "case",
             )
             if nxt_k == "equal":
                 rhs = _collect_rhs(idx + 2)
@@ -3437,6 +3441,8 @@ def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
                         scopes[-1][text] = thit[1]
                     else:
                         scopes[-1][text] = ""
+            elif nxt_k in ("semi", "comma") and is_decl:
+                scopes[-1][text] = ""
 
     if not scanned:
         return ("FAIL", f"no C/C++ source files found under {src_rel}")
@@ -5809,13 +5815,14 @@ def self_test() -> int:
             (bad6_dir / "loader.cpp").write_text(
                 '#include <fstream>\n'
                 '#include <windows.h>\n'
-                'void scanEx() {\n'
-                '    WIN32_FIND_DATAW fd{};\n'
-                '    HANDLE h = FindFirstFileExW(L"Language\\\\*.lng", FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);\n'
-                '    if (h != INVALID_HANDLE_VALUE) {\n'
-                '        std::ifstream in{fd.cFileName};\n'
+                'void scanEx(bool ready) {\n'
+                '    WIN32_FIND_DATAW fd;\n'
+                '    if (ready) {\n'
+                '        HANDLE h = FindFirstFileExW(L"Language\\\\*.lng", FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);\n'
+                '        if (h == INVALID_HANDLE_VALUE) return;\n'
                 '        FindClose(h);\n'
                 '    }\n'
+                '    std::ifstream in{fd.cFileName};\n'
                 '}\n',
                 encoding="utf-8",
             )
