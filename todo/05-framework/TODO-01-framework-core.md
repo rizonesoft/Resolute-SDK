@@ -41,7 +41,7 @@ title: "TODO-01 -- Framework Core"
 | Order | Section | Deliverable | Depends On | Status |
 | ----- | ------- | ----------- | ---------- | ------ |
 | 1 | §1 | Application shell, lifecycle, and ToolDescriptor | -- | [x] |
-| 2 | §2 | Settings: one writer, one path | §1 | [ ] |
+| 2 | §2 | Settings: one writer, one path | §1 | [x] |
 | 3 | §3 | Logging and the log surface | §1 | [ ] |
 | 4 | §4 | Localization and the pack loader | §2 | [ ] |
 | 5 | §5 | Update check and consolidation announcement | §2, §4, D05 T02 §4 | [ ] |
@@ -98,9 +98,12 @@ One INI settings writer (`framework/include/resolute/framework/settings.h`, `fra
 - [x] Fail loud at startup when portable mode resolves in an unwritable directory (naming directory and Windows reason), migrate legacy `<Tool>.lng` settings files to `<Tool>.ini` on first start with one log entry (preserving source on failed migration, preserving newer `.ini` edits on second start with no duplicate log), and wire `Application`'s default lifecycle (`framework/src/app.cpp`) to the shared resolver/store with an explicit `§3` startup-log handoff for mode, path, deciding rule, and migration. Done when: `Application` normal start/save/close/restart, forced-close persistence, unwritable portable startup error, and `.lng` fixture migration pass in `tests/framework_settings_test.cpp`.
 - [x] Apply saved process priority (`ProcessPriority` 0..5 + `SaveRealtime` 0/1, `Normal` default, `High` ceiling when `SaveRealtime=0`, `GetPriorityClass` read-back, retained stored request on refusal, exposing requested and effective classes) and `Application`-owned memory-trim timer (`ReduceMemory`, `ReduceEveryMill=300`, `MinSysMemoryPerc=80`, trimming only above threshold and stopping on disable/shutdown), and record the Local-over-Roaming + INI-over-JSON/TOML/registry/packaged-store rationale (including AutoIt parity, portable placement, human editability, dependency cost, structured-data boundary, and future migration cost) in `docs/layer-plans.md`. Done when: priority/trim timer tests pass and rationale is recorded.
 - [x] Update `docs/conformance-profile.md` owners for `C02`/`C03` to `D05 T01 §2` and implement `C02` (failing on consumer-owned settings calls/types/defs via pinned Clang) and `C03` (failing when a fresh process cannot recover the written `.ini` value or values mismatch) in `scripts/conformance-check.py`. Done when: `C02` and `C03` positive and negative cases pass in `python scripts/conformance-check.py --self-test`.
-- [ ] Commit: `framework: one settings writer and one settings path`
+- [x] Commit: `framework: one settings writer and one settings path`
 
 **Test checkpoint:** `ctest --preset debug -L framework --no-tests=error`, `ctest --preset release -L framework --no-tests=error`, and `python scripts/conformance-check.py --self-test` pass all settings round-trip, AutoIt fixture parity, mode-detection, atomic-write/readback-unconfirmed, migration, `Application` lifecycle, priority/trim timer, and `C02`/`C03` assertions.
+
+> **Verified:** 2026-12-07 | §2 | a4e884d9dba513a507e9a8d88b6498ee96028b59
+> **Review:** `docs/reviews/d05-t01-s2.json`
 
 ## 3. Logging and the Log Surface
 
