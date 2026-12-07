@@ -2712,7 +2712,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         if not isinstance(raw_target_initial, str):
             return ("FAIL", "spec.c05_probe.target_initial must be a string")
         target_initial = raw_target_initial
-        user_target_path.write_text(target_initial, encoding="utf-8")
+        user_target_path.write_bytes(target_initial.encode("utf-8"))
         user_target = str(user_target_path)
         subs = {"dir": str(act_dir), "session": c05_session, "target": user_target, "tool": tool}
 
@@ -2841,10 +2841,10 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         else:
             assert expected_target_state is not None
             try:
-                actual_target_state = user_target_path.read_text(encoding="utf-8", errors="replace")
+                actual_target_bytes = user_target_path.read_bytes()
             except OSError as exc:
                 return ("FAIL", f"C05 could not read back operation target {user_target_path}: {exc}")
-            if actual_target_state != expected_target_state:
+            if actual_target_bytes != expected_target_state.encode("utf-8"):
                 return (
                     "FAIL",
                     f"C05 consumer operation did not apply expected on-disk change to {user_target_path.name}",
@@ -4906,9 +4906,13 @@ def self_test() -> int:
             '        std::string dir = argv[2], sess = argv[3], tgt = argv[4];\n'
             '        std::ofstream tf(tgt, std::ios::binary | std::ios::trunc);\n'
             '        if (argc >= 6) {\n'
-            '            std::string wantJson = std::string("{\\"session\\":\\"") + sess + "\\"}";\n'
-            '            if (std::string(argv[5]) != wantJson) return 9;\n'
-            '            tf << wantJson;\n'
+            '            if (std::string(argv[5]) == "--crlf") {\n'
+            '                tf << "repaired:" << sess << "\\r\\n";\n'
+            '            } else {\n'
+            '                std::string wantJson = std::string("{\\"session\\":\\"") + sess + "\\"}";\n'
+            '                if (std::string(argv[5]) != wantJson) return 9;\n'
+            '                tf << wantJson;\n'
+            '            }\n'
             '        } else { tf << "scanned:" << sess << "\\n"; }\n'
             '        std::filesystem::create_directories(std::filesystem::path(dir) / "Logs");\n'
             '        std::ofstream lf(std::filesystem::path(dir) / "Logs" / "CustomTool.log", std::ios::binary | std::ios::app);\n'
@@ -5030,6 +5034,19 @@ def self_test() -> int:
         v5_brace, d5_brace = eval_logging_action_count(tmp, "CustomTool", json_brace_spec, {})
         assert v5_brace == "PASS", (v5_brace, d5_brace)
 
+        crlf_spec = {
+            "source_dir": "extensions/SampleTool",
+            "exe": str(custom_exe),
+            "c05_probe": {
+                "args": ["--custom-scan", "{dir}", "{session}", "{target}", "--crlf"],
+                "target_initial": "before\r\n",
+                "target_expected": "repaired:{session}\r\n",
+                "expected_actions": [{"action": "custom-scan", "target": "{target}"}],
+            },
+        }
+        v5_crlf, d5_crlf = eval_logging_action_count(tmp, "CustomTool", crlf_spec, {})
+        assert v5_crlf == "PASS", (v5_crlf, d5_crlf)
+
         for bad_arg in ("{sesion}", "{target.name}", "{target[0]}", "{dir", "dir}"):
             bad_tmpl_spec = {
                 "source_dir": "extensions/SampleTool",
@@ -5060,7 +5077,7 @@ def self_test() -> int:
             return d
 
         with _mock_patch.object(tempfile, "mkdtemp", side_effect=_track_mkdtemp), _mock_patch.object(
-            Path, "write_text", side_effect=OSError("No space left on device")
+            Path, "write_bytes", side_effect=OSError("No space left on device")
         ):
             v5_io, d5_io = eval_logging_action_count(tmp, "CustomTool", custom_spec, {})
         assert v5_io == "FAIL" and "I/O error" in d5_io, (v5_io, d5_io)
