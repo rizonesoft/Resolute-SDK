@@ -1640,6 +1640,9 @@ def _find_defined_functions_with_clang_ast(
         "-D_UNICODE",
         "-DWIN32",
         "-D_WIN32",
+    ])
+    cmd.extend(db_flags)
+    cmd.extend([
         "-I", str(path.parent),
         "-I", str(src_root),
     ])
@@ -1653,7 +1656,6 @@ def _find_defined_functions_with_clang_ast(
     ):
         if sdk_inc.is_dir():
             cmd.extend(["-I", str(sdk_inc)])
-    cmd.extend(db_flags)
     cmd.extend(["-Wno-everything", "-ferror-limit=0", "-fsyntax-only", "-Xclang", "-ast-dump=json", str(path)])
     proc = subprocess.run(
         cmd,
@@ -1772,6 +1774,9 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                 type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
                     _add_hit(f"{type_label} at {rel_posix}:{lineno}")
+
+    if hits:
+        return "FAIL", "; ".join(hits[:6])
 
     # Run the Clang C++23 AST pass on every translation unit (.c/.cc/.cpp/.cxx) so definitions
     # inside included headers or .inc fragments are evaluated under each TU's exact compile
@@ -3033,7 +3038,7 @@ def self_test() -> int:
         assert verdict == "PASS", (verdict, detail)
         # Prohibited call after a quoted URL containing '//' must still be caught.
         (tool_src / "url_call.cpp").write_text(
-            'void ShowDonate(); void f() { const char* u = "https://rizonesoft.com/"; ShowDonate(); }\n',
+            'const char* u = "https://rizonesoft.com/"; ShowDonate();\n',
             encoding="utf-8",
         )
         v_url, d_url = eval_framework_shell(tmp, "SampleTool", spec, {})
@@ -3160,6 +3165,37 @@ def self_test() -> int:
         assert v_c == "FAIL" and "private logger definition" in d_c and "c_logger.c:2" in d_c, (v_c, d_c)
         (tool_src / "c_logger.c").unlink()
 
+        # Consumer compile_commands.json -I must take precedence over fallback SDK -I directories.
+        ov_inc = bdir / "override_inc" / "resolute" / "framework"
+        ov_inc.mkdir(parents=True)
+        (ov_inc / "app.h").write_text("#define CONSUMER_OVERRIDE_LOG 1\n", encoding="utf-8")
+        ov_cpp = tool_src / "override_hdr.cpp"
+        ov_cpp.write_text(
+            "#include <resolute/framework/app.h>\n"
+            "#ifdef CONSUMER_OVERRIDE_LOG\n"
+            "void WriteLog(int x) { (void)x; }\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        (bdir / "compile_commands.json").write_text(
+            json.dumps([
+                {
+                    "directory": str(bdir),
+                    "file": str(hdr_cpp),
+                    "arguments": ["clang++", "@flags.rsp", "-c", str(hdr_cpp)],
+                },
+                {
+                    "directory": str(bdir),
+                    "file": str(ov_cpp),
+                    "arguments": ["clang++", "-Ioverride_inc", "-c", str(ov_cpp)],
+                },
+            ]),
+            encoding="utf-8",
+        )
+        v_ov, d_ov = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_ov == "FAIL" and "private logger definition" in d_ov and "override_hdr.cpp:3" in d_ov, (v_ov, d_ov)
+        ov_cpp.unlink()
+
         # Readable @response-file referencing a missing -include header must refuse (never PASS on partial AST).
         (gen_inc / "features.h").unlink()
         hdr_cpp.write_text("int ok() { return 0; }\n", encoding="utf-8")
@@ -3186,10 +3222,10 @@ def self_test() -> int:
         (tool_src / "logging.inc").unlink()
         (tool_src / "sdk_wrap.h").unlink()
         for fname, code in (
-            ("digit_sep.cpp", "void ShowDonate(); void f() { auto limit = 1'000 + 0xFF'FF; ShowDonate(); }\n"),
-            ("wide_char.cpp", "void ShowDonate(); void f() { auto c = L'A'; ShowDonate(); }\n"),
-            ("utf_char.cpp", "void ShowDonate(); void f() { auto c = u8'x'; auto d = U'y'; ShowDonate(); }\n"),
-            ("raw_str.cpp", 'void ShowDonate(); void f() { const wchar_t* r = LR"d(hello "world")d"; ShowDonate(); }\n'),
+            ("digit_sep.cpp", "auto limit = 1'000 + 0xFF'FF; ShowDonate();\n"),
+            ("wide_char.cpp", "auto c = L'A'; ShowDonate();\n"),
+            ("utf_char.cpp", "auto c = u8'x'; auto d = U'y'; ShowDonate();\n"),
+            ("raw_str.cpp", 'const wchar_t* r = LR"d(hello "world")d"; ShowDonate();\n'),
         ):
             p = tool_src / fname
             p.write_text(code, encoding="utf-8")
@@ -3204,7 +3240,7 @@ def self_test() -> int:
         tool_fw = tmp / "extensions" / "SampleTool" / "framework"
         tool_fw.mkdir(parents=True)
         (tool_fw / "single.cpp").write_text(
-            'void WritePrivateProfileStringW(const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*); void Save() { WritePrivateProfileStringW(L"S", L"K", L"V", L"a.ini"); }\n',
+            'void Save() { WritePrivateProfileStringW(L"S", L"K", L"V", L"a.ini"); }\n',
             encoding="utf-8",
         )
         v_single, d_single = eval_framework_shell(tmp, "SampleTool", spec, {})
@@ -3222,9 +3258,10 @@ def self_test() -> int:
         assert v_mac == "FAIL" and "private settings I/O" in d_mac and "macro_splice.cpp:1" in d_mac, (v_mac, d_mac)
         (tool_fw / "macro_splice.cpp").unlink()
         (tool_fw / "legacy.cpp").write_text(
-            'void WritePrivateProfileStringW(const wchar_t*, const wchar_t*, const wchar_t*, const wchar_t*);\n'
-            'void Save() { WritePrivateProfileStringW\n'
-            '        (L"S", L"K", L"V", L"a.ini"); }\n',
+            'void Save() {\n'
+            '    WritePrivateProfileStringW\n'
+            '        (L"S", L"K", L"V", L"a.ini");\n'
+            '}\n',
             encoding="utf-8",
         )
         verdict2, detail2 = eval_framework_shell(tmp, "SampleTool", spec, {})
