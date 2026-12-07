@@ -1503,9 +1503,10 @@ def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str
     return tokens
 
 
-def _compile_flags_for_source(path: Path, root: Path) -> list[str]:
-    """Extract `-D` and `-I`/`-isystem` flags for `path` from a consumer's
-    `compile_commands.json` when one exists under `root/build/`."""
+def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path | None]:
+    """Extract preprocessor/include flags (`-D`, `-U`, `-I`, `-isystem`, `-iquote`,
+    `-include`, `-imacros`) and working directory for `path` from a consumer's
+    `compile_commands.json` when one exists under `root/build/` or `root`."""
     import shlex
 
     candidates = [
@@ -1529,9 +1530,11 @@ def _compile_flags_for_source(path: Path, root: Path) -> list[str]:
             ef = entry.get("file")
             if not isinstance(ef, str):
                 continue
+            entry_dir_raw = entry.get("directory")
+            entry_dir = Path(entry_dir_raw) if isinstance(entry_dir_raw, str) and entry_dir_raw else None
             ep = Path(ef)
-            if not ep.is_absolute() and isinstance(entry.get("directory"), str):
-                ep = Path(entry["directory"]) / ep
+            if not ep.is_absolute() and entry_dir is not None:
+                ep = entry_dir / ep
             if _os.path.normcase(str(ep.resolve())) != target_norm:
                 continue
             raw_args = entry.get("arguments")
@@ -1545,25 +1548,26 @@ def _compile_flags_for_source(path: Path, root: Path) -> list[str]:
             i = 0
             while i < len(argv):
                 a = argv[i]
-                if a in ("-D", "-I", "-isystem") and i + 1 < len(argv):
+                if a in ("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros") and i + 1 < len(argv):
                     flags.extend([a, argv[i + 1]])
                     i += 2
                     continue
-                if a.startswith(("-D", "-I")):
+                if a.startswith(("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros")):
                     flags.append(a)
                 i += 1
-            return flags
-    return []
+            return flags, entry_dir if (entry_dir and entry_dir.is_dir()) else None
+    return [], None
 
 
 def _find_defined_functions_with_clang_ast(
     path: Path, src_root: Path, root: Path, clang_exe: Path
-) -> list[tuple[str, int]]:
+) -> list[tuple[str, Path, int]]:
     """Parse `path` with the pinned Clang C++23 AST dumper (`-fsyntax-only -Xclang -ast-dump=json`)
-    and return `(name, physical_line)` for every `FunctionDecl` defined (having a `CompoundStmt`
-    body) in `path` itself. Handles all C++23 syntax (`noexcept(...)`, `requires`, trailing return
-    types, macro-supplied bodies, and consumer `compile_commands.json` defines) without staging."""
+    and return `(name, file_path, physical_line)` for every `FunctionDecl` defined (having a
+    `CompoundStmt` or `CXXTryStmt` body) in any file inside `src_root`. Forwards consumer
+    `compile_commands.json` preprocessor/include flags and working directory."""
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    db_flags, entry_dir = _compile_flags_for_source(path, root)
     cmd = [
         str(clang_exe),
         "-x", "c++",
@@ -1577,10 +1581,11 @@ def _find_defined_functions_with_clang_ast(
     ]
     if (src_root / "include").is_dir():
         cmd.extend(["-I", str(src_root / "include")])
-    cmd.extend(_compile_flags_for_source(path, root))
+    cmd.extend(db_flags)
     cmd.extend(["-Wno-everything", "-ferror-limit=0", "-fsyntax-only", "-Xclang", "-ast-dump=json", str(path)])
     proc = subprocess.run(
         cmd,
+        cwd=str(entry_dir) if entry_dir is not None else None,
         capture_output=True,
         text=True,
         encoding="utf-8",
@@ -1595,9 +1600,16 @@ def _find_defined_functions_with_clang_ast(
     if not isinstance(ast, dict) or ast.get("kind") != "TranslationUnitDecl":
         raise Refusal(f"C01 Clang AST parser returned unexpected root for {path}")
 
-    target_norm = _os.path.normcase(str(path.resolve()))
-    state = [target_norm, 1]
-    defined: list[tuple[str, int]] = []
+    src_root_res = src_root.resolve()
+    state: list = [path.resolve(), 1]
+    defined: list[tuple[str, Path, int]] = []
+
+    def _in_src_root(p: Path) -> bool:
+        try:
+            p.relative_to(src_root_res)
+            return True
+        except ValueError:
+            return False
 
     def _update_loc(loc_obj) -> None:
         if not isinstance(loc_obj, dict):
@@ -1605,7 +1617,10 @@ def _find_defined_functions_with_clang_ast(
         eff = loc_obj.get("expansionLoc") or loc_obj
         if isinstance(eff, dict):
             if "file" in eff and isinstance(eff["file"], str):
-                state[0] = _os.path.normcase(_os.path.abspath(eff["file"]))
+                fp = Path(eff["file"])
+                if not fp.is_absolute() and entry_dir is not None:
+                    fp = entry_dir / fp
+                state[0] = fp.resolve()
             if "line" in eff and isinstance(eff["line"], int):
                 state[1] = eff["line"]
 
@@ -1616,10 +1631,13 @@ def _find_defined_functions_with_clang_ast(
         _update_loc((node.get("range") or {}).get("begin"))
         if node.get("kind") == "FunctionDecl":
             name = node.get("name")
-            if isinstance(name, str) and state[0] == target_norm:
+            if isinstance(name, str) and _in_src_root(state[0]):
                 inner = node.get("inner") or []
-                if any(isinstance(c, dict) and c.get("kind") == "CompoundStmt" for c in inner):
-                    defined.append((name, state[1]))
+                if any(
+                    isinstance(c, dict) and c.get("kind") in ("CompoundStmt", "CXXTryStmt")
+                    for c in inner
+                ):
+                    defined.append((name, state[0], state[1]))
         for child in node.get("inner") or ():
             _walk(child)
 
@@ -1635,43 +1653,68 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
     clang_exe = _find_clang_cxx()
     if clang_exe is None:
         raise Refusal("C01 requires pinned clang++ (reskit/llvm-mingw/bin/clang++.exe)")
-    hits = []
+    hits: list[str] = []
+    seen_hits: set[str] = set()
     src = root / spec["source_dir"]
     if not src.is_dir():
         return ("FAIL", f"declared source_dir {spec['source_dir']!r} is missing")
+
+    def _add_hit(msg: str) -> None:
+        if msg not in seen_hits:
+            seen_hits.add(msg)
+            hits.append(msg)
+
+    root_res = root.resolve()
+    scanned_files: list[Path] = []
+    ast_direct_files: set[Path] = set()
+    any_logger_ident = False
+
     for f in sorted(p for p in src.rglob("*") if p.is_file()):
         rel_parts = f.relative_to(root).parts
         if "build" in rel_parts or (rel_parts and rel_parts[0] == "sdk"):
             continue
         if f.suffix.lower() not in SOURCE_SUFFIXES:
             continue
+        scanned_files.append(f)
         tokens = _tokenize_cpp_with_clang(f, clang_exe)
         rel_posix = f.relative_to(root).as_posix()
-        has_func_def_candidate = False
         for idx, (kind, text, lineno) in enumerate(tokens):
             if kind != "raw_identifier":
                 continue
             bare_label = _C01_BARE_IDENTIFIERS.get(text)
             if bare_label is not None:
-                hits.append(f"{bare_label} at {rel_posix}:{lineno}")
+                _add_hit(f"{bare_label} at {rel_posix}:{lineno}")
                 continue
             nxt_kind, nxt_text, _ = tokens[idx + 1] if idx + 1 < len(tokens) else ("", "", 0)
             if nxt_kind == "l_paren":
                 call_label = _C01_CALL_IDENTIFIERS.get(text)
                 if call_label is not None:
-                    hits.append(f"{call_label} at {rel_posix}:{lineno}")
+                    _add_hit(f"{call_label} at {rel_posix}:{lineno}")
                     continue
                 if text in _C01_FUNC_DEFINITIONS:
-                    has_func_def_candidate = True
+                    ast_direct_files.add(f)
+                    any_logger_ident = True
             if nxt_kind == "raw_identifier":
                 type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
-                    hits.append(f"{type_label} at {rel_posix}:{lineno}")
-        if has_func_def_candidate:
-            for fn_name, fn_line in _find_defined_functions_with_clang_ast(f, src, root, clang_exe):
+                    _add_hit(f"{type_label} at {rel_posix}:{lineno}")
+
+    if any_logger_ident:
+        # Run AST on every translation unit (.c/.cc/.cpp/.cxx) plus any header directly naming a
+        # logger function so inline header definitions gated by a TU's compile_commands.json flags
+        # are caught under the TU's exact preprocessor configuration.
+        ast_targets = sorted(
+            ast_direct_files | {f for f in scanned_files if f.suffix.lower() in (".c", ".cc", ".cpp", ".cxx")}
+        )
+        for f in ast_targets:
+            for fn_name, fn_file, fn_line in _find_defined_functions_with_clang_ast(f, src, root, clang_exe):
                 def_label = _C01_FUNC_DEFINITIONS.get(fn_name)
                 if def_label is not None:
-                    hits.append(f"{def_label} at {rel_posix}:{fn_line}")
+                    try:
+                        def_rel = fn_file.relative_to(root_res).as_posix()
+                    except ValueError:
+                        def_rel = fn_file.name
+                    _add_hit(f"{def_label} at {def_rel}:{fn_line}")
     if hits:
         return "FAIL", "; ".join(hits[:6])
     return "PASS", "no private framework-concern implementation found"
@@ -2951,6 +2994,7 @@ def self_test() -> int:
             ("priv_logger.cpp", "\n#include <missing_sys_header.h>\nclass Logger { void flush(); };\n", 3),
             ("priv_log.cpp", "\n#include <missing_sys_header.h>\nvoid WriteLog(int level) noexcept(true) {}\n", 3),
             ("priv_log_req.cpp", "template<class T> void WriteLog(T value) requires (sizeof(T) > 0) {}\n", 1),
+            ("priv_log_try.cpp", "void OpenLogFile() try {} catch (...) {}\n", 1),
         ):
             p = tool_src / fname
             p.write_text(code, encoding="utf-8")
@@ -2962,17 +3006,22 @@ def self_test() -> int:
             )
             p.unlink()
 
-        # Header-supplied logger body macro gated by consumer compile_commands.json define (both "..." and <...>).
+        # Header-supplied logger body macro AND inline header logger definition gated by
+        # compile_commands.json `-include` and relative `-I` resolved from build directory.
+        bdir = tmp / "build" / "release"
+        gen_inc = bdir / "gen_inc"
+        gen_inc.mkdir(parents=True)
+        (gen_inc / "force_cfg.h").write_text("#define CONSUMER_FEATURE_LOG 1\n", encoding="utf-8")
         (tool_src / "log_macros.h").write_text(
             "#ifdef CONSUMER_FEATURE_LOG\n#define LOG_BODY { int done = 1; }\n#endif\n",
             encoding="utf-8",
         )
         hdr_cpp = tool_src / "priv_log_hdr.cpp"
-        (tmp / "compile_commands.json").write_text(
+        (bdir / "compile_commands.json").write_text(
             json.dumps([{
-                "directory": str(tmp),
+                "directory": str(bdir),
                 "file": str(hdr_cpp),
-                "arguments": ["clang++", "-DCONSUMER_FEATURE_LOG", "-c", str(hdr_cpp)],
+                "arguments": ["clang++", "-I", "gen_inc", "-include", "force_cfg.h", "-c", str(hdr_cpp)],
             }]),
             encoding="utf-8",
         )
@@ -2988,7 +3037,18 @@ def self_test() -> int:
                 d_hdr,
             )
             hdr_cpp.unlink()
-        (tmp / "compile_commands.json").unlink()
+
+        # Inline header definition gated by TU compile_commands.json `-include` must report header file & line.
+        (tool_src / "inline_log.h").write_text(
+            "#ifdef CONSUMER_FEATURE_LOG\ninline void WriteLog(int x) { (void)x; }\n#endif\n",
+            encoding="utf-8",
+        )
+        hdr_cpp.write_text('#include "inline_log.h"\nint use() { return 0; }\n', encoding="utf-8")
+        v_inl, d_inl = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_inl == "FAIL" and "private logger definition" in d_inl and "inline_log.h:2" in d_inl, (v_inl, d_inl)
+        hdr_cpp.unlink()
+        (tool_src / "inline_log.h").unlink()
+        shutil.rmtree(tmp / "build")
         (tool_src / "log_macros.h").unlink()
 
         # Local headers and non-standard .inc includes never abort C01 (no fragile header staging).
