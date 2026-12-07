@@ -2577,11 +2577,21 @@ def _read_nonempty_lines(fpath: Path) -> tuple[list[str] | None, str]:
 
 
 def _reconcile_c05_log_dir(
-    log_dir: Path, tool: str, expected: dict[tuple[str, str], int]
+    log_dir: Path,
+    tool: str,
+    expected: dict[tuple[str, str], int],
+    *,
+    pre_run_active_lines: list[str] | None = None,
+    pre_run_rotated_lines: list[str] | None = None,
+    rotated_during_run: bool | None = None,
 ) -> tuple[str, str]:
-    """Reconcile expected `(action, target)` counts against all anchored LogAction lines
-    across rotated `<tool>.<digits>.log` siblings and active `<tool>.log` inside a fresh
-    C05-owned run directory."""
+    """Reconcile expected `(action, target)` counts against anchored LogAction lines across
+    rotated `<tool>.<digits>.log` siblings and active `<tool>.log`.
+    When baseline parameters are None (C05's own fresh `mkdtemp()` probes), all lines belong
+    to the run. When reconciling submitted `result["logging_actions"]`, requires explicit
+    `pre_run_active_lines`, `pre_run_rotated_lines`, and `rotated_during_run` so both distinct
+    and byte-identical archive replacements are unambiguous while unchanged prior archives
+    can never certify an omitted action."""
     log_path = log_dir / f"{tool}.log"
     if not log_path.is_file():
         return ("FAIL", f"log file does not exist: {log_path}")
@@ -2597,16 +2607,45 @@ def _reconcile_c05_log_dir(
         return ("FAIL", f"could not list log directory {log_dir}: {exc}")
     rotated_pairs.sort(key=lambda pair: pair[0], reverse=True)
 
-    run_lines: list[str] = []
+    active_lines, err = _read_nonempty_lines(log_path)
+    if active_lines is None:
+        return ("FAIL", err)
+
+    rotated_lines_list: list[list[str]] = []
     for _, rp in rotated_pairs:
         rlines, rerr = _read_nonempty_lines(rp)
         if rlines is None:
             return ("FAIL", rerr)
-        run_lines.extend(rlines)
-    active_lines, err = _read_nonempty_lines(log_path)
-    if active_lines is None:
-        return ("FAIL", err)
-    run_lines.extend(active_lines)
+        rotated_lines_list.append(rlines)
+
+    if pre_run_active_lines is None and pre_run_rotated_lines is None and rotated_during_run is None:
+        run_lines: list[str] = []
+        for rl in rotated_lines_list:
+            run_lines.extend(rl)
+        run_lines.extend(active_lines)
+    else:
+        if pre_run_active_lines is None or pre_run_rotated_lines is None or rotated_during_run is None:
+            return (
+                "FAIL",
+                "logging_actions must declare pre_run_active_lines, pre_run_rotated_lines, and rotated_during_run",
+            )
+        pre_active = [ln.strip() for ln in pre_run_active_lines if ln.strip()]
+        pre_rotated = [ln.strip() for ln in pre_run_rotated_lines if ln.strip()]
+        post_rotated_flat: list[str] = []
+        for rl in rotated_lines_list:
+            post_rotated_flat.extend(rl)
+        if not rotated_during_run:
+            if post_rotated_flat != pre_rotated:
+                return ("FAIL", "rotated archive changed when rotated_during_run=false")
+            if len(active_lines) < len(pre_active) or active_lines[:len(pre_active)] != pre_active:
+                return ("FAIL", "active log does not start with declared pre_run_active_lines")
+            run_lines = active_lines[len(pre_active):]
+        else:
+            if len(rotated_lines_list) != 1:
+                return ("FAIL", f"expected 1 rotated archive when rotated_during_run=true, found {len(rotated_lines_list)}")
+            if len(rotated_lines_list[0]) < len(pre_active) or rotated_lines_list[0][:len(pre_active)] != pre_active:
+                return ("FAIL", "rotated archive does not start with declared pre_run_active_lines")
+            run_lines = rotated_lines_list[0][len(pre_active):] + active_lines
 
     actual: dict[tuple[str, str], int] = {}
     for line in run_lines:
@@ -2627,10 +2666,11 @@ def _reconcile_c05_log_dir(
 
 
 def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
-    """C05 (count): create a fresh C05-owned empty directory, drive the consumer executable
-    directly with per-run UUID nonces (preserving leading-space and Windows-space targets),
-    prove forced-termination OS-flush durability and real rotation-spanning reconciliation
-    across `<tool>.1.log` and `<tool>.log` without trusting any self-reported JSON flags."""
+    """C05 (count): (1) drive the consumer executable live in a fresh C05-owned `mkdtemp()`
+    directory requiring forced-termination exit 42, leading-space and Windows-space UUID targets,
+    and real live rotation into `<tool>.1.log`; AND (2) reconcile the submitted real driven
+    operations in `result["logging_actions"]` 1:1 against the on-disk log directory using
+    explicit `pre_run_active_lines`, `pre_run_rotated_lines`, and `rotated_during_run`."""
     import uuid as _uuid
 
     exe_rel = spec.get("exe")
@@ -2642,18 +2682,67 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
     if not exe_path.is_file():
         return ("FAIL", f"consumer executable {exe_rel!r} does not exist")
 
+    # Validate and reconcile submitted real driven actions in result["logging_actions"] (mandatory).
+    rec = result.get("logging_actions")
+    if isinstance(rec, dict) and tool in rec and isinstance(rec[tool], dict):
+        rec = rec[tool]
+    if not isinstance(rec, dict):
+        return ("FAIL", "missing logging_actions evidence for driven tool actions in conformance result")
+
+    log_path_raw = rec.get("log_path")
+    if not isinstance(log_path_raw, str) or not log_path_raw.strip():
+        return ("FAIL", "logging_actions.log_path is missing")
+    sub_log_path = Path(log_path_raw)
+    if not sub_log_path.is_absolute():
+        sub_log_path = root / sub_log_path
+
+    driven = rec.get("driven_actions")
+    if not isinstance(driven, list) or not driven:
+        return ("FAIL", "logging_actions.driven_actions must be a non-empty list")
+    sub_expected: dict[tuple[str, str], int] = {}
+    for idx, item in enumerate(driven):
+        if not isinstance(item, dict):
+            return ("FAIL", f"logging_actions.driven_actions[{idx}] must be an object")
+        act = item.get("action")
+        tgt = item.get("target")
+        if not isinstance(act, str) or not act.strip() or not isinstance(tgt, str) or not tgt.strip():
+            return ("FAIL", f"logging_actions.driven_actions[{idx}] requires non-empty 'action' and 'target'")
+        pair = (act, tgt)
+        sub_expected[pair] = sub_expected.get(pair, 0) + 1
+
+    pre_active = rec.get("pre_run_active_lines")
+    pre_rotated = rec.get("pre_run_rotated_lines")
+    rot_flag = rec.get("rotated_during_run")
+    if not isinstance(pre_active, list) or not all(isinstance(x, str) for x in pre_active):
+        return ("FAIL", "logging_actions.pre_run_active_lines must be a list of strings")
+    if not isinstance(pre_rotated, list) or not all(isinstance(x, str) for x in pre_rotated):
+        return ("FAIL", "logging_actions.pre_run_rotated_lines must be a list of strings")
+    if not isinstance(rot_flag, bool):
+        return ("FAIL", "logging_actions.rotated_during_run must be a boolean")
+
+    v_sub, d_sub = _reconcile_c05_log_dir(
+        sub_log_path.parent,
+        sub_log_path.stem,
+        sub_expected,
+        pre_run_active_lines=pre_active,
+        pre_run_rotated_lines=pre_rotated,
+        rotated_during_run=rot_flag,
+    )
+    if v_sub != "PASS":
+        return ("FAIL", f"driven actions reconciliation failed: {d_sub}")
+
     try:
         tmp_run = Path(tempfile.mkdtemp(prefix=f"resolute_c05_{tool}_"))
     except OSError as exc:
         return ("FAIL", f"could not create C05 temp directory: {exc}")
     try:
-        # Probe 1: leading-space target + forced-termination durability in a provably empty dir.
+        # Probe 1: leading-space target + forced-termination durability (exit 42 required, never graceful 0).
         target1 = f" c05_{_uuid.uuid4().hex}"
         rc1, out1 = _run_c03_child(
             [str(exe_path), "--log-and-terminate", str(tmp_run), "c05-probe-1", target1], tmp_run
         )
-        if rc1 not in (0, 42):
-            return ("FAIL", f"C05 probe 1 failed (exit {rc1}): {out1.strip()[:200]}")
+        if rc1 != 42:
+            return ("FAIL", f"C05 probe 1 expected forced-termination exit 42, got exit {rc1}: {out1.strip()[:200]}")
 
         log_dir = tmp_run / "Logs"
         v1, d1 = _reconcile_c05_log_dir(log_dir, tool, {("c05-probe-1", target1): 1})
@@ -2678,8 +2767,8 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         rc2, out2 = _run_c03_child(
             [str(exe_path), "--log-and-terminate", str(tmp_run), "c05-probe-2", target2], tmp_run
         )
-        if rc2 not in (0, 42):
-            return ("FAIL", f"C05 probe 2 failed (exit {rc2}): {out2.strip()[:200]}")
+        if rc2 != 42:
+            return ("FAIL", f"C05 probe 2 expected forced-termination exit 42, got exit {rc2}: {out2.strip()[:200]}")
 
         rot_file = log_dir / f"{tool}.1.log"
         if not rot_file.is_file():
@@ -2695,7 +2784,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
 
         return (
             "PASS",
-            f"fresh-dir forced-exit durability, leading-space & Windows-space targets, and rotation-spanning 1:1 count verified",
+            f"driven actions ({len(driven)}), forced-exit (42) durability, leading-space & Windows-space targets, and rotation-spanning 1:1 count verified",
         )
     finally:
         shutil.rmtree(tmp_run, ignore_errors=True)
@@ -4614,31 +4703,130 @@ def self_test() -> int:
         (src / "bad_append.cpp").unlink()
 
         # 4. C05 live end-to-end verification against the real compiled framework sample executable
-        # (proves fresh-dir isolation, forced-exit durability, leading-space & Windows-space targets,
-        # and real rotation-spanning reconciliation without trusting any JSON flags).
+        # PLUS mandatory submitted driven-actions reconciliation (including distinct and byte-identical
+        # archive replacement, and rejection when real driven actions are omitted or exe exits 0).
         sample_candidates = [
             SDK_ROOT / "build" / "release" / "tests" / "resolute_framework_sample.exe",
             SDK_ROOT / "build" / "debug" / "tests" / "resolute_framework_sample.exe",
         ]
         good_exe = next((p for p in sample_candidates if p.is_file()), None)
         assert good_exe is not None, "resolute_framework_sample.exe must be built for C05 self-test"
-        v5_live, d5_live = eval_logging_action_count(
+
+        log_dir = tmp / "Logs"
+        log_dir.mkdir(parents=True)
+        log_file = log_dir / "SampleTool.log"
+        rot_file = log_dir / "SampleTool.1.log"
+        exp_two = {("scan", r"C:\Program Files\App"): 1, ("flush-dns", "resolver-cache"): 1}
+
+        # 4a. Missing submitted logging_actions -> FAIL even when live exe is healthy.
+        v5_nosub, d5_nosub = eval_logging_action_count(
             tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, {}
+        )
+        assert v5_nosub == "FAIL" and "missing logging_actions" in d5_nosub, (v5_nosub, d5_nosub)
+
+        # 4b. Persistent directory: distinct archive replaced by rotation + both real driven actions logged -> PASS!
+        old_archive = '2026-12-06 08:00:00 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | yesterday'
+        prior_active = '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | prior'
+        rot_file.write_text(
+            prior_active + "\n"
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | run2\n',
+            encoding="utf-8",
+        )
+        log_file.write_text(
+            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" | run2\n',
+            encoding="utf-8",
+        )
+        sub_distinct = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "pre_run_active_lines": [prior_active],
+                    "pre_run_rotated_lines": [old_archive],
+                    "rotated_during_run": True,
+                    "driven_actions": [
+                        {"action": "scan", "target": r"C:\Program Files\App"},
+                        {"action": "flush-dns", "target": "resolver-cache"},
+                    ],
+                }
+            }
+        }
+        v5_live, d5_live = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_distinct
         )
         assert v5_live == "PASS", (v5_live, d5_live)
 
-        # 4b. C05 negative: missing executable -> clean FAIL.
+        # 4c. Byte-identical archive replacement within 1s (pre_active=[] + rotated_during_run=True) -> PASS!
+        ident_line = '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" | same-sec'
+        rot_file.write_text(ident_line + "\n", encoding="utf-8")
+        log_file.write_text(
+            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" | run2\n',
+            encoding="utf-8",
+        )
+        sub_ident_rot = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "pre_run_active_lines": [],
+                    "pre_run_rotated_lines": [ident_line],
+                    "rotated_during_run": True,
+                    "driven_actions": [
+                        {"action": "scan", "target": r"C:\Program Files\App"},
+                        {"action": "flush-dns", "target": "resolver-cache"},
+                    ],
+                }
+            }
+        }
+        v5_ident, d5_ident = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_ident_rot
+        )
+        assert v5_ident == "PASS", (v5_ident, d5_ident)
+
+        # 4d. Non-rotating run (rotated_during_run=False) with unchanged prior archive MUST FAIL when scan omitted.
+        sub_no_rot = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "pre_run_active_lines": [],
+                    "pre_run_rotated_lines": [ident_line],
+                    "rotated_during_run": False,
+                    "driven_actions": [
+                        {"action": "scan", "target": r"C:\Program Files\App"},
+                        {"action": "flush-dns", "target": "resolver-cache"},
+                    ],
+                }
+            }
+        }
+        v5_norot, d5_norot = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_no_rot
+        )
+        assert v5_norot == "FAIL" and "expected 1, found 0" in d5_norot, (v5_norot, d5_norot)
+
+        # 4e. Graceful exit 0 on probe (instead of forced-termination exit 42) -> FAIL.
+        graceful_exe = tmp / "graceful_probe.exe"
+        graceful_src = tmp / "graceful_probe.cpp"
+        graceful_src.write_text("int main() { return 0; }\n", encoding="utf-8")
+        clang_exe = _find_clang_cxx()
+        assert clang_exe is not None
+        subprocess.run(
+            [str(clang_exe), str(graceful_src), "-o", str(graceful_exe)],
+            check=True,
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        v5_grace, d5_grace = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(graceful_exe)}, sub_ident_rot
+        )
+        assert v5_grace == "FAIL" and "exit 42" in d5_grace, (v5_grace, d5_grace)
+
+        # 4f. Missing executable -> clean FAIL.
         v5_noexe, d5_noexe = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, {}
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, sub_ident_rot
         )
         assert v5_noexe == "FAIL" and "does not exist" in d5_noexe, (v5_noexe, d5_noexe)
 
         # 5. Direct reconciliation unit tests covering spoofing, non-cancellation, leading-space exact
         # identity, and rotation-spanning missing/duplicate cases on both sides.
-        log_dir = tmp / "Logs"
-        log_dir.mkdir(parents=True)
-        log_file = log_dir / "SampleTool.log"
-        exp_two = {("scan", r"C:\Program Files\App"): 1, ("flush-dns", "resolver-cache"): 1}
+        rot_file.unlink()
 
         # 5a. Spoofed diagnostic text echoing ACTION/TARGET MUST NOT certify a missing LogAction.
         log_file.write_text(
