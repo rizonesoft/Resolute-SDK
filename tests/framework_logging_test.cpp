@@ -555,6 +555,64 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         REQUIRE(concurrentB.Open());
         concurrentB.Close();
         concurrentA.Close();
+
+        // 2e. Concurrent recovery: Logger A partially writes & fails truncation; storage recovers;
+        // Logger B repairs the fragment, commits an action, and closes; Logger A calls TryAgain()
+        // and MUST preserve Logger B's acknowledged action instead of truncating to A's old offset.
+        ScopedTempDir concTmp;
+        rui::fw::SettingsResolution concRes;
+        concRes.ok = true;
+        concRes.mode = rui::fw::SettingsMode::Portable;
+        concRes.dataDir = concTmp.Path();
+        const auto concLogPath = concTmp.Path() / L"Logs" / L"SampleTool.log";
+        bool failA = false;
+        rui::fw::LogIoHooks hooksA;
+        hooksA.nowLocalTime = []() { return FixedTime(2); };
+        hooksA.sessionIdOverride = L"sess-A";
+        hooksA.writeBytes = [&](HANDLE h, const std::string& bytes, DWORD& err) -> bool {
+            if (failA) {
+                failA = false;
+                DWORD w = 0;
+                (void)WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size() / 2), &w, nullptr);
+                SetFileAttributesW(concLogPath.c_str(), FILE_ATTRIBUTE_READONLY);
+                err = ERROR_DISK_FULL;
+                return false;
+            }
+            DWORD w = 0;
+            if (!WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &w, nullptr) || w != bytes.size()) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+        rui::fw::Logger loggerA(MakeTool(), concRes, std::move(hooksA));
+        REQUIRE(loggerA.Open());
+        REQUIRE(loggerA.Write(rui::fw::LogLevel::Information, L"Initial line"));
+        failA = true;
+        REQUIRE_FALSE(loggerA.Write(rui::fw::LogLevel::Error, L"A partial fail"));
+        REQUIRE(loggerA.IsWriteFailed());
+
+        // Storage recovers; Logger B opens, repairs fragment, commits an action, and closes.
+        REQUIRE(SetFileAttributesW(concLogPath.c_str(), FILE_ATTRIBUTE_NORMAL));
+        rui::fw::LogIoHooks hooksB;
+        hooksB.nowLocalTime = []() { return FixedTime(3); };
+        hooksB.sessionIdOverride = L"sess-B";
+        rui::fw::Logger loggerB(MakeTool(), concRes, std::move(hooksB));
+        REQUIRE(loggerB.Open());
+        REQUIRE(loggerB.LogAction(L"b-action", L"TargetB", rui::fw::LogLevel::Success));
+        loggerB.Close();
+
+        // Now Logger A retries via TryAgain() -> MUST preserve Logger B's committed action!
+        REQUIRE(loggerA.TryAgain());
+        REQUIRE_FALSE(loggerA.IsWriteFailed());
+        loggerA.Close();
+
+        const auto concLines = ReadLines(concLogPath);
+        REQUIRE(concLines.size() == 3);
+        REQUIRE(concLines[0] == "2026-12-07 09:15:02 : Initial line");
+        REQUIRE(concLines[1].starts_with("2026-12-07 09:15:03 : SESSION_START=\"sess-B\" "));
+        REQUIRE(concLines[2] ==
+                "2026-12-07 09:15:03 : Success: ACTION=\"b-action\" TARGET=\"TargetB\" SESSION=\"sess-B\" LEVEL=\"Success\"");
     }
 
     // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.

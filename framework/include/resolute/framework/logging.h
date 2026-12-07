@@ -189,7 +189,7 @@ private:
     void QueueEventsLocked(std::vector<LogEvent>&& events);
     void DrainNotifications();
     bool RollbackUnflushedWriteLocked(uint64_t preWriteSize, DWORD* outErr = nullptr);
-    bool RepairPendingRollbackLocked(std::vector<LogEvent>& outEvents);
+    bool VerifyAndRepairTailLocked(DWORD* outErr = nullptr);
     void ReconcileEntriesFromDiskLocked(uint64_t maxBytes = UINT64_MAX);
     void RecordWriteFailureLocked(DWORD winErr, std::vector<LogEvent>& outEvents);
     void RecordRecoveryLocked(std::vector<LogEvent>& outEvents);
@@ -208,8 +208,8 @@ private:
     bool m_enabled = true;
     bool m_sessionHeaderCommitted = false;
     bool m_sessionDiskStartCaptured = false;
+    bool m_needsTailRepair = false;
     uint64_t m_sessionDiskStartOffset = 0;
-    std::optional<uint64_t> m_pendingRollbackOffset;
     uint64_t m_maxStorageBytes = kDefaultMaxStorageBytes;
     bool m_writeFailed = false;
     DWORD m_lastWriteError = ERROR_SUCCESS;

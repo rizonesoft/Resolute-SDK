@@ -355,171 +355,175 @@ bool Logger::EnsureOpenLocked() {
         return false;
     }
     m_handle = h;
-    if (!m_sessionDiskStartCaptured) {
-        // Verify the existing active file ends on a clean newline boundary before appending.
-        // Hold exclusive write access (FILE_SHARE_READ only) across size check, tail scan, and
-        // any truncation so a concurrent writer can never have its acknowledged action truncated.
-        DWORD sizeErr = ERROR_SUCCESS;
-        const auto initialSizeOpt = QueryActiveFileSizeLocked(&sizeErr);
-        if (!initialSizeOpt.has_value()) {
-            CloseLocked();
-            m_lastWriteError = (sizeErr != ERROR_SUCCESS) ? sizeErr : ERROR_READ_FAULT;
+    if (!m_sessionDiskStartCaptured || m_needsTailRepair) {
+        DWORD repairErr = ERROR_SUCCESS;
+        if (!VerifyAndRepairTailLocked(&repairErr)) {
+            m_lastWriteError = (repairErr != ERROR_SUCCESS) ? repairErr : ERROR_WRITE_FAULT;
             m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
             return false;
         }
-        if (*initialSizeOpt > 0) {
-            // Fast shared-read tail check first so a healthy nonempty log can be opened
-            // concurrently by multiple loggers without taking an exclusive lock.
-            HANDLE peekHandle = CreateFileW(
-                m_resolution.activeLogPath.c_str(),
-                FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                nullptr,
-                OPEN_EXISTING,
-                FILE_ATTRIBUTE_NORMAL,
-                nullptr);
-            if (peekHandle == INVALID_HANDLE_VALUE) {
-                const DWORD openErr = GetLastError();
+        m_needsTailRepair = false;
+        if (!m_sessionDiskStartCaptured) {
+            DWORD postSizeErr = ERROR_SUCCESS;
+            const auto postSizeOpt = QueryActiveFileSizeLocked(&postSizeErr);
+            if (!postSizeOpt.has_value()) {
                 CloseLocked();
-                m_lastWriteError = (openErr != ERROR_SUCCESS) ? openErr : ERROR_ACCESS_DENIED;
+                m_lastWriteError = (postSizeErr != ERROR_SUCCESS) ? postSizeErr : ERROR_READ_FAULT;
                 m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
                 return false;
             }
-            LARGE_INTEGER peekSz{};
-            if (!GetFileSizeEx(peekHandle, &peekSz) || peekSz.QuadPart < 0) {
-                const DWORD szErr = GetLastError();
-                CloseHandle(peekHandle);
-                CloseLocked();
-                m_lastWriteError = (szErr != ERROR_SUCCESS) ? szErr : ERROR_READ_FAULT;
-                m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
-                return false;
-            }
-            bool needsRepair = false;
-            if (peekSz.QuadPart > 0) {
-                LARGE_INTEGER lastPos{};
-                lastPos.QuadPart = peekSz.QuadPart - 1;
-                char lastCh = '\0';
-                DWORD gotLast = 0;
-                if (!SetFilePointerEx(peekHandle, lastPos, nullptr, FILE_BEGIN) ||
-                    !ReadFile(peekHandle, &lastCh, 1, &gotLast, nullptr) ||
-                    gotLast != 1) {
-                    const DWORD readErr = GetLastError();
-                    CloseHandle(peekHandle);
-                    CloseLocked();
-                    m_lastWriteError = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
-                    m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
-                    return false;
-                }
-                needsRepair = (lastCh != '\n');
-            }
-            CloseHandle(peekHandle);
-
-            if (needsRepair) {
-                // Hold exclusive write access (FILE_SHARE_READ only) across re-verification,
-                // backward scan, truncation, and flush. Never save a stale offset on failure:
-                // leaving m_sessionDiskStartCaptured=false forces a fresh live check on retry so
-                // a concurrent writer's acknowledged action can never be erased.
-                CloseLocked();
-                HANDLE repairHandle = CreateFileW(
-                    m_resolution.activeLogPath.c_str(),
-                    FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                    FILE_SHARE_READ,
-                    nullptr,
-                    OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL,
-                    nullptr);
-                if (repairHandle == INVALID_HANDLE_VALUE) {
-                    const DWORD openErr = GetLastError();
-                    m_lastWriteError = (openErr != ERROR_SUCCESS) ? openErr : ERROR_SHARING_VIOLATION;
-                    m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
-                    return false;
-                }
-                LARGE_INTEGER liveSz{};
-                if (!GetFileSizeEx(repairHandle, &liveSz) || liveSz.QuadPart < 0) {
-                    const DWORD szErr = GetLastError();
-                    CloseHandle(repairHandle);
-                    m_lastWriteError = (szErr != ERROR_SUCCESS) ? szErr : ERROR_READ_FAULT;
-                    m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
-                    return false;
-                }
-                const uint64_t totalBytes = static_cast<uint64_t>(liveSz.QuadPart);
-                if (totalBytes > 0) {
-                    LARGE_INTEGER lastPos{};
-                    lastPos.QuadPart = static_cast<LONGLONG>(totalBytes - 1);
-                    char lastCh = '\0';
-                    DWORD gotLast = 0;
-                    if (!SetFilePointerEx(repairHandle, lastPos, nullptr, FILE_BEGIN) ||
-                        !ReadFile(repairHandle, &lastCh, 1, &gotLast, nullptr) ||
-                        gotLast != 1) {
-                        const DWORD readErr = GetLastError();
-                        CloseHandle(repairHandle);
-                        m_lastWriteError = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
-                        m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
-                        return false;
-                    }
-                    if (lastCh != '\n') {
-                        uint64_t cleanEnd = 0;
-                        uint64_t remaining = totalBytes;
-                        constexpr size_t kChunk = 4096;
-                        std::string buf(kChunk, '\0');
-                        while (remaining > 0) {
-                            const size_t step = static_cast<size_t>(std::min<uint64_t>(remaining, kChunk));
-                            remaining -= step;
-                            LARGE_INTEGER chunkPos{};
-                            chunkPos.QuadPart = static_cast<LONGLONG>(remaining);
-                            DWORD gotChunk = 0;
-                            if (!SetFilePointerEx(repairHandle, chunkPos, nullptr, FILE_BEGIN) ||
-                                !ReadFile(repairHandle, buf.data(), static_cast<DWORD>(step), &gotChunk, nullptr) ||
-                                gotChunk != step) {
-                                const DWORD readErr = GetLastError();
-                                CloseHandle(repairHandle);
-                                m_lastWriteError = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
-                                m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
-                                return false;
-                            }
-                            const size_t nl = buf.rfind('\n', static_cast<size_t>(gotChunk) - 1);
-                            if (nl != std::string::npos) {
-                                cleanEnd = remaining + nl + 1;
-                                break;
-                            }
-                        }
-                        LARGE_INTEGER truncPos{};
-                        truncPos.QuadPart = static_cast<LONGLONG>(cleanEnd);
-                        if (!SetFilePointerEx(repairHandle, truncPos, nullptr, FILE_BEGIN) ||
-                            !SetEndOfFile(repairHandle) ||
-                            !FlushFileBuffers(repairHandle)) {
-                            const DWORD truncErr = GetLastError();
-                            CloseHandle(repairHandle);
-                            m_lastWriteError = (truncErr != ERROR_SUCCESS) ? truncErr : ERROR_WRITE_FAULT;
-                            m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
-                            return false;
-                        }
-                    }
-                }
-                CloseHandle(repairHandle);
-                DWORD reopenErr = ERROR_SUCCESS;
-                HANDLE rh = m_ioHooks.openForAppend
-                                ? m_ioHooks.openForAppend(m_resolution.activeLogPath, reopenErr)
-                                : DefaultOpenForAppend(m_resolution.activeLogPath, reopenErr);
-                if (rh == INVALID_HANDLE_VALUE) {
-                    m_lastWriteError = reopenErr;
-                    m_lastWriteErrorReason = FormatWindowsError(reopenErr);
-                    return false;
-                }
-                m_handle = rh;
-            }
+            m_sessionDiskStartOffset = *postSizeOpt;
+            m_sessionDiskStartCaptured = true;
         }
-        DWORD postSizeErr = ERROR_SUCCESS;
-        const auto postSizeOpt = QueryActiveFileSizeLocked(&postSizeErr);
-        if (!postSizeOpt.has_value()) {
-            CloseLocked();
-            m_lastWriteError = (postSizeErr != ERROR_SUCCESS) ? postSizeErr : ERROR_READ_FAULT;
-            m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
-            return false;
-        }
-        m_sessionDiskStartOffset = *postSizeOpt;
-        m_sessionDiskStartCaptured = true;
     }
+    return true;
+}
+
+bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
+    if (outErr) *outErr = ERROR_SUCCESS;
+    DWORD sizeErr = ERROR_SUCCESS;
+    const auto initialSizeOpt = QueryActiveFileSizeLocked(&sizeErr);
+    if (!initialSizeOpt.has_value()) {
+        CloseLocked();
+        if (outErr) *outErr = (sizeErr != ERROR_SUCCESS) ? sizeErr : ERROR_READ_FAULT;
+        return false;
+    }
+    if (*initialSizeOpt == 0) {
+        return true;
+    }
+    // Fast shared-read tail check first so a healthy nonempty log can be opened
+    // concurrently by multiple loggers without taking an exclusive lock.
+    HANDLE peekHandle = CreateFileW(
+        m_resolution.activeLogPath.c_str(),
+        FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (peekHandle == INVALID_HANDLE_VALUE) {
+        const DWORD openErr = GetLastError();
+        CloseLocked();
+        if (outErr) *outErr = (openErr != ERROR_SUCCESS) ? openErr : ERROR_ACCESS_DENIED;
+        return false;
+    }
+    LARGE_INTEGER peekSz{};
+    if (!GetFileSizeEx(peekHandle, &peekSz) || peekSz.QuadPart < 0) {
+        const DWORD szErr = GetLastError();
+        CloseHandle(peekHandle);
+        CloseLocked();
+        if (outErr) *outErr = (szErr != ERROR_SUCCESS) ? szErr : ERROR_READ_FAULT;
+        return false;
+    }
+    bool needsRepair = false;
+    if (peekSz.QuadPart > 0) {
+        LARGE_INTEGER lastPos{};
+        lastPos.QuadPart = peekSz.QuadPart - 1;
+        char lastCh = '\0';
+        DWORD gotLast = 0;
+        if (!SetFilePointerEx(peekHandle, lastPos, nullptr, FILE_BEGIN) ||
+            !ReadFile(peekHandle, &lastCh, 1, &gotLast, nullptr) ||
+            gotLast != 1) {
+            const DWORD readErr = GetLastError();
+            CloseHandle(peekHandle);
+            CloseLocked();
+            if (outErr) *outErr = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
+            return false;
+        }
+        needsRepair = (lastCh != '\n');
+    }
+    CloseHandle(peekHandle);
+
+    if (!needsRepair) {
+        return true;
+    }
+
+    // Hold exclusive write access (FILE_SHARE_READ only) across re-verification,
+    // backward scan, truncation, and flush. Because no stale byte offset is retained,
+    // if a concurrent writer already repaired the tail and appended a newline-terminated
+    // action, re-verification observes lastCh == '\n' and preserves their committed record.
+    CloseLocked();
+    HANDLE repairHandle = CreateFileW(
+        m_resolution.activeLogPath.c_str(),
+        FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ,
+        nullptr,
+        OPEN_EXISTING,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (repairHandle == INVALID_HANDLE_VALUE) {
+        const DWORD openErr = GetLastError();
+        if (outErr) *outErr = (openErr != ERROR_SUCCESS) ? openErr : ERROR_SHARING_VIOLATION;
+        return false;
+    }
+    LARGE_INTEGER liveSz{};
+    if (!GetFileSizeEx(repairHandle, &liveSz) || liveSz.QuadPart < 0) {
+        const DWORD szErr = GetLastError();
+        CloseHandle(repairHandle);
+        if (outErr) *outErr = (szErr != ERROR_SUCCESS) ? szErr : ERROR_READ_FAULT;
+        return false;
+    }
+    const uint64_t totalBytes = static_cast<uint64_t>(liveSz.QuadPart);
+    if (totalBytes > 0) {
+        LARGE_INTEGER lastPos{};
+        lastPos.QuadPart = static_cast<LONGLONG>(totalBytes - 1);
+        char lastCh = '\0';
+        DWORD gotLast = 0;
+        if (!SetFilePointerEx(repairHandle, lastPos, nullptr, FILE_BEGIN) ||
+            !ReadFile(repairHandle, &lastCh, 1, &gotLast, nullptr) ||
+            gotLast != 1) {
+            const DWORD readErr = GetLastError();
+            CloseHandle(repairHandle);
+            if (outErr) *outErr = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
+            return false;
+        }
+        if (lastCh != '\n') {
+            uint64_t cleanEnd = 0;
+            uint64_t remaining = totalBytes;
+            constexpr size_t kChunk = 4096;
+            std::string buf(kChunk, '\0');
+            while (remaining > 0) {
+                const size_t step = static_cast<size_t>(std::min<uint64_t>(remaining, kChunk));
+                remaining -= step;
+                LARGE_INTEGER chunkPos{};
+                chunkPos.QuadPart = static_cast<LONGLONG>(remaining);
+                DWORD gotChunk = 0;
+                if (!SetFilePointerEx(repairHandle, chunkPos, nullptr, FILE_BEGIN) ||
+                    !ReadFile(repairHandle, buf.data(), static_cast<DWORD>(step), &gotChunk, nullptr) ||
+                    gotChunk != step) {
+                    const DWORD readErr = GetLastError();
+                    CloseHandle(repairHandle);
+                    if (outErr) *outErr = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
+                    return false;
+                }
+                const size_t nl = buf.rfind('\n', static_cast<size_t>(gotChunk) - 1);
+                if (nl != std::string::npos) {
+                    cleanEnd = remaining + nl + 1;
+                    break;
+                }
+            }
+            LARGE_INTEGER truncPos{};
+            truncPos.QuadPart = static_cast<LONGLONG>(cleanEnd);
+            if (!SetFilePointerEx(repairHandle, truncPos, nullptr, FILE_BEGIN) ||
+                !SetEndOfFile(repairHandle) ||
+                !FlushFileBuffers(repairHandle)) {
+                const DWORD truncErr = GetLastError();
+                CloseHandle(repairHandle);
+                if (outErr) *outErr = (truncErr != ERROR_SUCCESS) ? truncErr : ERROR_WRITE_FAULT;
+                return false;
+            }
+        }
+    }
+    CloseHandle(repairHandle);
+    DWORD reopenErr = ERROR_SUCCESS;
+    HANDLE rh = m_ioHooks.openForAppend
+                    ? m_ioHooks.openForAppend(m_resolution.activeLogPath, reopenErr)
+                    : DefaultOpenForAppend(m_resolution.activeLogPath, reopenErr);
+    if (rh == INVALID_HANDLE_VALUE) {
+        if (outErr) *outErr = reopenErr;
+        return false;
+    }
+    m_handle = rh;
     return true;
 }
 
@@ -539,7 +543,7 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
     m_entries.clear();
     m_sessionHeaderCommitted = false;
     m_sessionDiskStartOffset = 0;
-    m_pendingRollbackOffset.reset();
+    m_needsTailRepair = false;
     if (!EnsureOpenLocked()) {
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
         return false;
@@ -581,20 +585,18 @@ bool Logger::RollbackUnflushedWriteLocked(uint64_t preWriteSize, DWORD* outErr) 
         if (SetFilePointerEx(m_handle, pos, nullptr, FILE_BEGIN) &&
             SetEndOfFile(m_handle) &&
             FlushFileBuffers(m_handle)) {
-            m_pendingRollbackOffset.reset();
+            m_needsTailRepair = false;
             return true;
         }
     }
     CloseLocked();
     HANDLE truncHandle = CreateFileW(
         m_resolution.activeLogPath.c_str(), FILE_WRITE_DATA,
-        FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+        FILE_SHARE_READ, nullptr, OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (truncHandle == INVALID_HANDLE_VALUE) {
         if (outErr) *outErr = GetLastError();
-        if (!m_pendingRollbackOffset.has_value() || preWriteSize < *m_pendingRollbackOffset) {
-            m_pendingRollbackOffset = preWriteSize;
-        }
+        m_needsTailRepair = true;
         return false;
     }
     LARGE_INTEGER pos{};
@@ -605,27 +607,12 @@ bool Logger::RollbackUnflushedWriteLocked(uint64_t preWriteSize, DWORD* outErr) 
     const DWORD err = ok ? ERROR_SUCCESS : GetLastError();
     CloseHandle(truncHandle);
     if (ok) {
-        m_pendingRollbackOffset.reset();
+        m_needsTailRepair = false;
         return true;
     }
     if (outErr) *outErr = err;
-    if (!m_pendingRollbackOffset.has_value() || preWriteSize < *m_pendingRollbackOffset) {
-        m_pendingRollbackOffset = preWriteSize;
-    }
+    m_needsTailRepair = true;
     return false;
-}
-
-bool Logger::RepairPendingRollbackLocked(std::vector<LogEvent>& outEvents) {
-    if (!m_pendingRollbackOffset.has_value()) {
-        return true;
-    }
-    DWORD truncErr = ERROR_SUCCESS;
-    if (!RollbackUnflushedWriteLocked(*m_pendingRollbackOffset, &truncErr)) {
-        CloseLocked();
-        RecordWriteFailureLocked(truncErr != ERROR_SUCCESS ? truncErr : ERROR_WRITE_FAULT, outEvents);
-        return false;
-    }
-    return true;
 }
 
 static LogLevel InferRecoveredLogLevel(std::wstring_view line, const LogPrefixLookup& lookup) {
@@ -693,9 +680,6 @@ bool Logger::WriteSingleLineLocked(
     std::vector<LogEvent>& outEvents,
     bool requireSessionHeader) {
     const bool isSessionStart = message.starts_with(L"SESSION_START=\"");
-    if (!RepairPendingRollbackLocked(outEvents)) {
-        return false;
-    }
     if (requireSessionHeader && !m_sessionHeaderCommitted && !isSessionStart) {
         if (!WriteSingleLineLocked(LogLevel::Information, SessionStartMessage(), false, outEvents, false)) {
             return false;
@@ -1132,7 +1116,7 @@ ClearLogResult Logger::ClearLog() {
                 m_entries.clear();
                 m_sessionHeaderCommitted = false;
                 m_sessionDiskStartOffset = 0;
-                m_pendingRollbackOffset.reset();
+                m_needsTailRepair = false;
             }
         }
 
@@ -1165,9 +1149,7 @@ bool Logger::TryAgain() {
         if (!m_enabled) return true;
         std::vector<LogEvent> events;
         CloseLocked();
-        if (!RepairPendingRollbackLocked(events)) {
-            ok = false;
-        } else if (!EnsureOpenLocked()) {
+        if (!EnsureOpenLocked()) {
             RecordWriteFailureLocked(m_lastWriteError, events);
             ok = false;
         } else {
