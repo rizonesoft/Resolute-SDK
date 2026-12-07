@@ -1,0 +1,106 @@
+{
+  "ref": "D01 T01 \u00a713",
+  "title": "Verify ToolWindow Capture Provenance Note",
+  "implementation_sha": "558daa7356bcd9fbff86fa36eaeb0175a5a115e0",
+  "date": "2026-12-07",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/01-design/D01-T01-s13.md",
+      "verdict": "clean"
+    }
+  ],
+  "checks": [
+    "ctest --preset debug -L toolwindow --no-tests=error -> 7/7 passed",
+    "ctest --preset release -L toolwindow --no-tests=error -> 7/7 passed"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s13.md",
+    "verdict": "complete",
+    "candidate": "558daa7356bcd9fbff86fa36eaeb0175a5a115e0",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s13.md",
+    "candidate": "fb9e511a7e7479103a02a907d75a773f6524e8ee",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "fb9e511a7e7479103a02a907d75a773f6524e8ee",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 3,
+  "pass_cap": 33
+}

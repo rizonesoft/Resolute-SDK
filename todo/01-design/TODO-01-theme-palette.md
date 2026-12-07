@@ -44,7 +44,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [x] |
 | 11 | §11 | In-memory golden geometry unit tests | §3 | [x] |
 | 12 | §12 | Chart headful UIA SetFocus and review-record check | §5 | [ ] |
-| 13 | §13 | Verify ToolWindow capture provenance note | §6 | [ ] |
+| 13 | §13 | Verify ToolWindow capture provenance note | §6 | [x] |
 | 14 | §14 | Zero-write audit hook and writable-host checkpoint | §11 | [x] |
 
 ## 1. Palette Values in the Theme
@@ -374,6 +374,9 @@ Filed from `D01 T01 §6` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s6.md
 - [x] Commit: `docs: verify ToolWindow capture provenance against live sample controls`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L toolwindow --no-tests=error` (`7/7`) and `reskit\cmake\bin\ctest.exe --preset release -L toolwindow --no-tests=error` (`7/7`) pass with `RESOLUTE_UPDATE_GOLDENS` unset, and `docs/captures/toolwindow-README.md` matches `tests/toolwindow_test.cpp`.
+
+> **Verified:** 2026-12-07 | §13 | 558daa7356bcd9fbff86fa36eaeb0175a5a115e0
+> **Review:** `docs/reviews/d01-t01-s13.json`
 
 ## 14. Zero-Write Audit Hook and Writable-Host Checkpoint
 
