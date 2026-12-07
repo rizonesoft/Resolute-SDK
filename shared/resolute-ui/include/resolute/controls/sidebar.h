@@ -82,6 +82,7 @@ public:
     std::string ItemIconName(int idx) const;
     int  FocusedIndex() const { return m_focused; }
     int  BrushCreateCount() const { return m_brushCreateCount; }
+    static void SetFailNextBrushCreateForTest(bool fail);
 
     // Reorder control (enabled by default; ToolWindow disables it to preserve fixed layout).
     void SetReorderEnabled(bool enabled);
@@ -213,6 +214,7 @@ private:
     void  AnimateCollapse(bool collapse);
 
     static LRESULT CALLBACK SidebarProc(HWND, UINT, WPARAM, LPARAM);
+    static bool s_failNextBrushCreate;
 };
 
 } // namespace rui

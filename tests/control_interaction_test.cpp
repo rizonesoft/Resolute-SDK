@@ -690,6 +690,39 @@ TEST_CASE("Audit #16 and #19: Sidebar keyboard reorder and stable IDs preserve b
     sb.Select(0);
     rui::AnimationManager::Instance().Flush();
 
+    // Ctrl+Shift+Down and Ctrl+Shift+Up via WM_KEYDOWN reorder the focused item and preserve identity.
+    SendMessageW(sb.Handle(), WM_KEYDOWN, VK_DOWN, 0);  // focus slot 1 (id1) while slot 0 (id0) stays selected
+    REQUIRE(sb.FocusedIndex() == 1);
+    REQUIRE(sb.Selected() == 0);
+    {
+        BYTE savedKeys[256] = {};
+        REQUIRE(GetKeyboardState(savedKeys) != FALSE);
+        BYTE modKeys[256] = {};
+        std::copy(std::begin(savedKeys), std::end(savedKeys), std::begin(modKeys));
+        modKeys[VK_CONTROL] = 0x80;
+        modKeys[VK_SHIFT]   = 0x80;
+        REQUIRE(SetKeyboardState(modKeys) != FALSE);
+        struct RestoreKeys {
+            BYTE keys[256];
+            ~RestoreKeys() { SetKeyboardState(keys); }
+        } restore;
+        std::copy(std::begin(savedKeys), std::end(savedKeys), std::begin(restore.keys));
+
+        // Currently slot 0 is id0 (selected), slot 1 is id1 (focused). Move id1 down to slot 2, then back up to slot 1.
+        const int id2 = sb.ItemId(2);
+        SendMessageW(sb.Handle(), WM_KEYDOWN, VK_DOWN, 0);
+        REQUIRE(sb.ItemId(1) == id2);
+        REQUIRE(sb.ItemId(2) == id1);
+        REQUIRE(sb.FocusedIndex() == 2);
+        REQUIRE(sb.SelectedId() == id0);
+
+        SendMessageW(sb.Handle(), WM_KEYDOWN, VK_UP, 0);
+        REQUIRE(sb.ItemId(1) == id1);
+        REQUIRE(sb.ItemId(2) == id2);
+        REQUIRE(sb.FocusedIndex() == 1);
+        REQUIRE(sb.SelectedId() == id0);
+    }
+
     // When reorder is disabled (e.g. ToolWindow), Alt+Down/Up and MoveItem refuse reorder.
     sb.SetReorderEnabled(false);
     SendMessageW(sb.Handle(), WM_SYSKEYDOWN, VK_DOWN, altFlags);
@@ -988,8 +1021,19 @@ TEST_CASE("Audit #25: Sidebar, Toolbar, and ListView reuse one cached Direct2D s
             SendMessageW(sb.Handle(), WM_PAINT, 0, 0);
         }
         REQUIRE(sb.BrushCreateCount() == 1);
-        // Switching to a new offscreen target creates exactly 1 additional brush.
-        (void)RenderControlToImg(sb, 200, 320);
+        // Simulate brush creation failure on a fresh offscreen target, then verify safe retry succeeds.
+        ComPtr<IWICBitmap> bmp;
+        REQUIRE(SUCCEEDED(InteractionWic()->CreateBitmap(200, 320, GUID_WICPixelFormat32bppPBGRA,
+                                                         WICBitmapCacheOnLoad, &bmp)));
+        auto props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        ComPtr<ID2D1RenderTarget> rt;
+        REQUIRE(SUCCEEDED(rui::RenderContext::D2D()->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt)));
+        rui::Sidebar::SetFailNextBrushCreateForTest(true);
+        REQUIRE_FALSE(sb.RenderTo(rt.Get()));
+        REQUIRE(sb.BrushCreateCount() == 1);
+        REQUIRE(sb.RenderTo(rt.Get()));
         REQUIRE(sb.BrushCreateCount() == 2);
     }
 
@@ -1005,7 +1049,19 @@ TEST_CASE("Audit #25: Sidebar, Toolbar, and ListView reuse one cached Direct2D s
             SendMessageW(tb.Handle(), WM_PAINT, 0, 0);
         }
         REQUIRE(tb.BrushCreateCount() == 1);
-        (void)RenderControlToImg(tb, 480, static_cast<UINT>(tb.ScaledHeight()));
+        // Simulate brush creation failure on a fresh offscreen target, then verify safe retry succeeds.
+        ComPtr<IWICBitmap> bmp;
+        REQUIRE(SUCCEEDED(InteractionWic()->CreateBitmap(480, static_cast<UINT>(tb.ScaledHeight()),
+                                                         GUID_WICPixelFormat32bppPBGRA, WICBitmapCacheOnLoad, &bmp)));
+        auto props = D2D1::RenderTargetProperties(
+            D2D1_RENDER_TARGET_TYPE_SOFTWARE,
+            D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f);
+        ComPtr<ID2D1RenderTarget> rt;
+        REQUIRE(SUCCEEDED(rui::RenderContext::D2D()->CreateWicBitmapRenderTarget(bmp.Get(), props, &rt)));
+        rui::Toolbar::SetFailNextBrushCreateForTest(true);
+        REQUIRE_FALSE(tb.RenderTo(rt.Get()));
+        REQUIRE(tb.BrushCreateCount() == 1);
+        REQUIRE(tb.RenderTo(rt.Get()));
         REQUIRE(tb.BrushCreateCount() == 2);
     }
 

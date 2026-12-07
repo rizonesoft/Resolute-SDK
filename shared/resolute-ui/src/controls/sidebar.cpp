@@ -621,11 +621,21 @@ bool Sidebar::MoveItem(int fromIdx, int delta) {
     return true;
 }
 
+bool Sidebar::s_failNextBrushCreate = false;
+
+void Sidebar::SetFailNextBrushCreateForTest(bool fail) {
+    s_failNextBrushCreate = fail;
+}
+
 ID2D1SolidColorBrush* Sidebar::EnsureBrush() {
     if (!m_rt) return nullptr;
     if (m_brushTarget != m_rt.Get() || !m_solidBrush) {
         m_solidBrush.Reset();
         m_brushTarget = nullptr;
+        if (s_failNextBrushCreate) {
+            s_failNextBrushCreate = false;
+            return nullptr;
+        }
         ComPtr<ID2D1SolidColorBrush> br;
         if (SUCCEEDED(m_rt->CreateSolidColorBrush(D2D1::ColorF(0, 0), &br)) && br) {
             m_solidBrush = std::move(br);

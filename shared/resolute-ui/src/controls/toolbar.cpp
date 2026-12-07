@@ -59,6 +59,11 @@ LRESULT CALLBACK ToolbarTooltipProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 Toolbar::OverflowMenuTestHooks* Toolbar::s_overflowMenuHooks = nullptr;
 Toolbar::ModalChoiceFn          Toolbar::s_modalChoiceHook   = nullptr;
+bool                            Toolbar::s_failNextBrushCreate = false;
+
+void Toolbar::SetFailNextBrushCreateForTest(bool fail) {
+    s_failNextBrushCreate = fail;
+}
 
 void Toolbar::SetOverflowMenuTestHooks(OverflowMenuTestHooks* hooks) {
     s_overflowMenuHooks = hooks;
@@ -540,6 +545,10 @@ ID2D1SolidColorBrush* Toolbar::EnsureBrush() {
     if (m_brushTarget != m_rt.Get() || !m_solidBrush) {
         m_solidBrush.Reset();
         m_brushTarget = nullptr;
+        if (s_failNextBrushCreate) {
+            s_failNextBrushCreate = false;
+            return nullptr;
+        }
         ComPtr<ID2D1SolidColorBrush> br;
         if (SUCCEEDED(m_rt->CreateSolidColorBrush(D2D1::ColorF(0, 0), &br)) && br) {
             m_solidBrush = std::move(br);

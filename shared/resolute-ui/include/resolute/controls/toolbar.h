@@ -74,6 +74,7 @@ public:
     int  PressedIndex() const { return m_pressed; }
     bool IsCompact() const { return m_compact; }
     int  BrushCreateCount() const { return m_brushCreateCount; }
+    static void SetFailNextBrushCreateForTest(bool fail);
     HWND TooltipHandle() const { return m_tooltipHwnd; }
     UINT_PTR PendingTooltipTimerId() const { return m_tooltipTimer; }
     bool IsTooltipVisible() const;
@@ -90,6 +91,7 @@ private:
     std::shared_ptr<bool> m_windowAlive;
     static OverflowMenuTestHooks* s_overflowMenuHooks;
     static ModalChoiceFn          s_modalChoiceHook;
+    static bool                   s_failNextBrushCreate;
     // ── Item Model ──────────────────────────────────────────
     enum class ItemKind : uint8_t {
         Button,       // regular clickable button (icon ± label)
