@@ -8,7 +8,7 @@ title: "TODO-01 -- The framework and repair contract come home"
 
 # TODO-01 -- The framework and repair contract come home
 
-> **Goal:** The two shared layers every tool is waiting for, the framework and the repair contract, are planned in this repository in full, and the shared material still sitting in Resolute (the reference-data tooling and the AutoIt framework the ports are measured against) has moved here, so a tool's plan can depend on a section that exists.
+> **Goal:** The two shared layers every tool is waiting for, the framework and the repair contract, are planned in this repository in full, the shared reference-data tooling has moved here, and the pinned AutoIt framework reference location and licence rules are documented, so a tool's plan can depend on a section that exists.
 
 > **Current state:** Measured 2026-11-15. Neither layer exists in code. Their plans are in `rizonesoft/Resolute` at `840bac79`: `todo/01-framework/` (three files; the plan counts 7 of 33 framework-phase sections done, all of them specification and inventory) and `todo/02-repair-contract/TODO-01-repair-contract.md`. They name paths under `src/framework/` and `src/repair/` in Resolute, which is now the launcher only. The reference-data tooling (`tools/refdata/`, `scripts/refdata-embed.py`, `scripts/refdata-verify.py`, `cmake/ResoluteRefdata.cmake`, `docs/reference-data.md`) and the AutoIt framework (`resolute_au3/SDK/Includes/`, `SDK/Concrete/ReBar/`, `SDK/Resources/`) are still in Resolute.
 
@@ -24,7 +24,7 @@ title: "TODO-01 -- The framework and repair contract come home"
 
 - `todo/05-framework/` and `todo/06-repair-contract/` hold validated plan files covering every open section of Resolute's two domains, with paths under `framework/`, `shared/resolute-ui/`, and `repair/` in this repository (domains `03` and `04` are owned by `03-installer/` and `04-release/`).
 - The reference-data tooling builds and passes its checks from here, and a tool embeds a dataset through the SDK.
-- The AutoIt framework sits under `reference/au3-sdk/` as the frozen specification, and Resolute carries none of the four.
+- The shared AutoIt framework reference is pinned to private `rizonesoft/Resolute-Classic` in `docs/layer-plans.md` (with no GPL copy in this MIT repository, recognizing `Resolute`'s retained `resolute_au3/` launcher specification), and `Resolute` carries none of the moved framework plans, repair-contract plans, or reference-data tooling.
 
 **Adjacency:** all=not-applicable (this file authors plans and moves tooling and reference material; the surfaces the layers will have are declared by the plan files §1 and §2 author)
 
@@ -37,7 +37,7 @@ title: "TODO-01 -- The framework and repair contract come home"
 | 1 | §1 | Framework plan authored from Resolute's domain 01 | -- | [x] |
 | 2 | §2 | Repair contract plan authored from Resolute's domain 02 | §1 | [ ] |
 | 3 | §3 | Reference-data tooling moved from Resolute | -- | [ ] |
-| 4 | §4 | AutoIt framework reference moved from Resolute | -- | [ ] |
+| 4 | §4 | AutoIt framework reference named | -- | [ ] |
 
 ## 1. Framework Plan Authored From Resolute's Domain 01
 
@@ -110,7 +110,9 @@ Reference data (BIOS beep codes first) is authored in a database, exported to co
 
 ## 4. AutoIt Framework Reference Named
 
-Every ported tool is measured against its AutoIt original, and every original includes the shared AutoIt framework: `ReBar`, the shared includes and the shared resources. Each port carries its own tool's source under `reference/au3/`; the shared part lives once. It was to be copied here. The operator decided otherwise on 2026-11-16: this repository is public and MIT, and the AutoIt tree is GPL with four community includes of unknown licence, so the whole AutoIt suite went to the private `rizonesoft/Resolute-Classic` (`D:\GitHub\Resolute-Classic`), byte for byte from Resolute at `8fca9fbf`, and no copy is kept here. Resolute keeps the launcher's and the framework's AutoIt source under `resolute_au3/` as its own specification.
+> **Started:** 2026-12-07T03:51:00Z
+
+Every ported tool is measured against its AutoIt original, and every original includes the shared AutoIt framework: `ReBar`, the shared includes and the shared resources. Each port carries its own tool's source under `reference/au3/`; the shared part lives once. It was to be copied here. The operator decided otherwise on 2026-11-16: this repository is public and MIT, and the AutoIt tree is GPL with four community includes of unknown licence, so the whole AutoIt suite went to the private `rizonesoft/Resolute-Classic` (`D:\GitHub\Resolute-Classic`), byte for byte for all imported files from Resolute at `8fca9fbf` (excluding `SDK/Signing/`), and no copy is kept here. Resolute keeps the launcher's and the framework's AutoIt source under `resolute_au3/` as its own specification. **Corrected 2026-12-07 (plan review):** Folded all 3 findings: (P2) updated Goal, Outcome, and §4 Implementation Order Deliverable so closeout requires the pinned `Resolute-Classic` reference rather than `reference/au3-sdk/`; (P2) recorded all 6 historical `SDK/Signing/` basenames and file types from git tree metadata (`8fca9fbf`, without opening content), qualified "byte-for-byte" as applying to imported files, and required read-back of the GPL prohibition and never-sign rule in Section 2; (P3) reformatted `docs/layer-plans.md` tables to `<= 120` chars per row (closing `D02 T01 §1` Reconciliation 1 P3) while verifying all 30 source-to-SDK mappings and all 17 exact review filenames are preserved 1:1.
 
 **Phase:** 3
 **Needs:** none
@@ -118,14 +120,14 @@ Every ported tool is measured against its AutoIt original, and every original in
 
 **Build order:**
 
-1. Record in `docs/layer-plans.md` where the AutoIt framework reference is read and how it is cited. Done when: `docs/layer-plans.md` names Resolute-Classic and its five framework folders.
+1. Record in `docs/layer-plans.md` where the AutoIt framework reference is read, its citation form, the licence rule, and the historical `SDK/Signing/` file names/types, and verify all Markdown table rows in `docs/layer-plans.md` stay `<= 120` chars while preserving all 30 mappings and 17 exact review filenames. Done when: `docs/layer-plans.md` passes read-back and table-width/preservation checks, and `validate` plus `plan --check` exit 0.
 
-- [ ] Record in `docs/layer-plans.md` where the shared AutoIt framework is read: `SDK/Includes/`, `SDK/UDF/`, `SDK/Templates/`, `SDK/Resources/` and `SDK/Concrete/ReBar/` of Resolute-Classic, cited as path and line at that repository's commit. Done when: the file names the repository, the five folders and the citation form, and says no copy exists here and why. Cheaper substitute: a sentence in a commit message, which a later session cannot find.
-- [ ] State the licence rule beside it: the AutoIt source is read for what the suite did, never ported line by line where a community include's licence is unknown (`CompInfo.au3`, `FFLabels.au3`, `GUICtrlFFLabel.au3`, `SSLG.au3`), and nothing GPL is copied into this repository. Done when: the file names those four and the rule.
-- [ ] Record that `SDK/Signing/` is in neither repository: it held a test certificate with its private key, left out of Resolute-Classic and removed from Resolute's tree on 2026-11-16, and still visible in Resolute's public history. Done when: the file says so by file name and type, never by content, and says nothing is ever signed with that certificate.
-- [ ] Commit: `reference: where the AutoIt framework is read, and why it is not copied here`
+- [x] Record in `docs/layer-plans.md` where the shared AutoIt framework is read: `SDK/Includes/`, `SDK/UDF/`, `SDK/Templates/`, `SDK/Resources/` and `SDK/Concrete/ReBar/` of `rizonesoft/Resolute-Classic` (`e507a90`, initial import `a604382` byte-for-byte for imported files from `8fca9fbf`), cited as `Resolute-Classic@<commit>:<path>:<line>`, and explain why no copy exists here (recognizing `Resolute`'s retained `resolute_au3/`). Done when: the file names the repository, five folders, citation form, and rationale. Cheaper substitute: a sentence in a commit message, which a later session cannot find.
+- [x] State the licence rule beside it: read AutoIt source for behavioral specification only, never port line by line where a community include's licence is unknown (`CompInfo.au3`, `FFLabels.au3`, `GUICtrlFFLabel.au3`, `SSLG.au3`), and copy nothing GPL into this MIT repository. Done when: direct read-back of Section 2 confirms the four includes, the no-line-by-line rule, and the GPL prohibition.
+- [x] Record that `SDK/Signing/` is in neither repository's working tree (omitted from `Resolute-Classic` and removed from `Resolute` on 2026-11-16, still visible in `Resolute`'s public history), naming all six historical files strictly by name and type (`Rizonesoft(test).cer`, `Rizonesoft(test).pfx`, `Signing.ini`, `certmgr.msc.lnk`, `create.cmd`, `sign.cmd`, never content) and stating nothing is ever signed with that certificate. Also reformat `docs/layer-plans.md` tables to `<= 120` chars/row preserving all 30 source mappings and all 17 exact review filenames (`D02 T01 §1` P3). Done when: direct read-back confirms the signing rule and Python checks confirm max table row `<= 120`, 30 mappings, and 17 exact filenames.
+- [x] Commit: `reference: where the AutoIt framework is read, and why it is not copied here`
 
-**Test checkpoint:** `python scripts/todo-graph.py validate` exits 0, and `docs/layer-plans.md` names Resolute-Classic, the five folders, the citation form, the four includes and the Signing folder.
+**Test checkpoint:** `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check` exit 0, direct read-back of `docs/layer-plans.md` Section 2 confirms `Resolute-Classic`, all five folders, the citation form, the four includes, the GPL prohibition, all six `SDK/Signing/` file names/types, and the never-sign rule, and automated checks confirm every Markdown table row in `docs/layer-plans.md` is `<= 120` chars with all 30 source mappings and 17 exact review filenames preserved.
 
 ## Verification
 

@@ -12,47 +12,92 @@ Resolute `python scripts/todo-graph.py query stats` before moving Domain 01 (`b5
 
 | Resolute Ref | Title | State | SDK Owner / Disposition |
 | --- | --- | --- | --- |
-| `D01 T01 §1` | Application Shell and Lifecycle | Moved | `D05 T01 §1` (`TODO-01-framework-core.md`) |
-| `D01 T01 §2` | Settings: One Writer, One Path | Moved | `D05 T01 §2` (`TODO-01-framework-core.md`) |
-| `D01 T01 §3` | Logging and the Log Surface | Moved | `D05 T01 §3` (`TODO-01-framework-core.md`) |
-| `D01 T01 §4` | Localization and the Pack Loader | Moved | `D05 T01 §4` (`TODO-01-framework-core.md`) |
-| `D01 T01 §5` | Update Check and Consolidation Announcement | Moved | `D05 T01 §5` (`TODO-01-framework-core.md`) |
-| `D01 T01 §6` | Elevation and Its Refusal Path | Moved | `D05 T01 §6` (`TODO-01-framework-core.md`) |
-| `D01 T01 §7` | Adopt the UI Library and Its Surfaces | Moved (split) | `D05 T02 §1`, `D05 T02 §2`, `D05 T02 §3` (`TODO-02-framework-surfaces.md`) |
-| `D01 T01 §8` | Extend the UI Library for the Tools | Moved | `D05 T02 §4` (`TODO-02-framework-surfaces.md`) |
-| `D01 T01 §9` | Standalone Proof in an Empty Folder | Moved | `D05 T01 §10` (`TODO-01-framework-core.md`) |
-| `D01 T01 §10` | Crash Handling and Single Instance | Moved | `D05 T01 §7` (`TODO-01-framework-core.md`) |
-| `D01 T01 §11` | Command Line and Exit Codes | Moved | `D05 T01 §8` (`TODO-01-framework-core.md`) |
-| `D01 T01 §12` | About Dialog, From the Registry | Prior move | Kept in Resolute `D06 T01 §17` (registry-backed rows); descriptor-backed About in `D05 T02 §3` |
-| `D01 T01 §13` | F1 Context Help | Prior move | Kept in Resolute `D06 T01 §18`; Help menu entry reserved in `D05 T02 §1` |
-| `D01 T01 §14` | Embedded Dataset Loader | Moved | `D05 T01 §9` (`TODO-01-framework-core.md`, depends on `D02 T01 §3`) |
-| `D01 T02 §1` | Tokens Made Unbypassable | Moved | `D05 T03 §1` (`TODO-03-design-system.md`) |
-| `D01 T02 §2` | Spacing Grid, Density, and Responsive Layout | Moved | `D05 T03 §2` (`TODO-03-design-system.md`) |
-| `D01 T02 §3` | Content Area: Virtualization and Scrolling | Moved | `D05 T03 §3` (`TODO-03-design-system.md`) |
-| `D01 T02 §4` | Window Chrome and Shell Integration | Moved | `D05 T03 §4` (`TODO-03-design-system.md`) |
-| `D01 T02 §5` | The Accessibility Floor | Moved | `D05 T03 §5` (`TODO-03-design-system.md`) |
-| `D01 T02 §6` | Performance Floor | Moved | `D05 T03 §6` (`TODO-03-design-system.md`) |
-| `D01 T02 §7` | Text Presentation and Machine Values | Moved | `D05 T03 §7` (`TODO-03-design-system.md`) |
-| `D01 T02 §8` | Menu Bar and the Complete Popup Menu | Moved | `D05 T03 §8` (`TODO-03-design-system.md`) |
-| `D01 T02 §9` | Form Controls: Button, Checkbox, Input, and Combo | Moved | `D05 T03 §9` (`TODO-03-design-system.md`) |
-| `D01 T03 §1` | Standard Window, Menus, and Message Layer | Verified | Spec in Resolute; build matrix (25 rows) owned by `D05 T02 §1` |
-| `D01 T03 §2` | Preferences Shell, General, and Performance | Verified | Spec in Resolute; build matrix (37 rows) owned by `D05 T02 §2` (startup priority/trim in `D05 T01 §2`) |
-| `D01 T03 §3` | Preferences Language Page and Tool-Page Contract | Verified | Spec in Resolute; Language & tool-page matrices owned by `D05 T02 §2` (restart in `D05 T01 §7`, RTL in `D05 T03 §7`) |
-| `D01 T03 §4` | Per-Tool Log Surface | Verified | Spec in Resolute; log surface matrix owned by `D05 T01 §3` and `D05 T02 §1` |
-| `D01 T03 §5` | Update Dialog and Announcement | Verified | Spec in Resolute; update matrix owned by `D05 T01 §5`; user-level link launch in `D05 T02 §1` |
-| `D01 T03 §6` | Refusal, Crash, Singleton, and Shutdown Notices | Verified | Spec in Resolute; 34-row matrix owned by `D05 T01 §6`, `D05 T01 §7`, `D05 T01 §8` |
-| `D01 T03 §7` | Splash, Donate, and the String Audit | Verified | Spec in Resolute; no-splash in `D05 T01 §1`, no-Donate in `D05 T02 §1` and `D05 T02 §3` |
+| `D01 T01 §1` | Application Shell and Lifecycle | Moved | `D05 T01 §1` |
+| `D01 T01 §2` | Settings: One Writer, One Path | Moved | `D05 T01 §2` |
+| `D01 T01 §3` | Logging and the Log Surface | Moved | `D05 T01 §3` |
+| `D01 T01 §4` | Localization and the Pack Loader | Moved | `D05 T01 §4` |
+| `D01 T01 §5` | Update Check and Consolidation Announcement | Moved | `D05 T01 §5` |
+| `D01 T01 §6` | Elevation and Its Refusal Path | Moved | `D05 T01 §6` |
+| `D01 T01 §7` | Adopt the UI Library and Its Surfaces | Split | `D05 T02 §1`, `D05 T02 §2`, `D05 T02 §3` |
+| `D01 T01 §8` | Extend the UI Library for the Tools | Moved | `D05 T02 §4` |
+| `D01 T01 §9` | Standalone Proof in an Empty Folder | Moved | `D05 T01 §10` |
+| `D01 T01 §10` | Crash Handling and Single Instance | Moved | `D05 T01 §7` |
+| `D01 T01 §11` | Command Line and Exit Codes | Moved | `D05 T01 §8` |
+| `D01 T01 §12` | About Dialog, From the Registry | Prior move | Resolute `D06 T01 §17`; descriptor About in `D05 T02 §3` |
+| `D01 T01 §13` | F1 Context Help | Prior move | Resolute `D06 T01 §18`; Help slot in `D05 T02 §1` |
+| `D01 T01 §14` | Embedded Dataset Loader | Moved | `D05 T01 §9` (depends on `D02 T01 §3`) |
+| `D01 T02 §1` | Tokens Made Unbypassable | Moved | `D05 T03 §1` |
+| `D01 T02 §2` | Spacing Grid, Density, and Responsive Layout | Moved | `D05 T03 §2` |
+| `D01 T02 §3` | Content Area: Virtualization and Scrolling | Moved | `D05 T03 §3` |
+| `D01 T02 §4` | Window Chrome and Shell Integration | Moved | `D05 T03 §4` |
+| `D01 T02 §5` | The Accessibility Floor | Moved | `D05 T03 §5` |
+| `D01 T02 §6` | Performance Floor | Moved | `D05 T03 §6` |
+| `D01 T02 §7` | Text Presentation and Machine Values | Moved | `D05 T03 §7` |
+| `D01 T02 §8` | Menu Bar and the Complete Popup Menu | Moved | `D05 T03 §8` |
+| `D01 T02 §9` | Form Controls: Button, Checkbox, Input, and Combo | Moved | `D05 T03 §9` |
+| `D01 T03 §1` | Standard Window, Menus, and Message Layer | Verified | Spec in Resolute; 25-row matrix in `D05 T02 §1` |
+| `D01 T03 §2` | Preferences Shell, General, and Performance | Verified | Spec in Resolute; 37 rows `D05 T02 §2`, startup `T01 §2` |
+| `D01 T03 §3` | Preferences Language Page and Tool-Page Contract | Verified | Spec; `D05 T02 §2`, restart `T01 §7`, RTL `T03 §7` |
+| `D01 T03 §4` | Per-Tool Log Surface | Verified | Spec in Resolute; `D05 T01 §3` and `D05 T02 §1` |
+| `D01 T03 §5` | Update Dialog and Announcement | Verified | Spec in Resolute; `D05 T01 §5`, user links `D05 T02 §1` |
+| `D01 T03 §6` | Refusal, Crash, Singleton, and Shutdown Notices | Verified | Spec; 34-row matrix in `D05 T01 §6`, `§7`, `§8` |
+| `D01 T03 §7` | Splash, Donate, and the String Audit | Verified | Spec; no-splash `D05 T01 §1`, no-Donate `T02 §1`/`§3` |
 
 ### Verified Specification Evidence (`rizonesoft/Resolute` `D01 T03 §1` to `§7`)
 
-All seven sections of `todo/01-framework/TODO-03-framework-surfaces.md` were stamped in `rizonesoft/Resolute` (file closed out in commit `d4361805`):
+All seven sections of `todo/01-framework/TODO-03-framework-surfaces.md` were stamped in `rizonesoft/Resolute` (file closed out in commit `d4361805`). Every review record below lives under `docs/reviews/01-framework/` in `rizonesoft/Resolute`:
 
-| Resolute Ref | Stamp Commit | Spec Document | Review Record(s) (under `docs/reviews/01-framework/`) |
+| Resolute Ref | Stamp | Spec Document (`docs/framework/`) | Review Record (`docs/reviews/01-framework/`) |
 | --- | --- | --- | --- |
-| `D01 T03 §1` | `ff812f5a` | `docs/framework/standard-window.md` | `D01-T03-s1.md`, `D01-T03-s1-repair.md`, `D01-T03-s1-repair2.md`, `D01-T03-s1-repair3.md` |
-| `D01 T03 §2` | `1f70e3e8` | `docs/framework/preferences.md` | `D01-T03-s2.md`, `D01-T03-s2-repair.md`, `D01-T03-s2-repair2.md`, `D01-T03-s2-repair3.md` |
-| `D01 T03 §3` | `5d990b77` | `docs/framework/language-page.md`, `docs/framework/tool-pages.md` | `D01-T03-s3.md`, `D01-T03-s3-repair.md` |
-| `D01 T03 §4` | `151aeebd` | `docs/framework/log-surface.md` | `D01-T03-s4.md`, `D01-T03-s4-repair.md` |
-| `D01 T03 §5` | `8448d57c` | `docs/framework/update-notices.md` | `D01-T03-s5.md`, `D01-T03-s5-repair.md` |
-| `D01 T03 §6` | `0f7644db` | `docs/framework/notices.md` | `D01-T03-s6.md`, `D01-T03-s6-repair.md` |
-| `D01 T03 §7` | `e5052a70` | `docs/framework/string-audit.md` | `D01-T03-s7.md` |
+| `D01 T03 §1` | `ff812f5a` | `standard-window.md` | `D01-T03-s1.md` |
+| `D01 T03 §1` | `ff812f5a` | `standard-window.md` | `D01-T03-s1-repair.md` |
+| `D01 T03 §1` | `ff812f5a` | `standard-window.md` | `D01-T03-s1-repair2.md` |
+| `D01 T03 §1` | `ff812f5a` | `standard-window.md` | `D01-T03-s1-repair3.md` |
+| `D01 T03 §2` | `1f70e3e8` | `preferences.md` | `D01-T03-s2.md` |
+| `D01 T03 §2` | `1f70e3e8` | `preferences.md` | `D01-T03-s2-repair.md` |
+| `D01 T03 §2` | `1f70e3e8` | `preferences.md` | `D01-T03-s2-repair2.md` |
+| `D01 T03 §2` | `1f70e3e8` | `preferences.md` | `D01-T03-s2-repair3.md` |
+| `D01 T03 §3` | `5d990b77` | `language-page.md`, `tool-pages.md` | `D01-T03-s3.md` |
+| `D01 T03 §3` | `5d990b77` | `language-page.md`, `tool-pages.md` | `D01-T03-s3-repair.md` |
+| `D01 T03 §4` | `151aeebd` | `log-surface.md` | `D01-T03-s4.md` |
+| `D01 T03 §4` | `151aeebd` | `log-surface.md` | `D01-T03-s4-repair.md` |
+| `D01 T03 §5` | `8448d57c` | `update-notices.md` | `D01-T03-s5.md` |
+| `D01 T03 §5` | `8448d57c` | `update-notices.md` | `D01-T03-s5-repair.md` |
+| `D01 T03 §6` | `0f7644db` | `notices.md` | `D01-T03-s6.md` |
+| `D01 T03 §6` | `0f7644db` | `notices.md` | `D01-T03-s6-repair.md` |
+| `D01 T03 §7` | `e5052a70` | `string-audit.md` | `D01-T03-s7.md` |
+
+## 2. AutoIt Framework Reference (`rizonesoft/Resolute-Classic`)
+
+No copy of the AutoIt framework is kept in `rizonesoft/Resolute-SDK`. This repository is public and MIT-licenced, whereas the AutoIt suite is GPL v3 and includes four community includes of unknown licence. Per the operator's 2026-11-16 decision, the AutoIt suite was archived into the private repository `rizonesoft/Resolute-Classic` (`D:\GitHub\Resolute-Classic`, current HEAD `e507a90`, initial import `a604382` byte-for-byte for all imported files from `rizonesoft/Resolute` at `8fca9fbf`, excluding `SDK/Signing/`). `rizonesoft/Resolute` retains `resolute_au3/` as its own launcher and framework specification.
+
+### Where the Shared AutoIt Framework Is Read and Cited
+
+Read the shared AutoIt framework from these five folders in `rizonesoft/Resolute-Classic`:
+
+- `SDK/Includes/`
+- `SDK/UDF/`
+- `SDK/Templates/`
+- `SDK/Resources/`
+- `SDK/Concrete/ReBar/`
+
+Citation form: `Resolute-Classic@<commit>:<path>:<line>` (for example, `Resolute-Classic@e507a90:SDK/Concrete/ReBar/ReBar.au3:374`).
+
+### Licence Rule
+
+- Read the AutoIt source strictly for behavioral specification (what the suite did, its settings keys, message texts, and edge cases).
+- Never copy GPL code into `rizonesoft/Resolute-SDK` (which is MIT-licenced).
+- Never port line by line from the four community includes whose licence is unknown (`SDK/Includes/CompInfo.au3`, `SDK/Includes/FFLabels.au3`, `SDK/Includes/GUICtrlFFLabel.au3`, `SDK/Includes/SSLG.au3`).
+
+### Historical `SDK/Signing/` Directory
+
+`SDK/Signing/` exists in neither `rizonesoft/Resolute-Classic` nor `rizonesoft/Resolute`'s working tree. It was omitted from `Resolute-Classic` and removed from `Resolute`'s working tree on 2026-11-16, though it remains visible in `Resolute`'s public git history (for example at `8fca9fbf`). Listed strictly by historical file name and type (never content):
+
+- `Rizonesoft(test).cer` (X.509 test certificate)
+- `Rizonesoft(test).pfx` (PKCS#12 test certificate archive with private key)
+- `Signing.ini` (signing configuration file)
+- `certmgr.msc.lnk` (Windows shortcut to Certificate Manager)
+- `create.cmd` (batch script)
+- `sign.cmd` (batch script)
+
+Nothing is ever signed with that test certificate.
