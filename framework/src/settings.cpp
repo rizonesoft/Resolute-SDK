@@ -388,8 +388,20 @@ SettingsResolution ResolveSettings(const ToolDescriptor& desc, const SettingsEnv
 
     const std::wstring iniFilename = desc.shortName + L".ini";
     const std::filesystem::path adjacentIni = exeDir / iniFilename;
-    std::error_code ec;
-    const bool hasAdjacentIni = std::filesystem::is_regular_file(adjacentIni, ec);
+    const DWORD adjAttrs = GetFileAttributesW(adjacentIni.c_str());
+    bool hasAdjacentIni = false;
+    if (adjAttrs == INVALID_FILE_ATTRIBUTES) {
+        const DWORD attrErr = GetLastError();
+        if (attrErr != ERROR_FILE_NOT_FOUND && attrErr != ERROR_PATH_NOT_FOUND) {
+            res.ok = false;
+            res.error = L"Could not inspect adjacent settings file (" + adjacentIni.wstring() + L"): " +
+                        FormatWindowsError(attrErr);
+            return res;
+        }
+        hasAdjacentIni = false;
+    } else {
+        hasAdjacentIni = (adjAttrs & FILE_ATTRIBUTE_DIRECTORY) == 0;
+    }
 
     if (hasAdjacentIni) {
         bool isPortableZero = false;

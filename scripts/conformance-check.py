@@ -2104,68 +2104,81 @@ def _parse_ini_file_for_c03(ini_file: Path) -> dict[tuple[str, str], str]:
     return kv
 
 
-def _c03_value_to_ini_str(v) -> str:
-    if isinstance(v, bool):
-        return "1" if v else "0"
-    return str(v)
+def _run_c03_child(argv: list[str], cwd: Path, timeout_sec: float = 15.0) -> tuple[int, str]:
+    """Run a consumer executable for C03 with CREATE_NO_WINDOW and full process-tree kill on timeout."""
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    proc = subprocess.Popen(
+        argv,
+        cwd=str(cwd),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        creationflags=creationflags,
+    )
+    try:
+        out, _ = proc.communicate(timeout=timeout_sec)
+        return proc.returncode, out or ""
+    except subprocess.TimeoutExpired:
+        if sys.platform == "win32":
+            subprocess.run(
+                ["taskkill", "/PID", str(proc.pid), "/T", "/F"],
+                capture_output=True,
+                creationflags=creationflags,
+            )
+        else:
+            proc.kill()
+        out, _ = proc.communicate()
+        return -1, f"timed out after {timeout_sec}s: {out or ''}"
 
 
 def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
-    """C03 (readback): verify settings are stored in an .ini written by the shared writer,
-    exist on disk with matching values (independently parsed from the .ini file), and were
-    read back identically by a fresh process after restart."""
-    rec = result.get("settings_readback")
-    if isinstance(rec, dict) and tool in rec and isinstance(rec[tool], dict):
-        rec = rec[tool]
-    if not isinstance(rec, dict):
-        return ("FAIL", "missing settings_readback evidence in conformance result")
-    ini_path = rec.get("ini_path")
-    if not isinstance(ini_path, str) or not ini_path.strip():
-        return ("FAIL", "settings_readback.ini_path is missing")
-    if not ini_path.lower().endswith(".ini"):
-        return ("FAIL", f"settings file {ini_path!r} is not an .ini file")
-    if rec.get("fresh_process") is not True:
-        return ("FAIL", "settings read-back was not verified in a fresh process after restart")
-    written = rec.get("written")
-    read_back = rec.get("read_back")
-    if not isinstance(written, dict) or not written:
-        return ("FAIL", "settings_readback.written must be a non-empty object")
-    if not isinstance(read_back, dict) or not read_back:
-        return ("FAIL", "settings_readback.read_back must be a non-empty object")
-    if rec.get("passed") is not True:
-        return ("FAIL", f"settings_readback reported passed={rec.get('passed')!r}")
-    mismatches = [
-        f"{k}: wrote {v!r} ({type(v).__name__}), read {read_back.get(k)!r} ({type(read_back.get(k)).__name__})"
-        for k, v in written.items()
-        if k not in read_back or type(read_back[k]) is not type(v) or read_back[k] != v
-    ]
-    if mismatches:
-        return ("FAIL", "settings read-back mismatch: " + "; ".join(mismatches[:4]))
+    """C03 (readback): drive the consumer executable across fresh processes in an isolated
+    empty directory with a per-run nonce: Process 1 writes the nonce via the shared .ini writer
+    and exits; C03 independently parses <Tool>.ini on disk; Process 2 starts fresh and verifies
+    the nonce; deleting <Tool>.ini causes Process 3 to fail (proving real disk read-back)."""
+    import uuid as _uuid
 
-    # Independently verify the .ini file actually exists on disk and contains every written key/value.
-    ini_file = Path(ini_path)
-    if not ini_file.is_absolute():
-        ini_file = root / ini_file
-    if not ini_file.is_file():
-        return ("FAIL", f"settings file {ini_path!r} does not exist on disk")
+    exe_rel = spec.get("exe")
+    if not isinstance(exe_rel, str) or not exe_rel.strip():
+        return ("FAIL", "tool spec has no 'exe' path for C03 read-back verification")
+    exe_path = Path(exe_rel)
+    if not exe_path.is_absolute():
+        exe_path = root / exe_path
+    if not exe_path.is_file():
+        return ("FAIL", f"consumer executable {exe_rel!r} does not exist")
+
+    nonce = f"c03_{_uuid.uuid4().hex}"
+    tmp_run = Path(tempfile.mkdtemp(prefix=f"resolute_c03_{tool}_"))
     try:
-        disk_kv = _parse_ini_file_for_c03(ini_file)
-    except OSError as exc:
-        return ("FAIL", f"settings file {ini_path!r} could not be read: {exc}")
-    tool_sec = tool.lower()
-    disk_mismatches: list[str] = []
-    for k, v in written.items():
-        if "." in k:
-            sec, key_name = k.split(".", 1)
-            disk_val = disk_kv.get((sec.strip().lower(), key_name.strip().lower()))
-        else:
-            disk_val = disk_kv.get((tool_sec, k.strip().lower()))
-        expected_str = _c03_value_to_ini_str(v)
-        if disk_val is None or disk_val != expected_str:
-            disk_mismatches.append(f"{k}: expected {expected_str!r} on disk, found {disk_val!r}")
-    if disk_mismatches:
-        return ("FAIL", "on-disk .ini mismatch: " + "; ".join(disk_mismatches[:4]))
-    return ("PASS", f"{len(written)} setting(s) verified on disk and survived restart in {ini_path}")
+        rc1, out1 = _run_c03_child([str(exe_path), "--write-setting", str(tmp_run), "C03Probe", nonce], tmp_run)
+        if rc1 != 0:
+            return ("FAIL", f"C03 writer process failed (exit {rc1}): {out1.strip()[:200]}")
+
+        ini_file = tmp_run / f"{tool}.ini"
+        if not ini_file.is_file():
+            return ("FAIL", f"writer process did not create {tool}.ini on disk")
+        try:
+            disk_kv = _parse_ini_file_for_c03(ini_file)
+        except OSError as exc:
+            return ("FAIL", f"could not read {tool}.ini from disk: {exc}")
+        disk_val = disk_kv.get((tool.lower(), "c03probe"))
+        if disk_val != nonce:
+            return ("FAIL", f"on-disk {tool}.ini mismatch: expected C03Probe={nonce!r}, found {disk_val!r}")
+
+        rc2, out2 = _run_c03_child([str(exe_path), "--verify-setting", str(tmp_run), "C03Probe", nonce], tmp_run)
+        if rc2 != 0:
+            return ("FAIL", f"C03 fresh reader process failed to recover persisted nonce (exit {rc2}): {out2.strip()[:200]}")
+
+        # Negative proof: deleting <Tool>.ini must cause a fresh reader process to fail.
+        ini_file.unlink()
+        rc3, _ = _run_c03_child([str(exe_path), "--verify-setting", str(tmp_run), "C03Probe", nonce], tmp_run)
+        if rc3 == 0:
+            return ("FAIL", f"C03 reader process exited 0 even after {tool}.ini was deleted")
+        return ("PASS", f"fresh-process write, on-disk {tool}.ini read-back, and missing-file refusal verified")
+    finally:
+        shutil.rmtree(tmp_run, ignore_errors=True)
 
 
 EVALUATORS = {
@@ -3786,84 +3799,85 @@ def self_test() -> int:
         assert v_fn == "FAIL" and "private settings writer definition" in d_fn and "bad_fn.cpp:1" in d_fn, (v_fn, d_fn)
         (tool_src / "bad_fn.cpp").unlink()
 
-        # C03 passes ONLY when the .ini file actually exists on disk with matching values AND
-        # fresh-process readback matches; fails on nonexistent file, on-disk mismatch, .lng, in-memory, or type mismatch.
-        good_res = {
-            "settings_readback": {
-                "SampleTool": {
-                    "ini_path": "SampleTool.ini",
-                    "fresh_process": True,
-                    "passed": True,
-                    "written": {"Theme": "Dark", "ProcessPriority": 3},
-                    "read_back": {"Theme": "Dark", "ProcessPriority": 3},
-                }
-            }
-        }
-        # Nonexistent .ini file must FAIL even when written == read_back and passed == True.
-        v_nofile, d_nofile = eval_settings_readback(tmp, "SampleTool", spec, good_res)
-        assert v_nofile == "FAIL" and "does not exist on disk" in d_nofile, (v_nofile, d_nofile)
+        # C03 drives the real consumer executable across separate processes with a fresh per-run nonce.
+        clangxx = _find_clang_cxx()
+        assert clangxx is not None
+        cflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
 
-        # On-disk .ini with wrong value must FAIL even when written == read_back.
-        (tmp / "SampleTool.ini").write_text("[SampleTool]\r\nTheme=Light\r\nProcessPriority=3\r\n", encoding="utf-8")
-        v_diskbad, d_diskbad = eval_settings_readback(tmp, "SampleTool", spec, good_res)
-        assert v_diskbad == "FAIL" and "on-disk .ini mismatch" in d_diskbad, (v_diskbad, d_diskbad)
+        def _compile_probe(name: str, code: str) -> Path:
+            src_f = tmp / f"{name}.cpp"
+            exe_f = tmp / f"{name}.exe"
+            src_f.write_text(code, encoding="utf-8")
+            r = subprocess.run(
+                [str(clangxx), "-std=c++23", "-O2", "-static", str(src_f), "-o", str(exe_f)],
+                capture_output=True, text=True, creationflags=cflags,
+            )
+            assert r.returncode == 0, r.stdout + r.stderr
+            return exe_f
 
-        # Real on-disk .ini matching written values -> PASS.
-        (tmp / "SampleTool.ini").write_text("[SampleTool]\r\nTheme=Dark\r\nProcessPriority=3\r\n", encoding="utf-8")
-        v_ok, d_ok = eval_settings_readback(tmp, "SampleTool", spec, good_res)
+        # 1. Consumer that persists to SampleTool.ini and reads back on restart (and fails if deleted) -> PASS.
+        good_exe = _compile_probe(
+            "c03_good",
+            '#include <filesystem>\n#include <fstream>\n#include <string>\n'
+            'int main(int argc, char** argv) {\n'
+            '  if (argc < 5) return 2;\n'
+            '  std::string mode = argv[1], dir = argv[2], key = argv[3], val = argv[4];\n'
+            '  auto p = std::filesystem::path(dir) / "SampleTool.ini";\n'
+            '  if (mode == "--write-setting") {\n'
+            '    std::ofstream out(p, std::ios::binary | std::ios::trunc);\n'
+            '    out << "[SampleTool]\\r\\n" << key << "=" << val << "\\r\\n";\n'
+            '    return out.good() ? 0 : 3;\n'
+            '  }\n'
+            '  if (mode == "--verify-setting") {\n'
+            '    std::ifstream in(p, std::ios::binary);\n'
+            '    if (!in) return 12;\n'
+            '    std::string content((std::istreambuf_iterator<char>(in)), {});\n'
+            '    return content.find(key + "=" + val) != std::string::npos ? 0 : 12;\n'
+            '  }\n'
+            '  return 4;\n'
+            '}\n',
+        )
+        v_ok, d_ok = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, {})
         assert v_ok == "PASS" and "SampleTool.ini" in d_ok, (v_ok, d_ok)
 
-        v_miss, _ = eval_settings_readback(tmp, "SampleTool", spec, {})
+        # 2. Fake consumer that exits 0 without writing SampleTool.ini -> FAIL.
+        nowrite_exe = _compile_probe("c03_nowrite", "int main() { return 0; }\n")
+        v_nw, d_nw = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(nowrite_exe)}, {})
+        assert v_nw == "FAIL" and "did not create SampleTool.ini" in d_nw, (v_nw, d_nw)
+
+        # 3. Fake consumer that writes the wrong value to SampleTool.ini -> FAIL.
+        wrongval_exe = _compile_probe(
+            "c03_wrong",
+            '#include <filesystem>\n#include <fstream>\n'
+            'int main(int argc, char** argv) {\n'
+            '  if (argc >= 5 && std::string(argv[1]) == "--write-setting") {\n'
+            '    std::ofstream out(std::filesystem::path(argv[2]) / "SampleTool.ini");\n'
+            '    out << "[SampleTool]\\r\\n" << argv[3] << "=stale_value\\r\\n";\n'
+            '  }\n'
+            '  return 0;\n'
+            '}\n',
+        )
+        v_wv, d_wv = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(wrongval_exe)}, {})
+        assert v_wv == "FAIL" and "mismatch" in d_wv, (v_wv, d_wv)
+
+        # 4. Fake consumer that writes the nonce but always returns 0 on --verify-setting even when INI is deleted -> FAIL.
+        alwaysok_exe = _compile_probe(
+            "c03_alwaysok",
+            '#include <filesystem>\n#include <fstream>\n#include <string>\n'
+            'int main(int argc, char** argv) {\n'
+            '  if (argc >= 5 && std::string(argv[1]) == "--write-setting") {\n'
+            '    std::ofstream out(std::filesystem::path(argv[2]) / "SampleTool.ini");\n'
+            '    out << "[SampleTool]\\r\\n" << argv[3] << "=" << argv[4] << "\\r\\n";\n'
+            '  }\n'
+            '  return 0;\n'
+            '}\n',
+        )
+        v_ao, d_ao = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(alwaysok_exe)}, {})
+        assert v_ao == "FAIL" and "deleted" in d_ao, (v_ao, d_ao)
+
+        # 5. Missing exe -> FAIL.
+        v_miss, _ = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, {})
         assert v_miss == "FAIL"
-
-        bad_lng = {
-            "settings_readback": {
-                "ini_path": "SampleTool.lng",
-                "fresh_process": True,
-                "passed": True,
-                "written": {"Theme": "Dark"},
-                "read_back": {"Theme": "Dark"},
-            }
-        }
-        v_lng, d_lng = eval_settings_readback(tmp, "SampleTool", spec, bad_lng)
-        assert v_lng == "FAIL" and ".ini" in d_lng, (v_lng, d_lng)
-
-        bad_mem = {
-            "settings_readback": {
-                "ini_path": "SampleTool.ini",
-                "fresh_process": False,
-                "passed": True,
-                "written": {"Theme": "Dark"},
-                "read_back": {"Theme": "Dark"},
-            }
-        }
-        v_mem, d_mem = eval_settings_readback(tmp, "SampleTool", spec, bad_mem)
-        assert v_mem == "FAIL" and "fresh process" in d_mem, (v_mem, d_mem)
-
-        bad_val = {
-            "settings_readback": {
-                "ini_path": "SampleTool.ini",
-                "fresh_process": True,
-                "passed": True,
-                "written": {"Theme": "Dark"},
-                "read_back": {"Theme": "System"},
-            }
-        }
-        v_val, d_val = eval_settings_readback(tmp, "SampleTool", spec, bad_val)
-        assert v_val == "FAIL" and "mismatch" in d_val, (v_val, d_val)
-
-        # Typed mismatch (int 1 vs bool True) must FAIL even though Python considers 1 == True.
-        bad_type_val = {
-            "settings_readback": {
-                "ini_path": "SampleTool.ini",
-                "fresh_process": True,
-                "passed": True,
-                "written": {"ProcessPriority": 1},
-                "read_back": {"ProcessPriority": True},
-            }
-        }
-        v_tval, d_tval = eval_settings_readback(tmp, "SampleTool", spec, bad_type_val)
-        assert v_tval == "FAIL" and "mismatch" in d_tval, (v_tval, d_tval)
 
     case("C02 and C03 settings evaluators pass clean evidence and fail violations", c02_and_c03_settings_evaluators)
 

@@ -208,7 +208,7 @@ TEST_CASE("ResolveSettings enforces all four mode-detection rules and exact path
         CloseHandle(lockHandle);
         REQUIRE_FALSE(res.ok);
         REQUIRE(res.error.find(expectedPortable.wstring()) != std::wstring::npos);
-        REQUIRE_FALSE(res.error.empty());
+        REQUIRE(res.error.find(rui::fw::FormatWindowsError(ERROR_SHARING_VIOLATION)) != std::wstring::npos);
     }
 }
 
@@ -809,21 +809,39 @@ TEST_CASE("Independent child process reads back per-run setting persisted by a s
 
     auto runChild = [&](const std::wstring& args) -> DWORD {
         std::wstring cmdLine = L"\"" + sampleExe.wstring() + L"\" " + args;
+        HANDLE job = CreateJobObjectW(nullptr, nullptr);
+        if (job) {
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION jeli{};
+            jeli.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            SetInformationJobObject(job, JobObjectExtendedLimitInformation, &jeli, sizeof(jeli));
+        }
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
         const BOOL ok = CreateProcessW(
-            sampleExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi);
+            sampleExe.c_str(), cmdLine.data(), nullptr, nullptr, FALSE,
+            CREATE_NO_WINDOW | CREATE_SUSPENDED, nullptr, nullptr, &si, &pi);
         REQUIRE(ok != FALSE);
+        if (job) {
+            AssignProcessToJobObject(job, pi.hProcess);
+        }
+        ResumeThread(pi.hThread);
         const DWORD waitRes = WaitForSingleObject(pi.hProcess, 15000);
         if (waitRes != WAIT_OBJECT_0) {
-            TerminateProcess(pi.hProcess, 99);
+            if (job) {
+                TerminateJobObject(job, 99);
+            } else {
+                TerminateProcess(pi.hProcess, 99);
+            }
             WaitForSingleObject(pi.hProcess, 5000);
         }
         DWORD exitCode = 99;
         GetExitCodeProcess(pi.hProcess, &exitCode);
         CloseHandle(pi.hThread);
         CloseHandle(pi.hProcess);
+        if (job) {
+            CloseHandle(job);
+        }
         REQUIRE(waitRes == WAIT_OBJECT_0);
         return exitCode;
     };
