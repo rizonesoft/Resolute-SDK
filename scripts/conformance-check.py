@@ -3071,7 +3071,9 @@ def _is_func_body_open_brace(tokens: list[tuple[str, str, int]], brace_idx: int)
         "__declspec", "__attribute__", "alignas", "decltype", "static_assert",
     }
     sq_depth = 0
-    for hi, (tk, _, _) in enumerate(header):
+    hi = 0
+    while hi < len(header):
+        tk = header[hi][0]
         if tk == "l_square":
             sq_depth += 1
         elif tk == "r_square":
@@ -3080,8 +3082,19 @@ def _is_func_body_open_brace(tokens: list[tuple[str, str, int]], brace_idx: int)
             before_k = header[hi - 1][0] if hi > 0 else ""
             before_t = header[hi - 1][1] if hi > 0 else ""
             if before_k == "raw_identifier" and before_t in _NON_FUNC_PAREN_KEYWORDS:
+                pd = 0
+                while hi < len(header):
+                    if header[hi][0] == "l_paren":
+                        pd += 1
+                    elif header[hi][0] == "r_paren":
+                        pd -= 1
+                        if pd == 0:
+                            break
+                    hi += 1
+                hi += 1
                 continue
             return True
+        hi += 1
     return False
 
 
@@ -5848,6 +5861,10 @@ def self_test() -> int:
                 '#include <fstream>\n'
                 '#include <windows.h>\n'
                 'struct Loc { const wchar_t* Get(const wchar_t*, const wchar_t*) { return L""; } };\n'
+                'struct __attribute__((aligned(16))) GoodAttrBox {\n'
+                '    bool filterLng(const std::filesystem::path& path) { return path.extension() == L".lng"; }\n'
+                '    void openCfg() { std::filesystem::path path = "settings.json"; std::ifstream f{path}; (void)f; }\n'
+                '};\n'
                 'extern "C" auto isLngFilter(const std::filesystem::path& path) -> bool {\n'
                 '    const wchar_t* title = L"TrailingReturnDebug";\n'
                 '    (void)title;\n'
