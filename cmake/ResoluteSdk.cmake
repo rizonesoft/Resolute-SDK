@@ -28,10 +28,12 @@ include("${CMAKE_CURRENT_LIST_DIR}/ResoluteJobPools.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ResoluteWarnings.cmake")
 include("${CMAKE_CURRENT_LIST_DIR}/ResoluteRefdata.cmake")
 
-# The UI library and the icon set, as static libraries: ResoluteUI_static and
-# Lucide_static. The binary directories are named, so this works whether the
-# SDK sits inside the consumer's source tree or beside it.
+# The UI library, icon set, and shared framework, as static libraries:
+# ResoluteUI_static, Lucide_static, and ResoluteFramework_static. The binary
+# directories are named, so this works whether the SDK sits inside the
+# consumer's source tree or beside it.
 macro(resolute_sdk_add_libraries)
     add_subdirectory("${RESOLUTE_SDK_DIR}/shared/resolute-ui" "${CMAKE_BINARY_DIR}/sdk/resolute-ui")
     add_subdirectory("${RESOLUTE_SDK_DIR}/shared/lucide" "${CMAKE_BINARY_DIR}/sdk/lucide")
+    add_subdirectory("${RESOLUTE_SDK_DIR}/framework" "${CMAKE_BINARY_DIR}/sdk/framework")
 endmacro()

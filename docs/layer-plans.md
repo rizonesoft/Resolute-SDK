@@ -103,3 +103,15 @@ Citation form: `Resolute-Classic@<commit>:<path>:<line>` (for example, `Resolute
 - `sign.cmd` (batch script)
 
 Nothing is ever signed with that test certificate.
+
+## 3. Framework and tool ownership seam (`D05 T01 §1`)
+
+`ResoluteFramework_static` (`framework/`) owns everything a Resolute tool does before its own domain logic. Tools consume `ResoluteFramework_static` through `cmake/ResoluteSdk.cmake`, supply one `rui::fw::ToolDescriptor`, and never carry private copies of framework concerns (checked by conformance clause `C01`).
+
+| Concern | Owner | Notes |
+| --- | --- | --- |
+| Startup, dirs, lifecycle, forced close | `ResoluteFramework_static` | `rui::fw::Application`; no splash/Donate |
+| Settings, logging, l10n, update, crash, CLI | `ResoluteFramework_static` | Plugged into `Application` hooks (`§2`-`§8`) |
+| Tool identity (names, version, URLs, icon) | Consumer tool | Passed once as `rui::fw::ToolDescriptor` |
+| Domain UI pages and tool-specific logic | Consumer tool | Wired into framework window and hooks |
+

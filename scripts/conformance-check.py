@@ -1411,7 +1411,37 @@ def eval_hardening(root: Path, tool, spec, ctx):
     return ("FAIL", out or f"hardening-check failed (exit {proc.returncode}) on {spec['exe']}")
 
 
+FRAMEWORK_PRIVATE_CONCERN_RES = (
+    ("private splash screen", re.compile(r"\b(?:ShowSplash|SplashWindow|SplashScreen)\b")),
+    ("private Donate surface", re.compile(r"\b(?:ShowDonate|DonateDialog|DonateWindow)\b")),
+    ("private DPI awareness setup", re.compile(r"\b(?:SetProcessDpiAwarenessContext|SetProcessDPIAware)\s*\(")),
+)
+
+
+def eval_framework_shell(root: Path, tool, spec, ctx):
+    """C01: tool contains no private implementation of framework-owned concerns
+    (startup splash, Donate surface, or private DPI awareness setup)."""
+    hits = []
+    src = root / spec["source_dir"]
+    if not src.is_dir():
+        return ("FAIL", f"declared source_dir {spec['source_dir']!r} is missing")
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
+        rel_parts = f.relative_to(root).parts
+        if "build" in rel_parts or any(p in ("sdk", "framework", "shared") for p in rel_parts):
+            continue
+        if f.suffix.lower() not in SOURCE_SUFFIXES:
+            continue
+        for lineno, line in enumerate(f.read_text(errors="replace").splitlines(), 1):
+            for label, rx in FRAMEWORK_PRIVATE_CONCERN_RES:
+                if rx.search(line):
+                    hits.append(f"{label} at {f.relative_to(root).as_posix()}:{lineno}")
+    if hits:
+        return "FAIL", "; ".join(hits[:6])
+    return "PASS", "no private framework-concern implementation found"
+
+
 EVALUATORS = {
+    "C01": eval_framework_shell,
     "C22": eval_generated_values,
     "C23": eval_layout,
     "C24": eval_build_clean,
@@ -2634,6 +2664,20 @@ def self_test() -> int:
         assert seen["argv"][0] == sys.executable, seen
 
     case("owner resolution invokes sys.executable, not literal python", owner_resolution_uses_running_interpreter)
+
+    def c01_framework_shell_evaluator():
+        tmp = mkdtemp()
+        tool_src = tmp / "extensions" / "SampleTool" / "src"
+        tool_src.mkdir(parents=True)
+        (tool_src / "main.cpp").write_text("int main() { return 0; }\n", encoding="utf-8")
+        spec = {"source_dir": "extensions/SampleTool"}
+        verdict, detail = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert verdict == "PASS", (verdict, detail)
+        (tool_src / "legacy.cpp").write_text("void ShowDonate() {}\n", encoding="utf-8")
+        verdict2, detail2 = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert verdict2 == "FAIL" and "private Donate surface" in detail2, (verdict2, detail2)
+
+    case("C01 evaluator passes clean tool and rejects private Donate/splash/DPI", c01_framework_shell_evaluator)
 
     for d in scratch:
         shutil.rmtree(d, ignore_errors=True)

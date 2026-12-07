@@ -452,7 +452,14 @@ if ($ResetMovedTrees) {
 Reset-MovedBuildTrees
 
 $preset = $Config.ToLowerInvariant()
-Write-Host "building Resolute-SDK (2 targets), $Config, x86-64" -ForegroundColor Cyan
+$targets = [ordered]@{
+    'ResoluteUI_static' = "build\$preset\sdk\resolute-ui\libResoluteUI_static.a"
+    'Lucide_static'     = "build\$preset\sdk\lucide\libLucide_static.a"
+}
+if (Test-Path -LiteralPath (Join-Path $RepoRoot 'framework\CMakeLists.txt') -PathType Leaf) {
+    $targets['ResoluteFramework_static'] = "build\$preset\sdk\framework\libResoluteFramework_static.a"
+}
+Write-Host "building Resolute-SDK ($($targets.Count) targets), $Config, x86-64" -ForegroundColor Cyan
 
 $prevSccacheDir = $env:SCCACHE_DIR
 $prevSccacheSize = $env:SCCACHE_CACHE_SIZE
@@ -490,20 +497,15 @@ finally {
     Pop-Location
 }
 
-$targets = [ordered]@{
-    'ResoluteUI_static' = "build\$preset\sdk\resolute-ui\libResoluteUI_static.a"
-    'Lucide_static'     = "build\$preset\sdk\lucide\libLucide_static.a"
-}
-
 Write-Host ''
 $failed = 0
 foreach ($name in $targets.Keys) {
     $rel  = $targets[$name]
     $full = Join-Path $RepoRoot $rel
     if ((Test-Path -LiteralPath $full -PathType Leaf) -and ((Get-Item -LiteralPath $full).Length -gt 0)) {
-        Write-Host ("  {0,-18} OK      {1}" -f $name, $rel) -ForegroundColor Green
+        Write-Host ("  {0,-24} OK      {1}" -f $name, $rel) -ForegroundColor Green
     } else {
-        Write-Host ("  {0,-18} FAILED  missing {1}" -f $name, $rel) -ForegroundColor Red
+        Write-Host ("  {0,-24} FAILED  missing {1}" -f $name, $rel) -ForegroundColor Red
         $failed++
     }
 }

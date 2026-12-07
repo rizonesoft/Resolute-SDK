@@ -42,6 +42,7 @@ resolute_set_warnings(resolute_tests)
 
 target_link_libraries(resolute_tests PRIVATE
     Catch2::Catch2
+    ResoluteFramework_static
     ResoluteUI_static
     Lucide_static
     windowscodecs

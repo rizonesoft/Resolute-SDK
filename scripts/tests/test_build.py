@@ -897,7 +897,7 @@ class BuildScriptTests(unittest.TestCase):
             repo.mkdir()
             shutil.copy2(ROOT / "CMakeLists.txt", repo / "CMakeLists.txt")
             shutil.copy2(ROOT / "toolchain.json", repo / "toolchain.json")
-            for dname in ("reskit", "cmake", "shared"):
+            for dname in ("reskit", "cmake", "shared", "framework"):
                 _create_junction(repo / dname, ROOT / dname)
             try:
                 # Library-only fixture explicitly sets RESOLUTE_BUILD_TESTS=OFF and poisons HTTPS unconditionally.
@@ -977,7 +977,7 @@ class BuildScriptTests(unittest.TestCase):
                     self.assertEqual(dbg_ui.stat().st_mtime_ns, dbg_mtime_before)
                     self.assertFalse((repo / "build" / "logs").exists(), "logs must never be written inside the checkout")
             finally:
-                _cleanup_junctions(repo, ("reskit", "cmake", "shared"))
+                _cleanup_junctions(repo, ("reskit", "cmake", "shared", "framework"))
 
     def test_tests_enabled_real_sdk_configure_offline(self):
         """Tests-enabled real SDK preset configures strictly offline with staged tests/ and local overrides."""
@@ -999,7 +999,7 @@ class BuildScriptTests(unittest.TestCase):
             repo.mkdir()
             shutil.copy2(ROOT / "CMakeLists.txt", repo / "CMakeLists.txt")
             shutil.copy2(ROOT / "toolchain.json", repo / "toolchain.json")
-            for dname in ("reskit", "cmake", "shared", "tests"):
+            for dname in ("reskit", "cmake", "shared", "framework", "tests"):
                 _create_junction(repo / dname, ROOT / dname)
             try:
                 presets = json.loads((ROOT / "CMakePresets.json").read_text(encoding="utf-8"))
@@ -1027,7 +1027,7 @@ class BuildScriptTests(unittest.TestCase):
                     self.assertTrue((repo / "build" / "debug" / "CTestTestfile.cmake").is_file())
                     self.assertTrue((repo / "build" / "debug" / "tests" / "CTestTestfile.cmake").is_file())
             finally:
-                _cleanup_junctions(repo, ("reskit", "cmake", "shared", "tests"))
+                _cleanup_junctions(repo, ("reskit", "cmake", "shared", "framework", "tests"))
 
 
 if __name__ == "__main__":
