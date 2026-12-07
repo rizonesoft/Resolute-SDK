@@ -42,7 +42,7 @@ title: "TODO-01 -- Framework Core"
 | ----- | ------- | ----------- | ---------- | ------ |
 | 1 | §1 | Application shell, lifecycle, and ToolDescriptor | -- | [x] |
 | 2 | §2 | Settings: one writer, one path | §1 | [x] |
-| 3 | §3 | Logging and the log surface | §1, §2 | [ ] |
+| 3 | §3 | Logging and the log surface | §1, §2 | [x] |
 | 4 | §4 | Localization and the pack loader | §2 | [ ] |
 | 5 | §5 | Update check and consolidation announcement | §2, §4, D05 T02 §4 | [ ] |
 | 6 | §6 | Elevation and its refusal path | §3, §4, D05 T02 §4 | [ ] |
@@ -129,6 +129,9 @@ One log writer (`framework/include/resolute/framework/logging.h`, `framework/src
 - [x] Commit: `framework: one log format, one log writer`
 
 **Test checkpoint:** `ctest --preset debug -L framework --no-tests=error`, `ctest --preset release -L framework --no-tests=error`, `python scripts/conformance-check.py --self-test`, and `python scripts/profile-check.py` pass all format, action reconciliation, clear, rotation, live settings, forced-exit/flush durability, subscriber, `Application` wiring, and `C04`/`C05` assertions.
+
+> **Verified:** 2026-12-07 | §3 | aec9b55aafe3de19f47b7cdcecea2a1d99367852
+> **Review:** `docs/reviews/d05-t01-s3.json`
 
 ## 4. Localization and the Pack Loader
 
