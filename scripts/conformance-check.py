@@ -2699,21 +2699,38 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         # Consumers may declare `spec["c05_probe"]` to bind their own command args, observable
         # target post-condition, and expected (action, target) records; defaults cover the
         # framework sample's WM_COMMAND user-repair + WM_TIMER memory-trim contract.
-        probe_cfg = spec.get("c05_probe") if isinstance(spec.get("c05_probe"), dict) else {}
+        raw_probe_cfg = spec.get("c05_probe")
+        if raw_probe_cfg is not None and not isinstance(raw_probe_cfg, dict):
+            return ("FAIL", "spec.c05_probe must be a mapping")
+        probe_cfg = raw_probe_cfg if isinstance(raw_probe_cfg, dict) else {}
         act_dir = tmp_run / "real_actions"
         act_logs = act_dir / "Logs"
         act_logs.mkdir(parents=True)
         c05_session = f"c05_{_uuid.uuid4().hex}"
         user_target_path = act_dir / f"user target {_uuid.uuid4().hex[:12]}.txt"
-        target_initial = str(probe_cfg.get("target_initial", "before\n"))
+        raw_target_initial = probe_cfg.get("target_initial", "before\n")
+        if not isinstance(raw_target_initial, str):
+            return ("FAIL", "spec.c05_probe.target_initial must be a string")
+        target_initial = raw_target_initial
         user_target_path.write_text(target_initial, encoding="utf-8")
         user_target = str(user_target_path)
         subs = {"dir": str(act_dir), "session": c05_session, "target": user_target, "tool": tool}
 
+        def _fmt_probe(template: str, field: str) -> tuple[str | None, str | None]:
+            try:
+                return (template.format(**subs), None)
+            except (KeyError, ValueError, IndexError) as exc:
+                return (None, f"invalid template in spec.c05_probe.{field}: {exc}")
+
         raw_args = probe_cfg.get("args", ["--run-actions", "{dir}", "{session}", "{target}"])
         if not isinstance(raw_args, list) or not raw_args or not all(isinstance(a, str) for a in raw_args):
             return ("FAIL", "spec.c05_probe.args must be a non-empty list of strings")
-        act_argv = [str(exe_path)] + [a.format(**subs) for a in raw_args]
+        act_argv = [str(exe_path)]
+        for arg_tmpl in raw_args:
+            rendered, err = _fmt_probe(arg_tmpl, "args")
+            if err is not None or rendered is None:
+                return ("FAIL", err or "invalid spec.c05_probe.args")
+            act_argv.append(rendered)
 
         raw_expected = probe_cfg.get(
             "expected_actions",
@@ -2728,7 +2745,13 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         for item in raw_expected:
             if not isinstance(item, dict) or not isinstance(item.get("action"), str) or not isinstance(item.get("target"), str):
                 return ("FAIL", "spec.c05_probe.expected_actions entries require string 'action' and 'target'")
-            pair = (item["action"].format(**subs), item["target"].format(**subs))
+            act_rendered, act_err = _fmt_probe(item["action"], "expected_actions.action")
+            if act_err is not None or act_rendered is None:
+                return ("FAIL", act_err or "invalid spec.c05_probe.expected_actions.action")
+            tgt_rendered, tgt_err = _fmt_probe(item["target"], "expected_actions.target")
+            if tgt_err is not None or tgt_rendered is None:
+                return ("FAIL", tgt_err or "invalid spec.c05_probe.expected_actions.target")
+            pair = (act_rendered, tgt_rendered)
             stage1_expected[pair] = stage1_expected.get(pair, 0) + 1
 
         # Pre-seed matching prior-session records in Logs/ so any retry that mutates state
@@ -2756,7 +2779,12 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         if raw_verify_cmd is not None:
             if not isinstance(raw_verify_cmd, list) or not raw_verify_cmd or not all(isinstance(a, str) for a in raw_verify_cmd):
                 return ("FAIL", "spec.c05_probe.verify_cmd must be a non-empty list of strings")
-            verify_argv = [a.format(**subs) for a in raw_verify_cmd]
+            verify_argv = []
+            for v_tmpl in raw_verify_cmd:
+                v_rendered, v_err = _fmt_probe(v_tmpl, "verify_cmd")
+                if v_err is not None or v_rendered is None:
+                    return ("FAIL", v_err or "invalid spec.c05_probe.verify_cmd")
+                verify_argv.append(v_rendered)
             rc_pre, out_pre = _run_c03_child(verify_argv, act_dir)
             if rc_pre != 1:
                 return (
@@ -2764,7 +2792,12 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
                     f"C05 pre-run verify_cmd expected exit 1 (unmet post-condition), got exit {rc_pre}: {out_pre.strip()[:200]}",
                 )
         else:
-            expected_target_state = str(probe_cfg.get("target_expected", "repaired:{session}\n")).format(**subs)
+            raw_target_expected = probe_cfg.get("target_expected", "repaired:{session}\n")
+            if not isinstance(raw_target_expected, str):
+                return ("FAIL", "spec.c05_probe.target_expected must be a string")
+            expected_target_state, te_err = _fmt_probe(raw_target_expected, "target_expected")
+            if te_err is not None or expected_target_state is None:
+                return ("FAIL", te_err or "invalid spec.c05_probe.target_expected")
             if expected_target_state == target_initial or c05_session not in expected_target_state:
                 return (
                     "FAIL",
@@ -4952,6 +4985,19 @@ def self_test() -> int:
         }
         v5_verr, d5_verr = eval_logging_action_count(tmp, "CustomTool", vcmd_err_spec, {})
         assert v5_verr == "FAIL" and "expected exit 1" in d5_verr, (v5_verr, d5_verr)
+
+        # 4b2. Malformed c05_probe placeholder (e.g. typo {sesion} or unclosed brace) -> clean FAIL.
+        bad_tmpl_spec = {
+            "source_dir": "extensions/SampleTool",
+            "exe": str(custom_exe),
+            "c05_probe": {
+                "args": ["--custom-scan", "{dir}", "{sesion}", "{target}"],
+                "target_expected": "scanned:{session}\n",
+                "expected_actions": [{"action": "custom-scan", "target": "{target}"}],
+            },
+        }
+        v5_badt, d5_badt = eval_logging_action_count(tmp, "CustomTool", bad_tmpl_spec, {})
+        assert v5_badt == "FAIL" and "invalid template" in d5_badt, (v5_badt, d5_badt)
 
         # 4c. Missing executable -> clean FAIL.
         v5_noexe, d5_noexe = eval_logging_action_count(
