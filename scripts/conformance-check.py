@@ -2702,7 +2702,9 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         act_logs = act_dir / "Logs"
         act_logs.mkdir(parents=True)
         c05_session = f"c05_{_uuid.uuid4().hex}"
-        user_target = f"C:\\Program Files\\c05_user_{_uuid.uuid4().hex[:12]}"
+        user_target_path = act_dir / f"user target {_uuid.uuid4().hex[:12]}.txt"
+        user_target_path.write_text("before\n", encoding="utf-8")
+        user_target = str(user_target_path)
         prior_session = f"prior_{_uuid.uuid4().hex[:12]}"
         esc_user_target = user_target.replace("\\", "\\\\")
         (act_logs / f"{tool}.1.log").write_text(
@@ -2720,6 +2722,19 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         )
         if rc_act != 0:
             return ("FAIL", f"C05 real-actions run failed (exit {rc_act}): {out_act.strip()[:200]}")
+
+        # Independently verify the user-repair operation actually mutated its target file on disk
+        # before reconciling the log record (prevents certifying a repair that never occurred).
+        try:
+            actual_target_state = user_target_path.read_text(encoding="utf-8", errors="replace")
+        except OSError as exc:
+            return ("FAIL", f"C05 could not read back repaired target {user_target_path}: {exc}")
+        expected_target_state = f"repaired:{c05_session}\n"
+        if actual_target_state != expected_target_state:
+            return (
+                "FAIL",
+                f"C05 user-repair operation did not apply expected on-disk change to {user_target_path.name}",
+            )
 
         v_act, d_act = _reconcile_c05_log_dir(
             act_logs,
@@ -4731,7 +4746,7 @@ def self_test() -> int:
         v5_silent, d5_silent = eval_logging_action_count(
             tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(silent_exe)}, {}
         )
-        assert v5_silent == "FAIL" and "stale session_id" in d5_silent, (v5_silent, d5_silent)
+        assert v5_silent == "FAIL" and "did not apply expected on-disk change" in d5_silent, (v5_silent, d5_silent)
 
         # 4c. Missing executable -> clean FAIL.
         v5_noexe, d5_noexe = eval_logging_action_count(

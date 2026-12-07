@@ -20,6 +20,7 @@ constexpr WORD kCmdRunUserRepair = 4001;
 struct SampleWindowState {
     rui::fw::Application* app = nullptr;
     std::wstring userTarget;
+    std::wstring sessionId;
     bool ok = true;
 };
 
@@ -37,7 +38,25 @@ LRESULT CALLBACK SampleWndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             return lr;
         }
         if (msg == WM_COMMAND && LOWORD(wp) == kCmdRunUserRepair) {
-            // Normal user-initiated operation handler invoked via WM_COMMAND.
+            // Normal user-initiated operation handler invoked via WM_COMMAND:
+            // perform the actual file repair on disk, read it back to confirm, then log the action.
+            const std::filesystem::path targetPath(st->userTarget);
+            const std::string expectedPayload =
+                "repaired:" + std::string(st->sessionId.begin(), st->sessionId.end()) + "\n";
+            {
+                std::ofstream out(targetPath, std::ios::binary | std::ios::trunc);
+                out.write(expectedPayload.data(), static_cast<std::streamsize>(expectedPayload.size()));
+                out.flush();
+            }
+            std::string readBack;
+            {
+                std::ifstream in(targetPath, std::ios::binary);
+                readBack.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            }
+            if (readBack != expectedPayload) {
+                st->ok = false;
+                return 0;
+            }
             if (st->app->AppLogger()) {
                 if (!st->app->AppLogger()->LogAction(
                         L"user-repair", st->userTarget, rui::fw::LogLevel::Success, L"WM_COMMAND user operation")) {
@@ -129,6 +148,7 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         }
         winState.app = appPtr;
         winState.userTarget = valArg;
+        winState.sessionId = keyArg;
         winState.ok = true;
         hwnd = CreateWindowExW(
             0, wc.lpszClassName, d.displayName.c_str(), 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr, hInst, &winState);
