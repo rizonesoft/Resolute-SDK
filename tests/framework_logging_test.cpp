@@ -508,7 +508,7 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         const auto relaunchLines = ReadLines(truncLogPath);
         REQUIRE(relaunchLines.size() == 5);
         REQUIRE(relaunchLines[0] == "2026-12-07 09:15:02 : Committed prefix line");
-        REQUIRE(relaunchLines[3].find("SESSION_START=\"sess-relaunch\"") != std::string::npos);
+        REQUIRE(relaunchLines[3].starts_with("2026-12-07 09:15:04 : SESSION_START=\"sess-relaunch\" "));
         REQUIRE(relaunchLines[4] ==
                 "2026-12-07 09:15:04 : Success: ACTION=\"post-relaunch\" TARGET=\"Target\" SESSION=\"sess-relaunch\" LEVEL=\"Success\"");
     }
