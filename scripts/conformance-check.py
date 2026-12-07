@@ -2731,7 +2731,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
             pair = (item["action"].format(**subs), item["target"].format(**subs))
             stage1_expected[pair] = stage1_expected.get(pair, 0) + 1
 
-        # Pre-seed matching prior-session records in Logs/ so any retry that mutates disk
+        # Pre-seed matching prior-session records in Logs/ so any retry that mutates state
         # without logging under c05_session CANNOT be certified by prior-session records.
         prior_session = f"prior_{_uuid.uuid4().hex[:12]}"
         prior_lines_1 = [f'2026-12-07 09:00:00 : SESSION_START="{prior_session}" tool={tool}']
@@ -2746,22 +2746,49 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
             ("\n".join(prior_lines_2) + "\n") if prior_lines_2 else "", encoding="utf-8"
         )
 
+        # Validate independent post-condition mode BEFORE launch:
+        # either a consumer-supplied verify_cmd (for non-file system resources: must fail before
+        # launch and exit 0 after launch) or a file-target payload check (target_expected must
+        # differ from target_initial and bind {session} so a no-op probe can never pass).
+        raw_verify_cmd = probe_cfg.get("verify_cmd")
+        verify_argv: list[str] | None = None
+        expected_target_state: str | None = None
+        if raw_verify_cmd is not None:
+            if not isinstance(raw_verify_cmd, list) or not raw_verify_cmd or not all(isinstance(a, str) for a in raw_verify_cmd):
+                return ("FAIL", "spec.c05_probe.verify_cmd must be a non-empty list of strings")
+            verify_argv = [a.format(**subs) for a in raw_verify_cmd]
+            rc_pre, _ = _run_c03_child(verify_argv, act_dir)
+            if rc_pre == 0:
+                return ("FAIL", "C05 verify_cmd already succeeded before consumer operation ran (post-condition not isolated)")
+        else:
+            expected_target_state = str(probe_cfg.get("target_expected", "repaired:{session}\n")).format(**subs)
+            if expected_target_state == target_initial or c05_session not in expected_target_state:
+                return (
+                    "FAIL",
+                    "spec.c05_probe.target_expected must differ from target_initial and include {session}",
+                )
+
         rc_act, out_act = _run_c03_child(act_argv, act_dir)
         if rc_act != 0:
             return ("FAIL", f"C05 real-actions run failed (exit {rc_act}): {out_act.strip()[:200]}")
 
-        # Independently verify the consumer's operation actually mutated its target on disk
+        # Independently verify the consumer's operation actually mutated its target resource
         # before reconciling the log record (prevents certifying an operation that never occurred).
-        try:
-            actual_target_state = user_target_path.read_text(encoding="utf-8", errors="replace")
-        except OSError as exc:
-            return ("FAIL", f"C05 could not read back operation target {user_target_path}: {exc}")
-        expected_target_state = str(probe_cfg.get("target_expected", "repaired:{session}\n")).format(**subs)
-        if actual_target_state != expected_target_state:
-            return (
-                "FAIL",
-                f"C05 consumer operation did not apply expected on-disk change to {user_target_path.name}",
-            )
+        if verify_argv is not None:
+            rc_post, out_post = _run_c03_child(verify_argv, act_dir)
+            if rc_post != 0:
+                return ("FAIL", f"C05 verify_cmd failed after consumer operation (exit {rc_post}): {out_post.strip()[:200]}")
+        else:
+            assert expected_target_state is not None
+            try:
+                actual_target_state = user_target_path.read_text(encoding="utf-8", errors="replace")
+            except OSError as exc:
+                return ("FAIL", f"C05 could not read back operation target {user_target_path}: {exc}")
+            if actual_target_state != expected_target_state:
+                return (
+                    "FAIL",
+                    f"C05 consumer operation did not apply expected on-disk change to {user_target_path.name}",
+                )
 
         v_act, d_act = _reconcile_c05_log_dir(
             act_logs,
@@ -4863,6 +4890,52 @@ def self_test() -> int:
         }
         v5_cust, d5_cust = eval_logging_action_count(tmp, "CustomTool", custom_spec, {})
         assert v5_cust == "PASS", (v5_cust, d5_cust)
+
+        # 4b-4. No-op probe (target_expected == target_initial) MUST BE REFUSED before launch.
+        noop_spec = {
+            "source_dir": "extensions/SampleTool",
+            "exe": str(custom_exe),
+            "c05_probe": {
+                "args": ["--custom-scan", "{dir}", "{session}", "{target}"],
+                "target_initial": "same\n",
+                "target_expected": "same\n",
+                "expected_actions": [{"action": "custom-scan", "target": "{target}"}],
+            },
+        }
+        v5_noop, d5_noop = eval_logging_action_count(tmp, "CustomTool", noop_spec, {})
+        assert v5_noop == "FAIL" and "must differ from target_initial" in d5_noop, (v5_noop, d5_noop)
+
+        # 4b-5. Consumer using independent verify_cmd (non-file resource check: fails pre-run, passes post-run) -> PASS.
+        verify_exe = tmp / "verify_state.exe"
+        verify_src = tmp / "verify_state.cpp"
+        verify_src.write_text(
+            '#include <fstream>\n'
+            '#include <string>\n'
+            'int main(int argc, char** argv) {\n'
+            '    if (argc < 3) return 2;\n'
+            '    std::ifstream in(argv[1], std::ios::binary);\n'
+            '    std::string body((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());\n'
+            '    return (body == std::string("scanned:") + argv[2] + "\\n") ? 0 : 1;\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [str(clang_exe), "-static", str(verify_src), "-o", str(verify_exe)],
+            check=True,
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        vcmd_spec = {
+            "source_dir": "extensions/SampleTool",
+            "exe": str(custom_exe),
+            "c05_probe": {
+                "args": ["--custom-scan", "{dir}", "{session}", "{target}"],
+                "verify_cmd": [str(verify_exe), "{target}", "{session}"],
+                "expected_actions": [{"action": "custom-scan", "target": "{target}"}],
+            },
+        }
+        v5_vcmd, d5_vcmd = eval_logging_action_count(tmp, "CustomTool", vcmd_spec, {})
+        assert v5_vcmd == "PASS", (v5_vcmd, d5_vcmd)
 
         # 4c. Missing executable -> clean FAIL.
         v5_noexe, d5_noexe = eval_logging_action_count(
