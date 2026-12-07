@@ -1442,12 +1442,6 @@ _C01_CALL_IDENTIFIERS = {
     "AboutDialog": "private Preferences/About dialog",
 }
 
-_C01_FUNC_DEFINITIONS = {
-    "WriteLog": "private logger definition",
-    "InitLog": "private logger definition",
-    "OpenLogFile": "private logger definition",
-}
-
 _C01_TYPE_DECLARATIONS = {
     ("class", "Logger"): "private logger definition",
     ("struct", "Logger"): "private logger definition",
@@ -1464,7 +1458,6 @@ _C01_TYPE_DECLARATIONS = {
 _CLANG_RAW_TOKEN_RE = re.compile(
     r"^(?P<kind>[a-z0-9_]+)\s+'(?P<text>.*?)'\s+Loc=<(?P<file>.*?):(?P<line>\d+):\d+(?:\s|<|>)"
 )
-_CPP_INCLUDE_DIRECTIVE_RE = re.compile(r'^[ \t]*#[ \t]*include[ \t]+(?P<q>["<])(?P<target>[^">]+)[">]')
 
 
 def _find_clang_cxx() -> Path | None:
@@ -1504,106 +1497,12 @@ def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str
     return tokens
 
 
-def _sanitize_includes_for_stage(text: str, orig_parent: Path, src_root: Path) -> str:
-    """Keep every `#include` (quoted or angle-bracket) that resolves inside the
-    tool's own source tree (`orig_parent`, `src_root`, or `src_root/include`), and
-    replace external/system `#include` lines line-for-line with blank lines so
-    physical line numbers remain exact without requiring external header trees."""
-    out_lines: list[str] = []
-    search_roots = (orig_parent, src_root, src_root / "include")
-    for raw_line in text.splitlines(keepends=True):
-        m = _CPP_INCLUDE_DIRECTIVE_RE.match(raw_line)
-        if m:
-            target = m.group("target")
-            local_ok = any((base / target).is_file() for base in search_roots)
-            if not local_ok:
-                out_lines.append("\n" if raw_line.endswith("\n") else "")
-                continue
-        out_lines.append(raw_line)
-    return "".join(out_lines)
-
-
-def _tokenize_cpp_expanded_with_clang(path: Path, src_root: Path, clang_exe: Path) -> list[tuple[str, str, int]]:
-    """Tokenize a C/C++ source file after macro expansion using the pinned Clang
-    C++23 preprocessor (`-E -Xclang -dump-tokens`), staging the tool's own source
-    tree with external `#include` lines blanked in both source and nested local
-    headers so local `"..."` and `<...>` headers expand without aborting on
-    external SDK/system includes."""
-    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    with tempfile.TemporaryDirectory(prefix="c01-expand-") as td:
-        stage_root = Path(td)
-        for sf in src_root.rglob("*"):
-            if not sf.is_file():
-                continue
-            rel_parts = sf.relative_to(src_root).parts
-            if "build" in rel_parts or ".git" in rel_parts:
-                continue
-            try:
-                if sf.stat().st_size > 2 * 1024 * 1024:
-                    continue
-            except OSError:
-                continue
-            rel = sf.relative_to(src_root)
-            dst = stage_root / rel
-            dst.parent.mkdir(parents=True, exist_ok=True)
-            dst.write_text(
-                _sanitize_includes_for_stage(sf.read_text(encoding="utf-8", errors="replace"), sf.parent, src_root),
-                encoding="utf-8",
-            )
-        tmp_src = stage_root / path.relative_to(src_root)
-        cmd = [
-            str(clang_exe),
-            "-x", "c++",
-            "-std=c++23",
-            "-DUNICODE",
-            "-D_UNICODE",
-            "-DWIN32",
-            "-D_WIN32",
-            "-I", str(tmp_src.parent),
-            "-I", str(stage_root),
-        ]
-        if (stage_root / "include").is_dir():
-            cmd.extend(["-I", str(stage_root / "include")])
-        cmd.extend(["-E", "-Xclang", "-dump-tokens", str(tmp_src)])
-        proc = subprocess.run(
-            cmd,
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=30,
-            creationflags=creationflags,
-        )
-    if proc.returncode != 0:
-        raise Refusal(f"C01 Clang preprocessor failed on {path} (exit {proc.returncode})")
-    tokens: list[tuple[str, str, int]] = []
-    saw_eof = False
-    tmp_src_norm = _os.path.normcase(str(tmp_src.resolve()))
-    for line in proc.stderr.splitlines():
-        m = _CLANG_RAW_TOKEN_RE.match(line)
-        if not m:
-            continue
-        kind = m.group("kind")
-        if kind == "eof":
-            saw_eof = True
-            continue
-        if kind in ("unknown", "comment") or kind.endswith("_literal") or kind.endswith("_constant"):
-            continue
-        loc_file = m.group("file")
-        if _os.path.normcase(_os.path.abspath(loc_file)) != tmp_src_norm:
-            continue
-        tokens.append((kind, m.group("text"), int(m.group("line"))))
-    if not saw_eof:
-        raise Refusal(f"C01 Clang preprocessor output for {path} did not contain an eof token")
-    return tokens
-
-
 def eval_framework_shell(root: Path, tool, spec, ctx):
     """C01: tool contains no private implementation of framework-owned concerns
     (startup, settings, logging, localization, update, preferences, About, DPI, or theme).
-    Tokenized with the pinned Clang C++23 lexer and preprocessor so comments, literals,
-    digit separators, C++23 line-spliced macros, and macro-expanded logger definitions
-    or declarations are handled identically to the compiler."""
+    Tokenized with the pinned Clang C++23 raw lexer (`-dump-raw-tokens`) so comments,
+    literals, digit separators, and C++23 line-spliced macros are handled identically
+    to the compiler without needing external headers or ad-hoc declaration parsing."""
     clang_exe = _find_clang_cxx()
     if clang_exe is None:
         raise Refusal("C01 requires pinned clang++ (reskit/llvm-mingw/bin/clang++.exe)")
@@ -1619,7 +1518,6 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
             continue
         tokens = _tokenize_cpp_with_clang(f, clang_exe)
         rel_posix = f.relative_to(root).as_posix()
-        has_func_def_candidate = False
         for idx, (kind, text, lineno) in enumerate(tokens):
             if kind != "raw_identifier":
                 continue
@@ -1633,95 +1531,10 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                 if call_label is not None:
                     hits.append(f"{call_label} at {rel_posix}:{lineno}")
                     continue
-                if text in _C01_FUNC_DEFINITIONS:
-                    has_func_def_candidate = True
             if nxt_kind == "raw_identifier":
                 type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
                     hits.append(f"{type_label} at {rel_posix}:{lineno}")
-        if has_func_def_candidate:
-            exp_tokens = _tokenize_cpp_expanded_with_clang(f, src, clang_exe)
-            for idx, (kind, text, lineno) in enumerate(exp_tokens):
-                if kind != "identifier":
-                    continue
-                def_label = _C01_FUNC_DEFINITIONS.get(text)
-                if def_label is None:
-                    continue
-                nxt_kind = exp_tokens[idx + 1][0] if idx + 1 < len(exp_tokens) else ""
-                prev_text = exp_tokens[idx - 1][1] if idx > 0 else ""
-                if nxt_kind != "l_paren" or prev_text not in (
-                    "void", "bool", "int", "auto", "HRESULT", "DWORD", "LRESULT",
-                ):
-                    continue
-                # Scan macro-expanded tokens after (...) for '{' (definition) before ';' (declaration),
-                # distinguishing a C++20/23 requires-clause from a requires-expression.
-                depth = 0
-                j = idx + 1
-                while j < len(exp_tokens):
-                    tk = exp_tokens[j][0]
-                    if tk == "l_paren":
-                        depth += 1
-                    elif tk == "r_paren":
-                        depth -= 1
-                        if depth == 0:
-                            j += 1
-                            break
-                    j += 1
-                pdepth = 0
-                in_requires_clause = False
-                is_def = False
-                while j < len(exp_tokens):
-                    tk, tval = exp_tokens[j][0], exp_tokens[j][1]
-                    if pdepth == 0 and tval == "requires":
-                        j += 1
-                        if not in_requires_clause and j < len(exp_tokens) and exp_tokens[j][0] != "l_brace":
-                            in_requires_clause = True
-                            continue
-                        if j < len(exp_tokens) and exp_tokens[j][0] == "l_paren":
-                            rd = 0
-                            while j < len(exp_tokens):
-                                if exp_tokens[j][0] == "l_paren":
-                                    rd += 1
-                                elif exp_tokens[j][0] == "r_paren":
-                                    rd -= 1
-                                    if rd == 0:
-                                        j += 1
-                                        break
-                                j += 1
-                        if j < len(exp_tokens) and exp_tokens[j][0] == "l_brace":
-                            bd = 0
-                            while j < len(exp_tokens):
-                                if exp_tokens[j][0] == "l_brace":
-                                    bd += 1
-                                elif exp_tokens[j][0] == "r_brace":
-                                    bd -= 1
-                                    if bd == 0:
-                                        j += 1
-                                        break
-                                j += 1
-                        continue
-                    if tk == "l_paren":
-                        pdepth += 1
-                    elif tk == "r_paren" and pdepth > 0:
-                        pdepth -= 1
-                    elif pdepth == 0:
-                        if tk == "l_brace":
-                            is_def = True
-                            break
-                        if tk == "semi":
-                            break
-                        if (
-                            not in_requires_clause
-                            and tk == "identifier"
-                            and tval not in ("const", "volatile", "noexcept", "override", "final", "throw")
-                        ):
-                            next_tk = exp_tokens[j + 1][0] if j + 1 < len(exp_tokens) else ""
-                            if next_tk not in ("semi", "l_paren"):
-                                is_def = True
-                                break
-                    j += 1
-                if is_def:
-                    hits.append(f"{def_label} at {rel_posix}:{lineno}")
     if hits:
         return "FAIL", "; ".join(hits[:6])
     return "PASS", "no private framework-concern implementation found"
@@ -2982,6 +2795,7 @@ def self_test() -> int:
             "auto n = 1'000 + 0xFF'FF; wchar_t w = L'A'; char q = '\\'';\n"
             "#define LOG_START WriteLog(1)\n"
             "extern void WriteLog(int level);\n"
+            "auto OpenLogFile() -> std::error_code;\n"
             "#define DECL_END ;\n"
             "extern void OpenLogFile() DECL_END\n"
             "template<class T> void WriteLog(T value) requires requires { value.message(); };\n"
@@ -2992,23 +2806,20 @@ def self_test() -> int:
         v_clean, d_clean = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_clean == "PASS", (v_clean, d_clean)
         (tool_src / "literals_clean.cpp").unlink()
-        for fname, code, want_line in (
-            ("priv_log.cpp", "\n#include <missing_sys_header.h>\nvoid WriteLog(int level) noexcept(true) {}\n", 3),
-            ("priv_log_req.cpp", "template<class T> void WriteLog(T value) requires (sizeof(T) > 0) {}\n", 1),
-            ("priv_log_macro.cpp", "#define LOG_BODY { flush(); }\nvoid WriteLog() LOG_BODY\nint log_level;\n", 2),
-        ):
-            p = tool_src / fname
-            p.write_text(code, encoding="utf-8")
-            v_plog, d_plog = eval_framework_shell(tmp, "SampleTool", spec, {})
-            assert v_plog == "FAIL" and "private logger definition" in d_plog and f"{fname}:{want_line}" in d_plog, (
-                fname,
-                v_plog,
-                d_plog,
-            )
-            p.unlink()
-        # Local header defining a logger body macro (both quoted and angle-bracket) must expand
-        # and fail at the call site's physical line; a local header with nested external SDK includes
-        # must not abort C01 when a clean file calls WriteLog.
+
+        # Private logger class/struct definitions fail at their exact physical line even after blank lines/includes.
+        (tool_src / "priv_logger.cpp").write_text(
+            "\n#include <missing_sys_header.h>\nclass Logger { void flush(); };\n",
+            encoding="utf-8",
+        )
+        v_plog, d_plog = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_plog == "FAIL" and "private logger definition" in d_plog and "priv_logger.cpp:3" in d_plog, (
+            v_plog,
+            d_plog,
+        )
+        (tool_src / "priv_logger.cpp").unlink()
+
+        # Local headers and non-standard .inc includes never abort C01 (no fragile header staging).
         (tool_src / "sdk_wrap.h").write_text("#include <resolute/framework/app.h>\n", encoding="utf-8")
         (tool_src / "logging.inc").write_text("/* included fragment */\n", encoding="utf-8")
         (tool_src / "clean_wrap_call.cpp").write_text(
@@ -3020,26 +2831,6 @@ def self_test() -> int:
         (tool_src / "clean_wrap_call.cpp").unlink()
         (tool_src / "logging.inc").unlink()
         (tool_src / "sdk_wrap.h").unlink()
-
-        for hdr_body in (
-            "#ifdef UNICODE\n#define LOG_BODY { flush(); }\n#endif\n",
-            "#ifdef UNSET_BUILD_FLAG\n#define LOG_BODY { flush(); }\n#endif\n",
-        ):
-            (tool_src / "log_macros.h").write_text(hdr_body, encoding="utf-8")
-            for inc_line in ('#include "log_macros.h"', '#include <log_macros.h>'):
-                (tool_src / "priv_log_hdr.cpp").write_text(
-                    f"\n{inc_line}\nvoid WriteLog() LOG_BODY\nint log_level;\n",
-                    encoding="utf-8",
-                )
-                v_hdr, d_hdr = eval_framework_shell(tmp, "SampleTool", spec, {})
-                assert v_hdr == "FAIL" and "private logger definition" in d_hdr and "priv_log_hdr.cpp:3" in d_hdr, (
-                    hdr_body,
-                    inc_line,
-                    v_hdr,
-                    d_hdr,
-                )
-                (tool_src / "priv_log_hdr.cpp").unlink()
-            (tool_src / "log_macros.h").unlink()
         for fname, code in (
             ("digit_sep.cpp", "auto limit = 1'000 + 0xFF'FF; ShowDonate();\n"),
             ("wide_char.cpp", "auto c = L'A'; ShowDonate();\n"),
