@@ -1041,6 +1041,42 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         REQUIRE(sidecarFlushLogger.Entries().size() == 1);
         REQUIRE(fs::file_size(sidecarFlushLock) == 0);
         sidecarFlushLogger.Close();
+
+        // 2o. Failed size query during live Reconfigure MUST report a write failure rather than
+        // silently defaulting the file size to 0 and skipping required rotation.
+        ScopedTempDir reconfSizeTmp;
+        rui::fw::SettingsResolution reconfSizeRes;
+        reconfSizeRes.ok = true;
+        reconfSizeRes.mode = rui::fw::SettingsMode::Portable;
+        reconfSizeRes.dataDir = reconfSizeTmp.Path();
+        int sizeQueryCount = 0;
+        bool failSecondSizeQuery = false;
+        rui::fw::LogIoHooks reconfSizeHooks;
+        reconfSizeHooks.nowLocalTime = []() { return FixedTime(17); };
+        reconfSizeHooks.queryFileSize = [&](HANDLE h, uint64_t& outSize, DWORD& err) -> bool {
+            ++sizeQueryCount;
+            if (failSecondSizeQuery && sizeQueryCount >= 2) {
+                err = ERROR_READ_FAULT;
+                return false;
+            }
+            if (h != INVALID_HANDLE_VALUE) {
+                LARGE_INTEGER sz{};
+                if (GetFileSizeEx(h, &sz) && sz.QuadPart >= 0) {
+                    outSize = static_cast<uint64_t>(sz.QuadPart);
+                    return true;
+                }
+            }
+            outSize = 0;
+            return true;
+        };
+        rui::fw::Logger reconfSizeLogger(MakeTool(), reconfSizeRes, std::move(reconfSizeHooks));
+        REQUIRE(reconfSizeLogger.Open());
+        REQUIRE(reconfSizeLogger.Write(rui::fw::LogLevel::Information, L"Oversized baseline line"));
+        sizeQueryCount = 0;
+        failSecondSizeQuery = true;
+        reconfSizeLogger.Reconfigure(true, 16);
+        REQUIRE(reconfSizeLogger.IsWriteFailed());
+        reconfSizeLogger.Close();
     }
 
     // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.

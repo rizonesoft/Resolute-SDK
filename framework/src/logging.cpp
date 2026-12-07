@@ -1103,11 +1103,15 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
             } else if (m_handle != INVALID_HANDLE_VALUE) {
                 FileLockGuard fileLock(*this);
                 DWORD repairErr = ERROR_SUCCESS;
+                DWORD sizeErr = ERROR_SUCCESS;
                 if (!fileLock.Acquired()) {
                     RecordWriteFailureLocked(fileLock.Error(), events);
                 } else if (!VerifyAndRepairTailLocked(&repairErr)) {
                     RecordWriteFailureLocked(repairErr != ERROR_SUCCESS ? repairErr : ERROR_WRITE_FAULT, events);
-                } else if (QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
+                } else if (const auto szOpt = QueryActiveFileSizeLocked(&sizeErr); !szOpt.has_value()) {
+                    CloseLocked();
+                    RecordWriteFailureLocked(sizeErr != ERROR_SUCCESS ? sizeErr : ERROR_READ_FAULT, events);
+                } else if (*szOpt > m_maxStorageBytes) {
                     (void)ForceRotateLocked(events);
                 }
             }
@@ -1119,13 +1123,17 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
         } else if (!wasEnabled && enabled) {
             m_enabled = true;
             FileLockGuard fileLock(*this);
+            DWORD sizeErr = ERROR_SUCCESS;
             if (!fileLock.Acquired()) {
                 RecordWriteFailureLocked(fileLock.Error(), events);
             } else if (!EnsureOpenLocked()) {
                 RecordWriteFailureLocked(m_lastWriteError, events);
+            } else if (const auto szOpt = QueryActiveFileSizeLocked(&sizeErr); !szOpt.has_value()) {
+                CloseLocked();
+                RecordWriteFailureLocked(sizeErr != ERROR_SUCCESS ? sizeErr : ERROR_READ_FAULT, events);
             } else {
                 RecordRecoveryLocked(events);
-                if (QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
+                if (*szOpt > m_maxStorageBytes) {
                     (void)ForceRotateLocked(events);
                 }
             }
@@ -1134,11 +1142,15 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
             if (m_enabled) {
                 FileLockGuard fileLock(*this);
                 DWORD repairErr = ERROR_SUCCESS;
+                DWORD sizeErr = ERROR_SUCCESS;
                 if (!fileLock.Acquired()) {
                     RecordWriteFailureLocked(fileLock.Error(), events);
                 } else if (!VerifyAndRepairTailLocked(&repairErr)) {
                     RecordWriteFailureLocked(repairErr != ERROR_SUCCESS ? repairErr : ERROR_WRITE_FAULT, events);
-                } else if (QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
+                } else if (const auto szOpt = QueryActiveFileSizeLocked(&sizeErr); !szOpt.has_value()) {
+                    CloseLocked();
+                    RecordWriteFailureLocked(sizeErr != ERROR_SUCCESS ? sizeErr : ERROR_READ_FAULT, events);
+                } else if (*szOpt > m_maxStorageBytes) {
                     (void)ForceRotateLocked(events);
                 }
             }

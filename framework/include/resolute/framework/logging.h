@@ -95,7 +95,6 @@ struct LogIoHooks {
     std::function<HANDLE(const std::filesystem::path& path, DWORD& winErr)> openForAppend;
     std::function<bool(HANDLE handle, const std::string& bytes, DWORD& winErr)> writeBytes;
     std::function<bool(HANDLE handle, DWORD& winErr)> flushHandle;
-    std::function<bool(HANDLE handle, uint64_t& outSize, DWORD& winErr)> queryFileSize;
     std::function<void(HANDLE handle)> closeHandle;
     std::function<bool(const std::filesystem::path& path, DWORD& winErr)> deleteFile;
     std::function<bool(const std::filesystem::path& dir, std::vector<std::filesystem::path>& outFiles, DWORD& winErr)>
@@ -103,6 +102,7 @@ struct LogIoHooks {
     std::function<SYSTEMTIME()> nowLocalTime;
     // Optional caller/harness-supplied session ID (e.g. C05 live conformance challenge nonce).
     std::wstring sessionIdOverride;
+    std::function<bool(HANDLE handle, uint64_t& outSize, DWORD& winErr)> queryFileSize;
     std::function<bool(HANDLE handle, DWORD& winErr)> flushSidecar;
 };
 
