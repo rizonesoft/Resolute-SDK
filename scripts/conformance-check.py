@@ -1503,12 +1503,38 @@ def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str
     return tokens
 
 
-def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path | None]:
-    """Extract preprocessor/include flags (`-D`, `-U`, `-I`, `-isystem`, `-iquote`,
-    `-include`, `-imacros`) and working directory for `path` from a consumer's
-    `compile_commands.json` when one exists under `root/build/` or `root`."""
+def _split_compile_args(text: str) -> list[str]:
+    """Split a compile command or @response-file string into argv tokens, stripping
+    surrounding double-quote delimiters (including `-I"dir with space"` forms)
+    while preserving Windows backslash path separators."""
     import shlex
 
+    raw_tokens = shlex.split(text, posix=(sys.platform != "win32"))
+    if sys.platform != "win32":
+        return raw_tokens
+    cleaned: list[str] = []
+    for tok in raw_tokens:
+        out: list[str] = []
+        i = 0
+        n = len(tok)
+        while i < n:
+            if tok[i] == "\\" and i + 1 < n and tok[i + 1] == '"':
+                out.append('"')
+                i += 2
+                continue
+            if tok[i] == '"':
+                i += 1
+                continue
+            out.append(tok[i])
+            i += 1
+        cleaned.append("".join(out))
+    return cleaned
+
+
+def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path | None]:
+    """Extract preprocessor/include/language flags (`-D`, `-U`, `-I`, `-isystem`, `-iquote`,
+    `-include`, `-imacros`, `-x`, `-std=`) and working directory for `path` from a consumer's
+    `compile_commands.json` when one exists under `root/build/` or `root`."""
     candidates = [
         root / "build" / "release" / "compile_commands.json",
         root / "build" / "debug" / "compile_commands.json",
@@ -1541,7 +1567,7 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path |
             if isinstance(raw_args, list):
                 argv = [str(a) for a in raw_args]
             elif isinstance(entry.get("command"), str):
-                argv = shlex.split(entry["command"], posix=(sys.platform != "win32"))
+                argv = _split_compile_args(entry["command"])
             else:
                 continue
             # Expand any @response-file arguments relative to entry_dir so preprocessor
@@ -1559,10 +1585,7 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path |
                     if rp.is_file() and rp_key not in seen_rsp:
                         seen_rsp.add(rp_key)
                         try:
-                            rsp_tokens = shlex.split(
-                                rp.read_text(encoding="utf-8", errors="replace"),
-                                posix=(sys.platform != "win32"),
-                            )
+                            rsp_tokens = _split_compile_args(rp.read_text(encoding="utf-8", errors="replace"))
                         except OSError:
                             rsp_tokens = []
                         stack.extend(reversed(rsp_tokens))
@@ -1572,11 +1595,11 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path |
             i = 0
             while i < len(expanded_argv):
                 a = expanded_argv[i]
-                if a in ("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros") and i + 1 < len(expanded_argv):
+                if a in ("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros", "-x") and i + 1 < len(expanded_argv):
                     flags.extend([a, expanded_argv[i + 1]])
                     i += 2
                     continue
-                if a.startswith(("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros")):
+                if a.startswith(("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros", "-x", "-std=")):
                     flags.append(a)
                 i += 1
             return flags, entry_dir if (entry_dir and entry_dir.is_dir()) else None
@@ -1586,23 +1609,28 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path |
 def _find_defined_functions_with_clang_ast(
     path: Path, src_root: Path, root: Path, clang_exe: Path
 ) -> list[tuple[str, Path, int]]:
-    """Parse `path` with the pinned Clang C++23 AST dumper (`-fsyntax-only -Xclang -ast-dump=json`)
+    """Parse `path` with the pinned Clang AST dumper (`-fsyntax-only -Xclang -ast-dump=json`)
     and return `(name, file_path, physical_line)` for every `FunctionDecl` defined (having a
     `CompoundStmt` or `CXXTryStmt` body) in any file inside `src_root`. Forwards consumer
-    `compile_commands.json` preprocessor/include flags and working directory."""
+    `compile_commands.json` preprocessor/include/language flags and working directory."""
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     db_flags, entry_dir = _compile_flags_for_source(path, root)
-    cmd = [
-        str(clang_exe),
-        "-x", "c++",
-        "-std=c++23",
+    has_lang = any(f == "-x" or (f.startswith("-x") and len(f) > 2) for f in db_flags)
+    has_std = any(f.startswith("-std=") for f in db_flags)
+    is_c_source = path.suffix.lower() == ".c"
+    cmd = [str(clang_exe)]
+    if not has_lang:
+        cmd.extend(["-x", "c" if is_c_source else "c++"])
+    if not has_std:
+        cmd.append("-std=c17" if is_c_source else "-std=c++23")
+    cmd.extend([
         "-DUNICODE",
         "-D_UNICODE",
         "-DWIN32",
         "-D_WIN32",
         "-I", str(path.parent),
         "-I", str(src_root),
-    ]
+    ])
     if (src_root / "include").is_dir():
         cmd.extend(["-I", str(src_root / "include")])
     cmd.extend(db_flags)
@@ -1692,11 +1720,12 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
     scanned_files: list[Path] = []
     ast_header_candidates: set[Path] = set()
 
+    c01_suffixes = SOURCE_SUFFIXES | {".c"}
     for f in sorted(p for p in src.rglob("*") if p.is_file()):
         rel_parts = f.relative_to(root).parts
         if "build" in rel_parts or (rel_parts and rel_parts[0] == "sdk"):
             continue
-        if f.suffix.lower() not in SOURCE_SUFFIXES:
+        if f.suffix.lower() not in c01_suffixes:
             continue
         scanned_files.append(f)
         tokens = _tokenize_cpp_with_clang(f, clang_exe)
@@ -3028,12 +3057,15 @@ def self_test() -> int:
             p.unlink()
 
         # Header-supplied logger body macro AND inline header logger definition gated by
-        # compile_commands.json `@response-file`, `-include`, and relative `-I` resolved from build directory.
+        # compile_commands.json `@response-file` with quoted path containing spaces.
         bdir = tmp / "build" / "release"
-        gen_inc = bdir / "gen_inc"
+        gen_inc = bdir / "generated config"
         gen_inc.mkdir(parents=True)
-        (gen_inc / "force_cfg.h").write_text("#define CONSUMER_FEATURE_LOG 1\n", encoding="utf-8")
-        (bdir / "flags.rsp").write_text('-I gen_inc -include force_cfg.h -DUSE_SHARED_LOGGER=1\n', encoding="utf-8")
+        (gen_inc / "features.h").write_text("#define CONSUMER_FEATURE_LOG 1\n", encoding="utf-8")
+        (bdir / "flags.rsp").write_text(
+            '-include "generated config/features.h" -DUSE_SHARED_LOGGER=1\n',
+            encoding="utf-8",
+        )
         (tool_src / "log_macros.h").write_text(
             "#ifdef CONSUMER_FEATURE_LOG\n#define LOG_BODY { int done = 1; }\n#endif\n",
             encoding="utf-8",
@@ -3093,6 +3125,15 @@ def self_test() -> int:
         )
         hdr_cpp.unlink()
         (tool_src / "priv_frag.inc").unlink()
+
+        # C translation unit (.c) must be parsed as C (not C++), catching `#ifndef __cplusplus` loggers.
+        (tool_src / "c_logger.c").write_text(
+            "#ifndef __cplusplus\nvoid WriteLog(int x) { (void)x; }\n#endif\n",
+            encoding="utf-8",
+        )
+        v_c, d_c = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_c == "FAIL" and "private logger definition" in d_c and "c_logger.c:2" in d_c, (v_c, d_c)
+        (tool_src / "c_logger.c").unlink()
 
         shutil.rmtree(tmp / "build")
         (tool_src / "log_macros.h").unlink()
