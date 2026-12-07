@@ -1542,26 +1542,8 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                 ):
                     def_label = _C01_FUNC_DEFINITIONS.get(text)
                     if def_label is not None:
-                        # Require an actual function body '{' after the parameter list (...).
-                        depth = 0
-                        j = idx + 1
-                        while j < len(tokens):
-                            tk = tokens[j][0]
-                            if tk == "l_paren":
-                                depth += 1
-                            elif tk == "r_paren":
-                                depth -= 1
-                                if depth == 0:
-                                    break
-                            j += 1
-                        k = j + 1
-                        while k < len(tokens) and tokens[k][0] == "raw_identifier" and tokens[k][1] in (
-                            "const", "noexcept", "override", "final",
-                        ):
-                            k += 1
-                        if k < len(tokens) and tokens[k][0] == "l_brace":
-                            hits.append(f"{def_label} at {rel_posix}:{lineno}")
-                            continue
+                        hits.append(f"{def_label} at {rel_posix}:{lineno}")
+                        continue
             if nxt_kind == "raw_identifier":
                 type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
@@ -2831,7 +2813,7 @@ def self_test() -> int:
         v_clean, d_clean = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_clean == "PASS", (v_clean, d_clean)
         (tool_src / "literals_clean.cpp").unlink()
-        (tool_src / "priv_log.cpp").write_text("void WriteLog(int level) {}\n", encoding="utf-8")
+        (tool_src / "priv_log.cpp").write_text("void WriteLog(int level) noexcept(true) {}\n", encoding="utf-8")
         v_plog, d_plog = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_plog == "FAIL" and "private logger definition" in d_plog and "priv_log.cpp:1" in d_plog, (
             v_plog,
