@@ -1540,16 +1540,97 @@ def _split_compile_args(text: str) -> list[str]:
     return result
 
 
-def _compile_flags_for_source(path: Path, root: Path) -> tuple[bool, list[str], Path | None]:
-    """Return `(found_entry, flags, entry_dir)` extracting preprocessor/include/language flags
-    (`-D`, `-U`, `-I`, `-isystem`, `-iquote`, `-idirafter`, `-include`, `-imacros`, `-x`, `-std=`)
-    and working directory for `path` from a consumer's `compile_commands.json` when one exists."""
+def _extract_entry_flags(entry: dict, target_norm: str) -> tuple[list[str], Path | None] | None:
+    """Expand `@response-file`s and extract the full verbatim compiler flag vector for one
+    `compile_commands.json` entry, stripping only the compiler/launcher executable, action/
+    output/depfile flags, and the input source path itself."""
+    entry_dir_raw = entry.get("directory")
+    entry_dir = Path(entry_dir_raw) if isinstance(entry_dir_raw, str) and entry_dir_raw else None
+    raw_args = entry.get("arguments")
+    if isinstance(raw_args, list):
+        argv = [str(a) for a in raw_args]
+    elif isinstance(entry.get("command"), str):
+        argv = _split_compile_args(entry["command"])
+    else:
+        return None
+    expanded_argv: list[str] = []
+    seen_rsp: set[str] = set()
+    stack = list(reversed(argv))
+    while stack:
+        tok = stack.pop()
+        if tok.startswith("@") and len(tok) > 1:
+            rp = Path(tok[1:])
+            if not rp.is_absolute() and entry_dir is not None:
+                rp = entry_dir / rp
+            rp_key = _os.path.normcase(str(rp.resolve()))
+            if rp_key in seen_rsp:
+                continue
+            seen_rsp.add(rp_key)
+            if not rp.is_file():
+                raise Refusal(f"C01 compile database response file missing: {rp}")
+            try:
+                rsp_tokens = _split_compile_args(rp.read_text(encoding="utf-8", errors="replace"))
+            except OSError as exc:
+                raise Refusal(f"C01 compile database response file unreadable ({rp}): {exc}") from None
+            stack.extend(reversed(rsp_tokens))
+            continue
+        expanded_argv.append(tok)
+    flags: list[str] = []
+    i = 1
+    if i < len(expanded_argv) and Path(expanded_argv[0]).stem.lower() in (
+        "ccache", "sccache", "buildcache", "distcc",
+    ):
+        i += 1
+    _drop_solo = {
+        "-c", "-S", "-E", "-fsyntax-only",
+        "-M", "-MM", "-MD", "-MMD", "-MP", "-MG", "-MV",
+        "-P", "-dM", "-dD", "-dI", "-dU", "-H",
+        "--save-temps", "-save-temps",
+    }
+    _drop_pair = {"-o", "-MF", "-MT", "-MQ", "-MJ"}
+    _keep_pair = {
+        "-D", "-U", "-I", "-isystem", "-iquote", "-idirafter",
+        "-include", "-imacros", "-x", "-target", "--target", "-isysroot",
+    }
+    while i < len(expanded_argv):
+        a = expanded_argv[i]
+        if a in _drop_solo or a.startswith("-save-temps="):
+            i += 1
+            continue
+        if a in _drop_pair:
+            i += 2
+            continue
+        if any(a.startswith(p) and len(a) > len(p) for p in _drop_pair):
+            i += 1
+            continue
+        if a in _keep_pair and i + 1 < len(expanded_argv):
+            flags.extend([a, expanded_argv[i + 1]])
+            i += 2
+            continue
+        if not a.startswith("-"):
+            ap = Path(a)
+            if not ap.is_absolute() and entry_dir is not None:
+                ap = entry_dir / ap
+            try:
+                if _os.path.normcase(str(ap.resolve())) == target_norm:
+                    i += 1
+                    continue
+            except OSError:
+                pass
+        flags.append(a)
+        i += 1
+    return flags, entry_dir if (entry_dir and entry_dir.is_dir()) else None
+
+
+def _load_compile_database(root: Path) -> tuple[Path, list[tuple[Path, str, dict]]] | None:
+    """Load the highest-priority `compile_commands.json` under `root` (`build/release`,
+    `build/debug`, or root). Raises `Refusal` immediately if an existing database is
+    unreadable or invalid JSON, without falling through to a lower-priority configuration."""
     candidates = [
         root / "build" / "release" / "compile_commands.json",
         root / "build" / "debug" / "compile_commands.json",
         root / "compile_commands.json",
     ]
-    target_norm = _os.path.normcase(str(path.resolve()))
     for db_path in candidates:
         if not db_path.is_file():
             continue
@@ -1559,6 +1640,7 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[bool, list[str], 
             raise Refusal(f"C01 compile database unreadable or invalid ({db_path}): {exc}") from None
         if not isinstance(entries, list):
             raise Refusal(f"C01 compile database must be a JSON array ({db_path})")
+        parsed: list[tuple[Path, str, dict]] = []
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -1570,103 +1652,29 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[bool, list[str], 
             ep = Path(ef)
             if not ep.is_absolute() and entry_dir is not None:
                 ep = entry_dir / ep
-            if _os.path.normcase(str(ep.resolve())) != target_norm:
-                continue
-            raw_args = entry.get("arguments")
-            if isinstance(raw_args, list):
-                argv = [str(a) for a in raw_args]
-            elif isinstance(entry.get("command"), str):
-                argv = _split_compile_args(entry["command"])
-            else:
-                continue
-            # Expand any @response-file arguments relative to entry_dir so preprocessor
-            # flags supplied via CMake/Ninja response files reach Clang.
-            expanded_argv: list[str] = []
-            seen_rsp: set[str] = set()
-            stack = list(reversed(argv))
-            while stack:
-                tok = stack.pop()
-                if tok.startswith("@") and len(tok) > 1:
-                    rp = Path(tok[1:])
-                    if not rp.is_absolute() and entry_dir is not None:
-                        rp = entry_dir / rp
-                    rp_key = _os.path.normcase(str(rp.resolve()))
-                    if rp_key in seen_rsp:
-                        continue
-                    seen_rsp.add(rp_key)
-                    if not rp.is_file():
-                        raise Refusal(f"C01 compile database response file missing: {rp}")
-                    try:
-                        rsp_tokens = _split_compile_args(rp.read_text(encoding="utf-8", errors="replace"))
-                    except OSError as exc:
-                        raise Refusal(f"C01 compile database response file unreadable ({rp}): {exc}") from None
-                    stack.extend(reversed(rsp_tokens))
-                    continue
-                expanded_argv.append(tok)
-            # Preserve the consumer's full compile-database argument vector (-O*, -f*, -m*,
-            # -D/-U, -I/-isystem/-iquote/-idirafter, -include/-imacros, -std=, -x, --target=),
-            # stripping ONLY the compiler/launcher executable, action/output/depfile flags,
-            # and the input source path itself.
-            flags: list[str] = []
-            i = 1
-            if i < len(expanded_argv) and Path(expanded_argv[0]).stem.lower() in (
-                "ccache", "sccache", "buildcache", "distcc",
-            ):
-                i += 1
-            _drop_solo = {
-                "-c", "-S", "-E", "-fsyntax-only",
-                "-M", "-MM", "-MD", "-MMD", "-MP", "-MG", "-MV",
-                "-P", "-dM", "-dD", "-dI", "-dU", "-H",
-                "--save-temps", "-save-temps",
-            }
-            _drop_pair = {"-o", "-MF", "-MT", "-MQ", "-MJ"}
-            _keep_pair = {
-                "-D", "-U", "-I", "-isystem", "-iquote", "-idirafter",
-                "-include", "-imacros", "-x", "-target", "--target", "-isysroot",
-            }
-            while i < len(expanded_argv):
-                a = expanded_argv[i]
-                if a in _drop_solo or a.startswith("-save-temps="):
-                    i += 1
-                    continue
-                if a in _drop_pair:
-                    i += 2
-                    continue
-                if any(a.startswith(p) and len(a) > len(p) for p in _drop_pair):
-                    i += 1
-                    continue
-                if a in _keep_pair and i + 1 < len(expanded_argv):
-                    flags.extend([a, expanded_argv[i + 1]])
-                    i += 2
-                    continue
-                if not a.startswith("-"):
-                    ap = Path(a)
-                    if not ap.is_absolute() and entry_dir is not None:
-                        ap = entry_dir / ap
-                    try:
-                        if _os.path.normcase(str(ap.resolve())) == target_norm:
-                            i += 1
-                            continue
-                    except OSError:
-                        pass
-                flags.append(a)
-                i += 1
-            return True, flags, entry_dir if (entry_dir and entry_dir.is_dir()) else None
-        # Do not fall through from an existing higher-priority database (e.g. Release)
-        # to a lower-priority configuration (e.g. Debug).
-        break
-    return False, [], None
+            ep_res = ep.resolve()
+            parsed.append((ep_res, _os.path.normcase(str(ep_res)), entry))
+        return db_path, parsed
+    return None
+
+
+_UNITY_INCLUDE_RE = re.compile(r'^\s*#\s*include\s*["<]([^">]+)[">]', re.MULTILINE)
 
 
 def _find_defined_functions_with_clang_ast(
-    path: Path, src_root: Path, root: Path, clang_exe: Path
+    path: Path,
+    src_root: Path,
+    root: Path,
+    clang_exe: Path,
+    db_entry: tuple[list[str], Path | None] | None = None,
 ) -> list[tuple[str, Path, int]]:
     """Parse `path` with the pinned Clang AST dumper (`-fsyntax-only -Xclang -ast-dump=json`)
     and return `(name, file_path, physical_line)` for every `FunctionDecl` defined (having a
-    `CompoundStmt` or `CXXTryStmt` body) in any file inside `src_root`. Forwards consumer
-    `compile_commands.json` preprocessor/include/language flags and working directory."""
+    `CompoundStmt` or `CXXTryStmt` body) in any file inside `src_root`. When `db_entry` is
+    supplied, forwards the consumer's exact compile-database flags verbatim."""
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    has_db_entry, db_flags, entry_dir = _compile_flags_for_source(path, root)
+    has_db_entry = db_entry is not None
+    db_flags, entry_dir = db_entry if db_entry is not None else ([], None)
     has_lang = any(f == "-x" or (f.startswith("-x") and len(f) > 2) for f in db_flags)
     has_std = any(f.startswith("-std=") for f in db_flags)
     is_c_source = path.suffix.lower() == ".c"
@@ -1825,9 +1833,67 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
     # flags without falsely triggering `#ifndef` fallbacks on standalone headers. Only fall
     # back to standalone headers when the tool has no translation units at all.
     tu_files = [f for f in scanned_files if f.suffix.lower() in (".c", ".cc", ".cpp", ".cxx")]
-    ast_targets = tu_files if tu_files else sorted(ast_header_candidates)
-    for f in ast_targets:
-        for fn_name, fn_file, fn_line in _find_defined_functions_with_clang_ast(f, src, root, clang_exe):
+    db_info = _load_compile_database(root)
+    ast_runs: list[tuple[Path, tuple[list[str], Path | None] | None]] = []
+    if db_info is not None and tu_files:
+        db_path, db_entries = db_info
+        by_norm: dict[str, tuple[Path, str, dict]] = {}
+        for ep_res, ep_norm, entry in db_entries:
+            by_norm.setdefault(ep_norm, (ep_res, ep_norm, entry))
+        covered: set[str] = set()
+        tu_by_norm = {_os.path.normcase(str(f.resolve())): f for f in tu_files}
+        for f_norm, f in tu_by_norm.items():
+            matched = by_norm.get(f_norm)
+            if matched is not None:
+                ep_res, ep_norm, entry = matched
+                extracted = _extract_entry_flags(entry, ep_norm)
+                if extracted is not None:
+                    ast_runs.append((f, extracted))
+                    covered.add(f_norm)
+        uncovered = set(tu_by_norm.keys()) - covered
+        if uncovered:
+            # Resolve CMake unity translation units (generated under the build directory)
+            # that #include original tool sources so they are parsed with the exact unity
+            # compile flags instead of falling back to synthetic flags.
+            db_dir_res = db_path.parent.resolve()
+            for ep_res, ep_norm, entry in db_entries:
+                try:
+                    ep_res.relative_to(db_dir_res)
+                except ValueError:
+                    continue
+                if not ep_res.is_file():
+                    continue
+                try:
+                    unity_text = ep_res.read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    continue
+                hits_uncovered: set[str] = set()
+                for m in _UNITY_INCLUDE_RE.finditer(unity_text):
+                    inc_p = Path(m.group(1))
+                    if not inc_p.is_absolute():
+                        inc_p = ep_res.parent / inc_p
+                    try:
+                        inc_norm = _os.path.normcase(str(inc_p.resolve()))
+                    except OSError:
+                        continue
+                    if inc_norm in uncovered:
+                        hits_uncovered.add(inc_norm)
+                if hits_uncovered:
+                    extracted = _extract_entry_flags(entry, ep_norm)
+                    if extracted is not None:
+                        ast_runs.append((ep_res, extracted))
+                        covered.update(hits_uncovered)
+                        uncovered -= hits_uncovered
+        if uncovered:
+            missing = sorted(str(tu_by_norm[n]) for n in uncovered)
+            raise Refusal(f"C01 translation unit not covered by compile database ({db_path}): {missing[0]}")
+    else:
+        ast_targets = tu_files if tu_files else sorted(ast_header_candidates)
+        ast_runs = [(f, None) for f in ast_targets]
+    for target_path, db_entry in ast_runs:
+        for fn_name, fn_file, fn_line in _find_defined_functions_with_clang_ast(
+            target_path, src, root, clang_exe, db_entry=db_entry
+        ):
             def_label = _C01_FUNC_DEFINITIONS.get(fn_name)
             if def_label is not None:
                 try:
@@ -3143,12 +3209,26 @@ def self_test() -> int:
             encoding="utf-8",
         )
         hdr_cpp = tool_src / "priv_log_hdr.cpp"
+        main_cpp = tool_src / "main.cpp"
+        c_log = tool_src / "c_logger.c"
         (bdir / "compile_commands.json").write_text(
-            json.dumps([{
-                "directory": str(bdir),
-                "file": str(hdr_cpp),
-                "arguments": ["clang++", "@flags.rsp", f"-I{tool_src}", "-c", str(hdr_cpp)],
-            }]),
+            json.dumps([
+                {
+                    "directory": str(bdir),
+                    "file": str(main_cpp),
+                    "arguments": ["clang++", "-c", str(main_cpp)],
+                },
+                {
+                    "directory": str(bdir),
+                    "file": str(hdr_cpp),
+                    "arguments": ["clang++", "@flags.rsp", f"-I{tool_src}", "-c", str(hdr_cpp)],
+                },
+                {
+                    "directory": str(bdir),
+                    "file": str(c_log),
+                    "arguments": ["clang", "-c", str(c_log)],
+                },
+            ]),
             encoding="utf-8",
         )
         for inc_line in ('#include "log_macros.h"', '#include <log_macros.h>'):
@@ -3221,8 +3301,18 @@ def self_test() -> int:
             encoding="utf-8",
         )
         opt_cpp = tool_src / "opt_release_log.cpp"
+        unity_dir = bdir / "CMakeFiles" / "SampleTool.dir" / "Unity"
+        unity_dir.mkdir(parents=True)
+        unity_cxx = unity_dir / "unity_0_cxx.cxx"
+        unity_log_cpp = tool_src / "unity_log.cpp"
+        unity_cxx.write_text(f'#include "{unity_log_cpp.as_posix()}"\n', encoding="utf-8")
         (bdir / "compile_commands.json").write_text(
             json.dumps([
+                {
+                    "directory": str(bdir),
+                    "file": str(main_cpp),
+                    "arguments": ["clang++", "-c", str(main_cpp)],
+                },
                 {
                     "directory": str(bdir),
                     "file": str(hdr_cpp),
@@ -3237,6 +3327,11 @@ def self_test() -> int:
                     "directory": str(bdir),
                     "file": str(opt_cpp),
                     "arguments": ["clang++", "-O2", "-MD", "-MT", "opt.obj", "-MF", "opt.d", "-o", "opt.obj", "-c", str(opt_cpp)],
+                },
+                {
+                    "directory": str(bdir),
+                    "file": str(unity_cxx),
+                    "arguments": ["clang++", "-O2", "-o", "unity_0_cxx.obj", "-c", str(unity_cxx)],
                 },
             ]),
             encoding="utf-8",
@@ -3254,6 +3349,25 @@ def self_test() -> int:
         v_opt, d_opt = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_opt == "FAIL" and "private logger definition" in d_opt and "opt_release_log.cpp:2" in d_opt, (v_opt, d_opt)
         opt_cpp.unlink()
+
+        # CMake unity build: unity_log.cpp is not listed directly in compile_commands.json,
+        # but is #included by unity_0_cxx.cxx compiled with -O2; C01 must catch it at unity_log.cpp:2.
+        unity_log_cpp.write_text(
+            "#ifdef __OPTIMIZE__\n"
+            "void WriteLog(int x) { (void)x; }\n"
+            "#endif\n",
+            encoding="utf-8",
+        )
+        v_uni, d_uni = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_uni == "FAIL" and "private logger definition" in d_uni and "unity_log.cpp:2" in d_uni, (v_uni, d_uni)
+        unity_log_cpp.unlink()
+
+        # A translation unit present in source_dir but absent from compile_commands.json (and
+        # not included by any unity TU) must refuse instead of silently falling back to synthetic flags.
+        orphan_cpp = tool_src / "orphan_tu.cpp"
+        orphan_cpp.write_text("int orphan() { return 0; }\n", encoding="utf-8")
+        refuses(lambda: eval_framework_shell(tmp, "SampleTool", spec, {}), "not covered by compile database")
+        orphan_cpp.unlink()
 
         # Readable @response-file referencing a missing -include header must refuse (never PASS on partial AST).
         (gen_inc / "features.h").unlink()
