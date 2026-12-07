@@ -1411,178 +1411,102 @@ def eval_hardening(root: Path, tool, spec, ctx):
     return ("FAIL", out or f"hardening-check failed (exit {proc.returncode}) on {spec['exe']}")
 
 
-FRAMEWORK_PRIVATE_CONCERN_RES = (
-    ("private splash screen", re.compile(r"\b(?:ShowSplash|SplashWindow|SplashScreen)\b")),
-    ("private Donate surface", re.compile(r"\b(?:ShowDonate|DonateDialog|DonateWindow)\b")),
-    ("private DPI awareness setup", re.compile(r"\b(?:SetProcessDpiAwarenessContext|SetProcessDPIAware)\s*\(")),
-    (
-        "private settings I/O",
-        re.compile(r"\b(?:WritePrivateProfileString[AW]?|GetPrivateProfileString[AW]?|GetPrivateProfileInt[AW]?)\s*\("),
-    ),
-    ("private logger definition", re.compile(r"\bclass\s+Logger\b|\bvoid\s+(?:WriteLog|InitLog|OpenLogFile)\s*\(")),
-    ("private localization loader", re.compile(r"\bclass\s+Localization\b|\b(?:LoadLanguagePack|ParseLngFile)\s*\(")),
-    ("private updater implementation", re.compile(r"\bclass\s+Updater\b|\b(?:CheckForUpdates|DownloadUpdateManifest)\s*\(")),
-    ("private Preferences/About dialog", re.compile(r"\b(?:ShowPreferencesDialog|PreferencesDialog|ShowAboutDialog|AboutDialog)\s*\(")),
-    ("private theme definition", re.compile(r"\bclass\s+Theme\b|\bstruct\s+ColorPalette\b")),
+_C01_BARE_IDENTIFIERS = {
+    "ShowSplash": "private splash screen",
+    "SplashWindow": "private splash screen",
+    "SplashScreen": "private splash screen",
+    "ShowDonate": "private Donate surface",
+    "DonateDialog": "private Donate surface",
+    "DonateWindow": "private Donate surface",
+}
+
+_C01_CALL_IDENTIFIERS = {
+    "SetProcessDpiAwarenessContext": "private DPI awareness setup",
+    "SetProcessDPIAware": "private DPI awareness setup",
+    "WritePrivateProfileString": "private settings I/O",
+    "WritePrivateProfileStringA": "private settings I/O",
+    "WritePrivateProfileStringW": "private settings I/O",
+    "GetPrivateProfileString": "private settings I/O",
+    "GetPrivateProfileStringA": "private settings I/O",
+    "GetPrivateProfileStringW": "private settings I/O",
+    "GetPrivateProfileInt": "private settings I/O",
+    "GetPrivateProfileIntA": "private settings I/O",
+    "GetPrivateProfileIntW": "private settings I/O",
+    "WriteLog": "private logger definition",
+    "InitLog": "private logger definition",
+    "OpenLogFile": "private logger definition",
+    "LoadLanguagePack": "private localization loader",
+    "ParseLngFile": "private localization loader",
+    "CheckForUpdates": "private updater implementation",
+    "DownloadUpdateManifest": "private updater implementation",
+    "ShowPreferencesDialog": "private Preferences/About dialog",
+    "PreferencesDialog": "private Preferences/About dialog",
+    "ShowAboutDialog": "private Preferences/About dialog",
+    "AboutDialog": "private Preferences/About dialog",
+}
+
+_C01_TYPE_DECLARATIONS = {
+    ("class", "Logger"): "private logger definition",
+    ("struct", "Logger"): "private logger definition",
+    ("class", "Localization"): "private localization loader",
+    ("struct", "Localization"): "private localization loader",
+    ("class", "Updater"): "private updater implementation",
+    ("struct", "Updater"): "private updater implementation",
+    ("class", "Theme"): "private theme definition",
+    ("struct", "Theme"): "private theme definition",
+    ("struct", "ColorPalette"): "private theme definition",
+    ("class", "ColorPalette"): "private theme definition",
+}
+
+_CLANG_RAW_TOKEN_RE = re.compile(
+    r"^(?P<kind>[a-z0-9_]+)\s+'(?P<text>.*?)'\s+Loc=<.*?:(?P<line>\d+):\d+>"
 )
 
-_STR_PREFIXES = ("u8R", "uR", "UR", "LR", "R")
-_LIT_PREFIXES = ("u8", "u", "U", "L")
+
+def _find_clang_cxx() -> Path | None:
+    pinned = SDK_ROOT / "reskit" / "llvm-mingw" / "bin" / ("clang++.exe" if sys.platform == "win32" else "clang++")
+    if pinned.is_file():
+        return pinned
+    found = shutil.which("clang++")
+    return Path(found) if found else None
 
 
-def _splice_cpp_lines(text: str) -> tuple[str, list[int]]:
-    """ISO C++ translation phase 2: splice backslash-newline sequences while mapping
-    each logical character index back to its 1-based physical line number."""
-    chars: list[str] = []
-    lines: list[int] = []
-    line = 1
-    i = 0
-    n = len(text)
-    while i < n:
-        if text[i] == "\\":
-            if i + 1 < n and text[i + 1] == "\n":
-                line += 1
-                i += 2
-                continue
-            if i + 2 < n and text[i + 1] == "\r" and text[i + 2] == "\n":
-                line += 1
-                i += 3
-                continue
-        chars.append(text[i])
-        lines.append(line)
-        if text[i] == "\n":
-            line += 1
-        i += 1
-    return "".join(chars), lines
-
-
-def _strip_cpp_noncode_tokens(text: str, line_map: list[int]) -> tuple[str, list[int]]:
-    """ISO C++ [lex.pptoken] maximal-munch tokenizer over phase-2 spliced source
-    that blanks comments and character/string literals while preserving exact
-    1-based physical line numbers and consuming identifiers and pp-numbers
-    (including C++14 digit separators) as atomic tokens."""
-    out: list[str] = []
-    out_lines: list[int] = []
-    i = 0
-    n = len(text)
-    while i < n:
-        ch = text[i]
-        nxt = text[i + 1] if i + 1 < n else ""
-        cur_line = line_map[i]
-
-        # 1. Line comment: // ...
-        if ch == "/" and nxt == "/":
-            i += 2
-            while i < n and text[i] != "\n":
-                i += 1
-            out.append(" ")
-            out_lines.append(cur_line)
+def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str, int]]:
+    """Tokenize a C/C++ source file using the pinned Clang C++23 lexer
+    (`-E -Xclang -dump-raw-tokens`), returning significant non-comment/non-literal
+    tokens as `(kind, text, physical_line)` tuples."""
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    proc = subprocess.run(
+        [str(clang_exe), "-x", "c++", "-std=c++23", "-E", "-Xclang", "-dump-raw-tokens", str(path)],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        creationflags=creationflags,
+    )
+    if proc.returncode != 0:
+        raise Refusal(f"C01 Clang lexer failed on {path} (exit {proc.returncode})")
+    tokens: list[tuple[str, str, int]] = []
+    for line in proc.stderr.splitlines():
+        m = _CLANG_RAW_TOKEN_RE.match(line)
+        if not m:
             continue
-
-        # 2. Block comment: /* ... */
-        if ch == "/" and nxt == "*":
-            i += 2
-            while i < n:
-                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
-                    i += 2
-                    break
-                i += 1
-            out.append(" ")
-            out_lines.append(cur_line)
+        kind = m.group("kind")
+        if kind in ("unknown", "comment", "eof") or kind.endswith("_literal") or kind.endswith("_constant"):
             continue
-
-        # 3. Raw string literal: (u8|u|U|L)?R"delim(...)delim"
-        raw_matched = False
-        for pref in _STR_PREFIXES:
-            plen = len(pref)
-            if text.startswith(pref, i) and i + plen < n and text[i + plen] == '"':
-                j = i + plen + 1
-                while j < n and text[j] != "(" and text[j] != "\n":
-                    j += 1
-                if j < n and text[j] == "(":
-                    delim = text[i + plen + 1 : j]
-                    end_seq = ")" + delim + '"'
-                    end_pos = text.find(end_seq, j + 1)
-                    if end_pos != -1:
-                        out.append(" ")
-                        out_lines.append(cur_line)
-                        i = end_pos + len(end_seq)
-                        raw_matched = True
-                        break
-        if raw_matched:
-            continue
-
-        # 4. Prefixed string or character literal: (u8|u|U|L)?("..." | '...')
-        quote_pos = -1
-        if ch in ('"', "'"):
-            quote_pos = i
-        else:
-            for pref in _LIT_PREFIXES:
-                plen = len(pref)
-                if text.startswith(pref, i) and i + plen < n and text[i + plen] in ('"', "'"):
-                    quote_pos = i + plen
-                    break
-        if quote_pos != -1:
-            quote = text[quote_pos]
-            out.append(" ")
-            out_lines.append(cur_line)
-            i = quote_pos + 1
-            while i < n:
-                c = text[i]
-                if c == "\\" and i + 1 < n:
-                    i += 2
-                    continue
-                if c == "\n":
-                    out.append("\n")
-                    out_lines.append(line_map[i])
-                    i += 1
-                    break
-                i += 1
-                if c == quote:
-                    break
-            continue
-
-        # 5. pp-number: [0-9] or .[0-9], consuming digit separators ('[0-9A-Za-z_]) and exponents atomically.
-        if ch.isdigit() or (ch == "." and nxt.isdigit()):
-            start = i
-            i += 1
-            while i < n:
-                c = text[i]
-                if c == "'" and i + 1 < n and (text[i + 1].isalnum() or text[i + 1] == "_"):
-                    i += 2
-                    continue
-                if c in ("e", "E", "p", "P") and i + 1 < n and text[i + 1] in ("+", "-"):
-                    i += 2
-                    continue
-                if c.isalnum() or c in ("_", "."):
-                    i += 1
-                    continue
-                break
-            for k in range(start, i):
-                out.append(text[k])
-                out_lines.append(line_map[k])
-            continue
-
-        # 6. Identifier: [A-Za-z_][A-Za-z0-9_]* consumed atomically.
-        if ch.isalpha() or ch == "_":
-            start = i
-            i += 1
-            while i < n and (text[i].isalnum() or text[i] == "_"):
-                i += 1
-            for k in range(start, i):
-                out.append(text[k])
-                out_lines.append(line_map[k])
-            continue
-
-        out.append(ch)
-        out_lines.append(cur_line)
-        i += 1
-    return "".join(out), out_lines
+        tokens.append((kind, m.group("text"), int(m.group("line"))))
+    return tokens
 
 
 def eval_framework_shell(root: Path, tool, spec, ctx):
     """C01: tool contains no private implementation of framework-owned concerns
-    (startup, settings, logging, localization, update, preferences, About, DPI, or theme)."""
+    (startup, settings, logging, localization, update, preferences, About, DPI, or theme).
+    Tokenized with the pinned Clang C++23 lexer so comments, literals, digit separators,
+    and C++23 line-spliced macros are handled identically to the compiler."""
+    clang_exe = _find_clang_cxx()
+    if clang_exe is None:
+        raise Refusal("C01 requires pinned clang++ (reskit/llvm-mingw/bin/clang++.exe)")
     hits = []
     src = root / spec["source_dir"]
     if not src.is_dir():
@@ -1593,13 +1517,25 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
             continue
         if f.suffix.lower() not in SOURCE_SUFFIXES:
             continue
-        spliced, line_map = _splice_cpp_lines(f.read_text(errors="replace"))
-        cleaned, cleaned_lines = _strip_cpp_noncode_tokens(spliced, line_map)
+        tokens = _tokenize_cpp_with_clang(f, clang_exe)
         rel_posix = f.relative_to(root).as_posix()
-        for label, rx in FRAMEWORK_PRIVATE_CONCERN_RES:
-            for m in rx.finditer(cleaned):
-                lineno = cleaned_lines[m.start()] if m.start() < len(cleaned_lines) else 1
-                hits.append(f"{label} at {rel_posix}:{lineno}")
+        for idx, (kind, text, lineno) in enumerate(tokens):
+            if kind != "raw_identifier":
+                continue
+            bare_label = _C01_BARE_IDENTIFIERS.get(text)
+            if bare_label is not None:
+                hits.append(f"{bare_label} at {rel_posix}:{lineno}")
+                continue
+            nxt_kind, nxt_text, _ = tokens[idx + 1] if idx + 1 < len(tokens) else ("", "", 0)
+            if nxt_kind == "l_paren":
+                call_label = _C01_CALL_IDENTIFIERS.get(text)
+                if call_label is not None:
+                    hits.append(f"{call_label} at {rel_posix}:{lineno}")
+                    continue
+            if nxt_kind == "raw_identifier":
+                type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
+                if type_label is not None:
+                    hits.append(f"{type_label} at {rel_posix}:{lineno}")
     if hits:
         return "FAIL", "; ".join(hits[:6])
     return "PASS", "no private framework-concern implementation found"
@@ -2892,7 +2828,7 @@ def self_test() -> int:
         )
         (tool_fw / "single.cpp").unlink()
         (tool_fw / "macro_splice.cpp").write_text(
-            '#define SAVE_CFG() WritePrivateProfileStringW \\\n'
+            '#define SAVE_CFG() WritePrivateProfileStringW \\   \n'
             '    (L"S", L"K", L"V", L"a.ini")\n',
             encoding="utf-8",
         )
