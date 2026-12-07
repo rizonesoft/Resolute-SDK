@@ -2275,7 +2275,10 @@ def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> t
         return ("FAIL", f"consumer executable {exe_rel!r} does not exist")
 
     nonce = f"c03_{_uuid.uuid4().hex}"
-    tmp_run = Path(tempfile.mkdtemp(prefix=f"resolute_c03_{tool}_"))
+    try:
+        tmp_run = Path(tempfile.mkdtemp(prefix=f"resolute_c03_{tool}_"))
+    except OSError as exc:
+        return ("FAIL", f"could not create C03 temp directory ({tempfile.gettempdir()}): {exc}")
     try:
         rc1, out1 = _run_c03_child([str(exe_path), "--write-setting", str(tmp_run), "C03Probe", nonce], tmp_run)
         if rc1 != 0:
@@ -4161,7 +4164,34 @@ def self_test() -> int:
         v_tb, d_tb = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, typed_bad_res)
         assert v_tb == "FAIL" and "typed settings read-back mismatch" in d_tb, (v_tb, d_tb)
 
-        # 7. Missing exe -> FAIL.
+        # 7. Locked probe INI unlink failure and temp-dir mkdtemp failure return C03 FAIL (never abort matrix).
+        orig_unlink = Path.unlink
+
+        def _fail_ini_unlink(self, missing_ok=False):
+            if self.name == "SampleTool.ini":
+                raise PermissionError(13, "Access is denied", str(self))
+            return orig_unlink(self, missing_ok=missing_ok)
+
+        Path.unlink = _fail_ini_unlink
+        try:
+            v_ul, d_ul = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, typed_ok_res)
+            assert v_ul == "FAIL" and "SampleTool.ini" in d_ul and "Access is denied" in d_ul, (v_ul, d_ul)
+        finally:
+            Path.unlink = orig_unlink
+
+        orig_mkdtemp = tempfile.mkdtemp
+
+        def _fail_mkdtemp(*args, **kwargs):
+            raise OSError(28, "No space left on device")
+
+        tempfile.mkdtemp = _fail_mkdtemp
+        try:
+            v_td, d_td = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, typed_ok_res)
+            assert v_td == "FAIL" and "C03 temp directory" in d_td and "No space left on device" in d_td, (v_td, d_td)
+        finally:
+            tempfile.mkdtemp = orig_mkdtemp
+
+        # 8. Missing exe -> FAIL.
         v_miss, _ = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, {})
         assert v_miss == "FAIL"
 
