@@ -2559,7 +2559,7 @@ def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tupl
 
 _C05_ACTION_LINE_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) : '
-    r'(?:(?:Success|Warning|Error|Finished): )?'
+    r'(?:[^:\r\n"\uff1a]+[:\uff1a] )?'
     r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)" SESSION="((?:\\.|[^"\\])+)"(?: \| .*)?$'
 )
 _C05_SESSION_START_RE = re.compile(
@@ -2913,8 +2913,8 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
             "PASS",
             "live C05 challenge session (user+auto actions ignoring prior session), forced-exit (42) durability, leading-space & Windows-space targets, and rotation-spanning 1:1 count verified",
         )
-    except OSError as exc:
-        return ("FAIL", f"C05 probe I/O error: {exc}")
+    except (OSError, UnicodeEncodeError) as exc:
+        return ("FAIL", f"C05 probe I/O or encoding error: {exc}")
     finally:
         shutil.rmtree(tmp_run, ignore_errors=True)
 
@@ -5080,8 +5080,22 @@ def self_test() -> int:
             Path, "write_bytes", side_effect=OSError("No space left on device")
         ):
             v5_io, d5_io = eval_logging_action_count(tmp, "CustomTool", custom_spec, {})
-        assert v5_io == "FAIL" and "I/O error" in d5_io, (v5_io, d5_io)
+        assert v5_io == "FAIL" and "I/O or encoding error" in d5_io, (v5_io, d5_io)
         assert created_tmp_dirs and not created_tmp_dirs[-1].exists(), created_tmp_dirs
+
+        # 4e. Lone UTF-16 surrogate in JSON probe string -> clean FAIL (no UnicodeEncodeError).
+        surrogate_spec = {
+            "source_dir": "extensions/SampleTool",
+            "exe": str(custom_exe),
+            "c05_probe": {
+                "args": ["--custom-scan", "{dir}", "{session}", "{target}"],
+                "target_initial": "\ud800",
+                "target_expected": "scanned:{session}\n",
+                "expected_actions": [{"action": "custom-scan", "target": "{target}"}],
+            },
+        }
+        v5_sur, d5_sur = eval_logging_action_count(tmp, "CustomTool", surrogate_spec, {})
+        assert v5_sur == "FAIL" and "I/O or encoding error" in d5_sur, (v5_sur, d5_sur)
 
         # 5. Direct reconciliation unit tests covering stale session replay, recovered logger,
         # spoofing, non-cancellation, leading-space exact identity, and rotation-spanning cases.
@@ -5110,7 +5124,8 @@ def self_test() -> int:
         assert v5_rec == "PASS", (v5_rec, d5_rec)
         rot_file.unlink()
 
-        # 5a. Spoofed diagnostic text echoing ACTION/TARGET/SESSION MUST NOT certify a missing LogAction.
+        # 5a. Spoofed diagnostic text echoing ACTION/TARGET/SESSION MUST NOT certify a missing LogAction;
+        # localized severity prefixes (e.g. German/CJK) MUST be accepted.
         log_file.write_text(
             '2026-12-07 09:15:02 : diagnostic echoed ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1"\n'
             '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | ok\n',
@@ -5118,6 +5133,14 @@ def self_test() -> int:
         )
         v5_spoof, d5_spoof = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_spoof == "FAIL" and "expected 1, found 0" in d5_spoof, (v5_spoof, d5_spoof)
+
+        log_file.write_text(
+            '2026-12-07 09:15:02 : Erfolg: ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | ok\n'
+            '2026-12-07 09:15:03 : \u6210\u529f\uff1a ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" | ok\n',
+            encoding="utf-8",
+        )
+        v5_loc, d5_loc = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
+        assert v5_loc == "PASS", (v5_loc, d5_loc)
 
         # 5b. 1 missing + 1 duplicate MUST FAIL (counts cannot cancel out).
         log_file.write_text(
