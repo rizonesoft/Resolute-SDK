@@ -53,7 +53,7 @@ Sections: 14 | Checklist items: 57
 | [x]    | D01 T01 §11 | In-Memory Golden Geometry Unit Tests                | windows-host                  | 2     |
 | [ ]    | D01 T01 §12 | Chart Headful UIA SetFocus and Review-Record Check  | windows-host, display-session | 2     |
 | [ ]    | D01 T01 §13 | Verify ToolWindow Capture Provenance Note           | windows-host                  | 2     |
-| [ ]    | D01 T01 §14 | Zero-Write Audit Hook and Writable-Host Checkpoint  | windows-host                  | 2     |
+| [x]    | D01 T01 §14 | Zero-Write Audit Hook and Writable-Host Checkpoint  | windows-host                  | 2     |
 
 ### Phase 3: The framework
 
@@ -134,6 +134,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 22/86 verified sections, 11 ready to run now.
+Progress: 23/86 verified sections, 10 ready to run now.
 
 Checklist: 118/467 items completed (includes Commit items).

@@ -45,7 +45,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 11 | §11 | In-memory golden geometry unit tests | §3 | [x] |
 | 12 | §12 | Chart headful UIA SetFocus and review-record check | §5 | [ ] |
 | 13 | §13 | Verify ToolWindow capture provenance note | §6 | [ ] |
-| 14 | §14 | Zero-write audit hook and writable-host checkpoint | §11 | [ ] |
+| 14 | §14 | Zero-write audit hook and writable-host checkpoint | §11 | [x] |
 
 ## 1. Palette Values in the Theme
 
@@ -391,6 +391,9 @@ Filed from `D01 T01 §11` Completion Review (`docs/reviews/01-design/D01-T01-s11
 - [x] Commit: `tests: enforce zero filesystem writes for in-memory golden geometry tests`
 
 **Test checkpoint:** `python -B -m unittest scripts.tests.test_golden_geometry_check.InMemoryGoldenGeometryCheckTests -v` passes in a read-only sandbox (with `test_in_memory_suite_performs_zero_filesystem_writes` executed), and `python -m unittest scripts.tests.test_golden_geometry_check.InMemoryGoldenGeometryCheckTests scripts.tests.test_golden_geometry_check.GoldenGeometryCheckTests -v` plus `python -m unittest scripts/tests/test_golden_geometry_check.py -v` pass on a writable host.
+
+> **Verified:** 2026-12-07 | §14 | 24ea33d7eb326b2285a2cce02e7f595e8e705963
+> **Review:** `docs/reviews/d01-t01-s14.json`
 
 ## Verification
 

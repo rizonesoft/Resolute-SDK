@@ -1,0 +1,107 @@
+{
+  "ref": "D01 T01 \u00a714",
+  "title": "Zero-Write Audit Hook and Writable-Host Checkpoint",
+  "implementation_sha": "24ea33d7eb326b2285a2cce02e7f595e8e705963",
+  "date": "2026-12-07",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/01-design/D01-T01-s14.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "python -B -m unittest scripts.tests.test_golden_geometry_check.InMemoryGoldenGeometryCheckTests -v -> 8/8 passed",
+    "python -m unittest scripts.tests.test_golden_geometry_check.InMemoryGoldenGeometryCheckTests scripts.tests.test_golden_geometry_check.GoldenGeometryCheckTests -v -> 18/18 passed",
+    "python -m unittest scripts/tests/test_golden_geometry_check.py -v -> 18/18 passed"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s14.md",
+    "verdict": "complete",
+    "candidate": "24ea33d7eb326b2285a2cce02e7f595e8e705963",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s14.md",
+    "candidate": "51ceea058a1f04895a4af98a43d3db9bf2028b2b",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "51ceea058a1f04895a4af98a43d3db9bf2028b2b",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 3,
+  "pass_cap": 33
+}
