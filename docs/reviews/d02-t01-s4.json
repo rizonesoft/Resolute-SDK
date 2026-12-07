@@ -1,0 +1,105 @@
+{
+  "ref": "D02 T01 \u00a74",
+  "title": "AutoIt Framework Reference Named",
+  "implementation_sha": "edde1a92ea3c5888514f274e777690961fb35c1b",
+  "date": "2026-12-07",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/02-shared-layers/D02-T01-s4.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "check_layer_plans.py 51 rows max 118 chars 0 over_120 30 mappings 17 review files; todo-graph.py validate 110 sections + plan current"
+  ],
+  "completion": {
+    "report": "docs/reviews/02-shared-layers/D02-T01-s4.md",
+    "verdict": "complete",
+    "candidate": "edde1a92ea3c5888514f274e777690961fb35c1b",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/02-shared-layers/D02-T01-s4.md",
+    "candidate": "89380ff8c1bce77fa7f4be74beb755c605867d0c",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "89380ff8c1bce77fa7f4be74beb755c605867d0c",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 3,
+  "pass_cap": 33
+}

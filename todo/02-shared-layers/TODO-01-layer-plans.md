@@ -37,7 +37,7 @@ title: "TODO-01 -- The framework and repair contract come home"
 | 1 | §1 | Framework plan authored from Resolute's domain 01 | -- | [x] |
 | 2 | §2 | Repair contract plan authored from Resolute's domain 02 | §1 | [ ] |
 | 3 | §3 | Reference-data tooling moved from Resolute | -- | [ ] |
-| 4 | §4 | AutoIt framework reference named | -- | [ ] |
+| 4 | §4 | AutoIt framework reference named | -- | [x] |
 
 ## 1. Framework Plan Authored From Resolute's Domain 01
 
@@ -128,6 +128,9 @@ Every ported tool is measured against its AutoIt original, and every original in
 - [x] Commit: `reference: where the AutoIt framework is read, and why it is not copied here`
 
 **Test checkpoint:** `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check` exit 0, direct read-back of `docs/layer-plans.md` Section 2 confirms `Resolute-Classic`, all five folders, the citation form, the four includes, the GPL prohibition, all six `SDK/Signing/` file names/types, and the never-sign rule, and automated checks confirm every Markdown table row in `docs/layer-plans.md` is `<= 120` chars with all 30 source mappings and 17 exact review filenames preserved.
+
+> **Verified:** 2026-12-07 | §4 | edde1a92ea3c5888514f274e777690961fb35c1b
+> **Review:** `docs/reviews/d02-t01-s4.json`
 
 ## Verification
 
