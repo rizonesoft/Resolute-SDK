@@ -2695,51 +2695,78 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
     except OSError as exc:
         return ("FAIL", f"could not create C05 temp directory: {exc}")
     try:
-        # Stage 1: Real user + automatic operations with C05-minted challenge session ID.
-        # Pre-seed a prior session's matching records in Logs/ so any retry that omits logging
-        # or fails startup write CANNOT be certified by prior-session records on disk.
+        # Stage 1: Real consumer operations with C05-minted challenge session ID.
+        # Consumers may declare `spec["c05_probe"]` to bind their own command args, observable
+        # target post-condition, and expected (action, target) records; defaults cover the
+        # framework sample's WM_COMMAND user-repair + WM_TIMER memory-trim contract.
+        probe_cfg = spec.get("c05_probe") if isinstance(spec.get("c05_probe"), dict) else {}
         act_dir = tmp_run / "real_actions"
         act_logs = act_dir / "Logs"
         act_logs.mkdir(parents=True)
         c05_session = f"c05_{_uuid.uuid4().hex}"
         user_target_path = act_dir / f"user target {_uuid.uuid4().hex[:12]}.txt"
-        user_target_path.write_text("before\n", encoding="utf-8")
+        target_initial = str(probe_cfg.get("target_initial", "before\n"))
+        user_target_path.write_text(target_initial, encoding="utf-8")
         user_target = str(user_target_path)
-        prior_session = f"prior_{_uuid.uuid4().hex[:12]}"
-        esc_user_target = user_target.replace("\\", "\\\\")
-        (act_logs / f"{tool}.1.log").write_text(
-            f'2026-12-07 09:00:00 : SESSION_START="{prior_session}" tool={tool}\n'
-            f'2026-12-07 09:00:01 : Success: ACTION="user-repair" TARGET="{esc_user_target}" SESSION="{prior_session}"\n',
-            encoding="utf-8",
+        subs = {"dir": str(act_dir), "session": c05_session, "target": user_target, "tool": tool}
+
+        raw_args = probe_cfg.get("args", ["--run-actions", "{dir}", "{session}", "{target}"])
+        if not isinstance(raw_args, list) or not raw_args or not all(isinstance(a, str) for a in raw_args):
+            return ("FAIL", "spec.c05_probe.args must be a non-empty list of strings")
+        act_argv = [str(exe_path)] + [a.format(**subs) for a in raw_args]
+
+        raw_expected = probe_cfg.get(
+            "expected_actions",
+            [
+                {"action": "user-repair", "target": "{target}"},
+                {"action": "memory-trim", "target": "{tool}"},
+            ],
         )
+        if not isinstance(raw_expected, list) or not raw_expected:
+            return ("FAIL", "spec.c05_probe.expected_actions must be a non-empty list")
+        stage1_expected: dict[tuple[str, str], int] = {}
+        for item in raw_expected:
+            if not isinstance(item, dict) or not isinstance(item.get("action"), str) or not isinstance(item.get("target"), str):
+                return ("FAIL", "spec.c05_probe.expected_actions entries require string 'action' and 'target'")
+            pair = (item["action"].format(**subs), item["target"].format(**subs))
+            stage1_expected[pair] = stage1_expected.get(pair, 0) + 1
+
+        # Pre-seed matching prior-session records in Logs/ so any retry that mutates disk
+        # without logging under c05_session CANNOT be certified by prior-session records.
+        prior_session = f"prior_{_uuid.uuid4().hex[:12]}"
+        prior_lines_1 = [f'2026-12-07 09:00:00 : SESSION_START="{prior_session}" tool={tool}']
+        prior_lines_2 = []
+        for idx, (act_k, tgt_k) in enumerate(stage1_expected.keys()):
+            esc_act = act_k.replace("\\", "\\\\").replace('"', '\\"')
+            esc_tgt = tgt_k.replace("\\", "\\\\").replace('"', '\\"')
+            ln = f'2026-12-07 09:00:0{idx + 1} : Success: ACTION="{esc_act}" TARGET="{esc_tgt}" SESSION="{prior_session}"'
+            (prior_lines_1 if idx == 0 else prior_lines_2).append(ln)
+        (act_logs / f"{tool}.1.log").write_text("\n".join(prior_lines_1) + "\n", encoding="utf-8")
         (act_logs / f"{tool}.log").write_text(
-            f'2026-12-07 09:00:02 : ACTION="memory-trim" TARGET="{tool}" SESSION="{prior_session}"\n',
-            encoding="utf-8",
+            ("\n".join(prior_lines_2) + "\n") if prior_lines_2 else "", encoding="utf-8"
         )
 
-        rc_act, out_act = _run_c03_child(
-            [str(exe_path), "--run-actions", str(act_dir), c05_session, user_target], act_dir
-        )
+        rc_act, out_act = _run_c03_child(act_argv, act_dir)
         if rc_act != 0:
             return ("FAIL", f"C05 real-actions run failed (exit {rc_act}): {out_act.strip()[:200]}")
 
-        # Independently verify the user-repair operation actually mutated its target file on disk
-        # before reconciling the log record (prevents certifying a repair that never occurred).
+        # Independently verify the consumer's operation actually mutated its target on disk
+        # before reconciling the log record (prevents certifying an operation that never occurred).
         try:
             actual_target_state = user_target_path.read_text(encoding="utf-8", errors="replace")
         except OSError as exc:
-            return ("FAIL", f"C05 could not read back repaired target {user_target_path}: {exc}")
-        expected_target_state = f"repaired:{c05_session}\n"
+            return ("FAIL", f"C05 could not read back operation target {user_target_path}: {exc}")
+        expected_target_state = str(probe_cfg.get("target_expected", "repaired:{session}\n")).format(**subs)
         if actual_target_state != expected_target_state:
             return (
                 "FAIL",
-                f"C05 user-repair operation did not apply expected on-disk change to {user_target_path.name}",
+                f"C05 consumer operation did not apply expected on-disk change to {user_target_path.name}",
             )
 
         v_act, d_act = _reconcile_c05_log_dir(
             act_logs,
             tool,
-            {("user-repair", user_target): 1, ("memory-trim", tool): 1},
+            stage1_expected,
             session_id=c05_session,
         )
         if v_act != "PASS":
@@ -4747,6 +4774,95 @@ def self_test() -> int:
             tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(silent_exe)}, {}
         )
         assert v5_silent == "FAIL" and "did not apply expected on-disk change" in d5_silent, (v5_silent, d5_silent)
+
+        # 4b-2. Fake executable that DOES complete the target file mutation (passing the disk check)
+        # while omitting current-session log records MUST reach replay reconciliation and FAIL with
+        # stale session_id (never certified by pre-seeded prior-session records).
+        mut_nolog_exe = tmp / "mutates_no_log.exe"
+        mut_nolog_src = tmp / "mutates_no_log.cpp"
+        mut_nolog_src.write_text(
+            '#include <fstream>\n'
+            '#include <string>\n'
+            'int main(int argc, char** argv) {\n'
+            '    if (argc >= 5) {\n'
+            '        std::ofstream out(argv[4], std::ios::binary | std::ios::trunc);\n'
+            '        out << "repaired:" << argv[3] << "\\n";\n'
+            '    }\n'
+            '    return 0;\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [str(clang_exe), "-static", str(mut_nolog_src), "-o", str(mut_nolog_exe)],
+            check=True,
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        v5_mnl, d5_mnl = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(mut_nolog_exe)}, {}
+        )
+        assert v5_mnl == "FAIL" and "stale session_id" in d5_mnl, (v5_mnl, d5_mnl)
+
+        # 4b-3. Custom consumer c05_probe contract (non-sample action name + custom payload) passes
+        # when the consumer performs its declared operation and logs its declared action.
+        custom_exe = tmp / "custom_consumer.exe"
+        custom_src = tmp / "custom_consumer.cpp"
+        custom_src.write_text(
+            '#include <filesystem>\n'
+            '#include <fstream>\n'
+            '#include <string>\n'
+            '#include <windows.h>\n'
+            'int main(int argc, char** argv) {\n'
+            '    if (argc >= 5 && std::string(argv[1]) == "--custom-scan") {\n'
+            '        std::string dir = argv[2], sess = argv[3], tgt = argv[4];\n'
+            '        std::ofstream tf(tgt, std::ios::binary | std::ios::trunc);\n'
+            '        tf << "scanned:" << sess << "\\n";\n'
+            '        std::filesystem::create_directories(std::filesystem::path(dir) / "Logs");\n'
+            '        std::ofstream lf(std::filesystem::path(dir) / "Logs" / "CustomTool.log", std::ios::binary | std::ios::app);\n'
+            '        std::string esc;\n'
+            '        for (char c : tgt) { if (c == \'\\\\\' || c == \'"\') esc.push_back(\'\\\\\'); esc.push_back(c); }\n'
+            '        lf << "2026-12-07 09:15:02 : SESSION_START=\\"" << sess << "\\" tool=CustomTool\\r\\n";\n'
+            '        lf << "2026-12-07 09:15:02 : Success: ACTION=\\"custom-scan\\" TARGET=\\"" << esc << "\\" SESSION=\\"" << sess << "\\"\\r\\n";\n'
+            '        return 0;\n'
+            '    }\n'
+            '    if (argc >= 5 && std::string(argv[1]) == "--log-and-terminate") {\n'
+            '        std::string dir = argv[2], act = argv[3], tgt = argv[4];\n'
+            '        std::filesystem::path logDir = std::filesystem::path(dir) / "Logs";\n'
+            '        std::filesystem::create_directories(logDir);\n'
+            '        std::filesystem::path logP = logDir / "CustomTool.log";\n'
+            '        std::filesystem::path iniP = std::filesystem::path(dir) / "CustomTool.ini";\n'
+            '        if (std::filesystem::exists(iniP) && std::filesystem::exists(logP)) {\n'
+            '            std::filesystem::rename(logP, logDir / "CustomTool.1.log");\n'
+            '        }\n'
+            '        std::string esc;\n'
+            '        for (char c : tgt) { if (c == \'\\\\\' || c == \'"\') esc.push_back(\'\\\\\'); esc.push_back(c); }\n'
+            '        std::ofstream lf(logP, std::ios::binary | std::ios::app);\n'
+            '        lf << "2026-12-07 09:15:02 : ACTION=\\"" << act << "\\" TARGET=\\"" << esc << "\\" SESSION=\\"probe\\"\\r\\n";\n'
+            '        lf.flush();\n'
+            '        TerminateProcess(GetCurrentProcess(), 42);\n'
+            '    }\n'
+            '    return 1;\n'
+            '}\n',
+            encoding="utf-8",
+        )
+        subprocess.run(
+            [str(clang_exe), "-std=c++23", "-static", str(custom_src), "-o", str(custom_exe)],
+            check=True,
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        custom_spec = {
+            "source_dir": "extensions/SampleTool",
+            "exe": str(custom_exe),
+            "c05_probe": {
+                "args": ["--custom-scan", "{dir}", "{session}", "{target}"],
+                "target_initial": "raw\n",
+                "target_expected": "scanned:{session}\n",
+                "expected_actions": [{"action": "custom-scan", "target": "{target}"}],
+            },
+        }
+        v5_cust, d5_cust = eval_logging_action_count(tmp, "CustomTool", custom_spec, {})
+        assert v5_cust == "PASS", (v5_cust, d5_cust)
 
         # 4c. Missing executable -> clean FAIL.
         v5_noexe, d5_noexe = eval_logging_action_count(
