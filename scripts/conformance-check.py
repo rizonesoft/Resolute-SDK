@@ -2668,11 +2668,17 @@ def _reconcile_c05_log_dir(
 
 
 def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
-    """C05 (count): (1) reconcile the submitted real driven operations in `result["logging_actions"]`
-    against `<tool>.log` (rejecting other tools' logs) filtered strictly to the run's unique
-    `SESSION="<session_id>"` stamped by `Logger::LogAction`; AND (2) drive the consumer executable
-    live in a fresh C05-owned `mkdtemp()` directory requiring forced-termination exit 42,
-    leading-space and Windows-space UUID targets, and real live rotation into `<tool>.1.log`."""
+    """C05 (count): independently mints a per-invocation UUID4 session challenge (`c05_session`)
+    and drives the consumer executable live across two isolated stages without trusting any
+    replayable JSON template:
+    (1) Real-actions run (`--run-actions <dir> <c05_session> <target>`) inside a directory
+        pre-seeded with a prior session's matching `<tool>.log` and `<tool>.1.log` records,
+        proving both normal user-initiated (`user-repair`) and automatic (`memory-trim`)
+        operations log 1:1 under `c05_session` and prior-session records can never certify
+        a retry even on a failed startup write;
+    (2) Forced-termination durability & rotation-spanning probes (`--log-and-terminate`),
+        requiring exit code 42 strictly, leading-space and Windows-space UUID targets, and
+        real live rotation into `<tool>.1.log`."""
     import uuid as _uuid
 
     exe_rel = spec.get("exe")
@@ -2684,71 +2690,59 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
     if not exe_path.is_file():
         return ("FAIL", f"consumer executable {exe_rel!r} does not exist")
 
-    # Validate and reconcile submitted real driven actions in result["logging_actions"] (mandatory).
-    rec = result.get("logging_actions")
-    if isinstance(rec, dict) and tool in rec and isinstance(rec[tool], dict):
-        rec = rec[tool]
-    if not isinstance(rec, dict):
-        return ("FAIL", "missing logging_actions evidence for driven tool actions in conformance result")
-
-    log_path_raw = rec.get("log_path")
-    if not isinstance(log_path_raw, str) or not log_path_raw.strip():
-        return ("FAIL", "logging_actions.log_path is missing")
-    sub_log_path = Path(log_path_raw)
-    if not sub_log_path.is_absolute():
-        sub_log_path = root / sub_log_path
-    if sub_log_path.name.lower() != f"{tool.lower()}.log":
-        return (
-            "FAIL",
-            f"logging_actions.log_path {log_path_raw!r} does not match tool {tool!r} (expected {tool}.log)",
-        )
-
-    session_id = rec.get("session_id")
-    if not isinstance(session_id, str) or not session_id.strip():
-        return ("FAIL", "logging_actions.session_id must be a non-empty string matching the run's Logger::SessionId()")
-
-    run_started_at = rec.get("run_started_at")
-    if run_started_at is not None and not isinstance(run_started_at, str):
-        return ("FAIL", "logging_actions.run_started_at must be a YYYY-MM-DD HH:MM:SS string")
-
-    driven = rec.get("driven_actions")
-    if not isinstance(driven, list) or not driven:
-        return ("FAIL", "logging_actions.driven_actions must be a non-empty list")
-    sub_expected: dict[tuple[str, str], int] = {}
-    for idx, item in enumerate(driven):
-        if not isinstance(item, dict):
-            return ("FAIL", f"logging_actions.driven_actions[{idx}] must be an object")
-        act = item.get("action")
-        tgt = item.get("target")
-        if not isinstance(act, str) or not act.strip() or not isinstance(tgt, str) or not tgt.strip():
-            return ("FAIL", f"logging_actions.driven_actions[{idx}] requires non-empty 'action' and 'target'")
-        pair = (act, tgt)
-        sub_expected[pair] = sub_expected.get(pair, 0) + 1
-
-    v_sub, d_sub = _reconcile_c05_log_dir(
-        sub_log_path.parent,
-        tool,
-        sub_expected,
-        session_id=session_id,
-        run_started_at=run_started_at,
-    )
-    if v_sub != "PASS":
-        return ("FAIL", f"driven actions reconciliation failed: {d_sub}")
-
     try:
         tmp_run = Path(tempfile.mkdtemp(prefix=f"resolute_c05_{tool}_"))
     except OSError as exc:
         return ("FAIL", f"could not create C05 temp directory: {exc}")
     try:
+        # Stage 1: Real user + automatic operations with C05-minted challenge session ID.
+        # Pre-seed a prior session's matching records in Logs/ so any retry that omits logging
+        # or fails startup write CANNOT be certified by prior-session records on disk.
+        act_dir = tmp_run / "real_actions"
+        act_logs = act_dir / "Logs"
+        act_logs.mkdir(parents=True)
+        c05_session = f"c05_{_uuid.uuid4().hex}"
+        user_target = f"C:\\Program Files\\c05_user_{_uuid.uuid4().hex[:12]}"
+        prior_session = f"prior_{_uuid.uuid4().hex[:12]}"
+        esc_user_target = user_target.replace("\\", "\\\\")
+        (act_logs / f"{tool}.1.log").write_text(
+            f'2026-12-07 09:00:00 : SESSION_START="{prior_session}" tool={tool}\n'
+            f'2026-12-07 09:00:01 : Success: ACTION="user-repair" TARGET="{esc_user_target}" SESSION="{prior_session}"\n',
+            encoding="utf-8",
+        )
+        (act_logs / f"{tool}.log").write_text(
+            f'2026-12-07 09:00:02 : ACTION="memory-trim" TARGET="{tool}" SESSION="{prior_session}"\n',
+            encoding="utf-8",
+        )
+
+        rc_act, out_act = _run_c03_child(
+            [str(exe_path), "--run-actions", str(act_dir), c05_session, user_target], act_dir
+        )
+        if rc_act != 0:
+            return ("FAIL", f"C05 real-actions run failed (exit {rc_act}): {out_act.strip()[:200]}")
+
+        v_act, d_act = _reconcile_c05_log_dir(
+            act_logs,
+            tool,
+            {("user-repair", user_target): 1, ("memory-trim", tool): 1},
+            session_id=c05_session,
+        )
+        if v_act != "PASS":
+            return ("FAIL", f"C05 real-actions reconciliation failed: {d_act}")
+
+        # Stage 2: Forced-termination durability + live rotation-spanning probes in a clean subdir.
+        probe_dir = tmp_run / "forced_probes"
+        probe_dir.mkdir(parents=True)
+
         # Probe 1: leading-space target + forced-termination durability (exit 42 required, never graceful 0).
         target1 = f" c05_{_uuid.uuid4().hex}"
         rc1, out1 = _run_c03_child(
-            [str(exe_path), "--log-and-terminate", str(tmp_run), "c05-probe-1", target1], tmp_run
+            [str(exe_path), "--log-and-terminate", str(probe_dir), "c05-probe-1", target1], probe_dir
         )
         if rc1 != 42:
             return ("FAIL", f"C05 probe 1 expected forced-termination exit 42, got exit {rc1}: {out1.strip()[:200]}")
 
-        log_dir = tmp_run / "Logs"
+        log_dir = probe_dir / "Logs"
         v1, d1 = _reconcile_c05_log_dir(log_dir, tool, {("c05-probe-1", target1): 1})
         if v1 != "PASS":
             return ("FAIL", f"C05 probe 1 reconciliation failed: {d1}")
@@ -2758,7 +2752,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         log_file = log_dir / f"{tool}.log"
         sz1 = log_file.stat().st_size
         cap = sz1 + 40
-        ini_file = tmp_run / f"{tool}.ini"
+        ini_file = probe_dir / f"{tool}.ini"
         try:
             ini_file.write_text(
                 f"[{tool}]\r\nLoggingEnabled=1\r\nLoggingStorageSize={cap}\r\n",
@@ -2769,7 +2763,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
 
         target2 = f"C:\\Program Files\\c05_{_uuid.uuid4().hex[:12]}"
         rc2, out2 = _run_c03_child(
-            [str(exe_path), "--log-and-terminate", str(tmp_run), "c05-probe-2", target2], tmp_run
+            [str(exe_path), "--log-and-terminate", str(probe_dir), "c05-probe-2", target2], probe_dir
         )
         if rc2 != 42:
             return ("FAIL", f"C05 probe 2 expected forced-termination exit 42, got exit {rc2}: {out2.strip()[:200]}")
@@ -2788,7 +2782,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
 
         return (
             "PASS",
-            f"driven actions ({len(driven)}), forced-exit (42) durability, leading-space & Windows-space targets, and rotation-spanning 1:1 count verified",
+            "live C05 challenge session (user+auto actions ignoring prior session), forced-exit (42) durability, leading-space & Windows-space targets, and rotation-spanning 1:1 count verified",
         )
     finally:
         shutil.rmtree(tmp_run, ignore_errors=True)
@@ -4706,9 +4700,9 @@ def self_test() -> int:
         assert v_app == "FAIL" and ".log file open/append" in d_app, (v_app, d_app)
         (src / "bad_append.cpp").unlink()
 
-        # 4. C05 live end-to-end verification against the real compiled framework sample executable
-        # PLUS mandatory submitted driven-actions reconciliation (including distinct and byte-identical
-        # archive replacement, and rejection when real driven actions are omitted or exe exits 0).
+        # 4. C05 live end-to-end verification against the real compiled framework sample executable:
+        # C05 mints its own per-invocation UUID4 challenge session, pre-seeds prior-session records
+        # in Logs/, drives both normal user + automatic operations, and proves forced-exit (42) + rotation.
         sample_candidates = [
             SDK_ROOT / "build" / "release" / "tests" / "resolute_framework_sample.exe",
             SDK_ROOT / "build" / "debug" / "tests" / "resolute_framework_sample.exe",
@@ -4716,85 +4710,44 @@ def self_test() -> int:
         good_exe = next((p for p in sample_candidates if p.is_file()), None)
         assert good_exe is not None, "resolute_framework_sample.exe must be built for C05 self-test"
 
+        v5_live, d5_live = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, {}
+        )
+        assert v5_live == "PASS", (v5_live, d5_live)
+
+        # 4b. Fake executable that exits 0 without logging on --run-actions MUST FAIL C05 even though
+        # C05 pre-seeded matching prior-session records in Logs/.
+        silent_exe = tmp / "silent_probe.exe"
+        silent_src = tmp / "silent_probe.cpp"
+        silent_src.write_text("int main() { return 0; }\n", encoding="utf-8")
+        clang_exe = _find_clang_cxx()
+        assert clang_exe is not None
+        subprocess.run(
+            [str(clang_exe), str(silent_src), "-o", str(silent_exe)],
+            check=True,
+            capture_output=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        v5_silent, d5_silent = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(silent_exe)}, {}
+        )
+        assert v5_silent == "FAIL" and "stale session_id" in d5_silent, (v5_silent, d5_silent)
+
+        # 4c. Missing executable -> clean FAIL.
+        v5_noexe, d5_noexe = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, {}
+        )
+        assert v5_noexe == "FAIL" and "does not exist" in d5_noexe, (v5_noexe, d5_noexe)
+
+        # 5. Direct reconciliation unit tests covering stale session replay, recovered logger,
+        # spoofing, non-cancellation, leading-space exact identity, and rotation-spanning cases.
         log_dir = tmp / "Logs"
         log_dir.mkdir(parents=True)
         log_file = log_dir / "SampleTool.log"
         rot_file = log_dir / "SampleTool.1.log"
         exp_two = {("scan", r"C:\Program Files\App"): 1, ("flush-dns", "resolver-cache"): 1}
 
-        # 4a. Missing submitted logging_actions -> FAIL even when live exe is healthy.
-        v5_nosub, d5_nosub = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, {}
-        )
-        assert v5_nosub == "FAIL" and "missing logging_actions" in d5_nosub, (v5_nosub, d5_nosub)
-
-        # 4b. Persistent directory: distinct or same-second archive replaced by rotation + both current-session
-        # driven actions logged -> PASS! Prior session's records are ignored by SESSION ID.
-        rot_file.write_text(
-            '2026-12-07 09:15:02 : SESSION_START="sess-prior" tool=SampleTool\n'
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior" | prior\n'
-            '2026-12-07 09:15:02 : SESSION_START="sess-run2" tool=SampleTool\n'
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-run2" | run2\n',
-            encoding="utf-8",
-        )
-        log_file.write_text(
-            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-run2" | run2\n',
-            encoding="utf-8",
-        )
-        sub_run2 = {
-            "logging_actions": {
-                "SampleTool": {
-                    "log_path": "Logs/SampleTool.log",
-                    "session_id": "sess-run2",
-                    "driven_actions": [
-                        {"action": "scan", "target": r"C:\Program Files\App"},
-                        {"action": "flush-dns", "target": "resolver-cache"},
-                    ],
-                }
-            }
-        }
-        v5_live, d5_live = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_run2
-        )
-        assert v5_live == "PASS", (v5_live, d5_live)
-
-        # 4c. Replaying a previous session's template (session_id="sess-prior") after a newer run started
-        # (SESSION_START="sess-run2") MUST FAIL as a stale session even when prior records remain on disk!
-        rot_file.write_text(
-            '2026-12-07 09:15:02 : SESSION_START="sess-prior" tool=SampleTool\n'
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior" | prior\n'
-            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-prior" | prior\n',
-            encoding="utf-8",
-        )
-        log_file.write_text(
-            '2026-12-07 09:15:02 : SESSION_START="sess-run2" tool=SampleTool\n',
-            encoding="utf-8",
-        )
-        sub_replay_prior = {
-            "logging_actions": {
-                "SampleTool": {
-                    "log_path": "Logs/SampleTool.log",
-                    "session_id": "sess-prior",
-                    "driven_actions": [
-                        {"action": "scan", "target": r"C:\Program Files\App"},
-                        {"action": "flush-dns", "target": "resolver-cache"},
-                    ],
-                }
-            }
-        }
-        v5_replay, d5_replay = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_replay_prior
-        )
-        assert v5_replay == "FAIL" and "stale session_id" in d5_replay, (v5_replay, d5_replay)
-
-        # And submitting current session_id="sess-run2" when run2 omitted its actions ALSO FAILS.
-        v5_stale, d5_stale = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_run2
-        )
-        assert v5_stale == "FAIL" and "expected 1, found 0" in d5_stale, (v5_stale, d5_stale)
-
-        # 4c-2. Recovered logger after temporary startup write failure (old SESSION_START remains, then new
-        # session recovers and logs its real actions) MUST PASS (ACTION updates latest_session).
+        # 5-pre. Replaying prior session after a newer run started -> FAIL; recovered logger -> PASS.
         rot_file.write_text(
             '2026-12-07 09:00:00 : SESSION_START="sess-prior" tool=SampleTool\n'
             '2026-12-07 09:00:01 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior"\n',
@@ -4805,110 +4758,12 @@ def self_test() -> int:
             '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-recovered"\n',
             encoding="utf-8",
         )
-        sub_recovered = {
-            "logging_actions": {
-                "SampleTool": {
-                    "log_path": "Logs/SampleTool.log",
-                    "session_id": "sess-recovered",
-                    "run_started_at": "2026-12-07 09:15:00",
-                    "driven_actions": [
-                        {"action": "scan", "target": r"C:\Program Files\App"},
-                        {"action": "flush-dns", "target": "resolver-cache"},
-                    ],
-                }
-            }
-        }
-        v5_rec, d5_rec = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_recovered
+        v5_replay, d5_replay = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="sess-prior")
+        assert v5_replay == "FAIL" and "stale session_id" in d5_replay, (v5_replay, d5_replay)
+        v5_rec, d5_rec = _reconcile_c05_log_dir(
+            log_dir, "SampleTool", exp_two, session_id="sess-recovered", run_started_at="2026-12-07 09:15:00"
         )
         assert v5_rec == "PASS", (v5_rec, d5_rec)
-
-        # 4c-3. Failed startup write on retry (no new marker or action at >= run_started_at) MUST FAIL
-        # even if the template replays sess-prior.
-        log_file.write_text(
-            '2026-12-07 09:00:00 : SESSION_START="sess-prior" tool=SampleTool\n'
-            '2026-12-07 09:00:01 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior"\n'
-            '2026-12-07 09:00:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-prior"\n',
-            encoding="utf-8",
-        )
-        rot_file.unlink()
-        sub_failed_startup = {
-            "logging_actions": {
-                "SampleTool": {
-                    "log_path": "Logs/SampleTool.log",
-                    "session_id": "sess-prior",
-                    "run_started_at": "2026-12-07 10:00:00",
-                    "driven_actions": [
-                        {"action": "scan", "target": r"C:\Program Files\App"},
-                        {"action": "flush-dns", "target": "resolver-cache"},
-                    ],
-                }
-            }
-        }
-        v5_fstart, d5_fstart = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_failed_startup
-        )
-        assert v5_fstart == "FAIL" and "run_started_at" in d5_fstart, (v5_fstart, d5_fstart)
-
-        # 4d. Another tool's log path (OtherTool.log) MUST BE REJECTED even if it contains matching session lines.
-        other_log = log_dir / "OtherTool.log"
-        other_log.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-run2"\n'
-            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-run2"\n',
-            encoding="utf-8",
-        )
-        sub_other = {
-            "logging_actions": {
-                "SampleTool": {
-                    "log_path": "Logs/OtherTool.log",
-                    "session_id": "sess-run2",
-                    "driven_actions": [
-                        {"action": "scan", "target": r"C:\Program Files\App"},
-                        {"action": "flush-dns", "target": "resolver-cache"},
-                    ],
-                }
-            }
-        }
-        v5_other, d5_other = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_other
-        )
-        assert v5_other == "FAIL" and "does not match tool" in d5_other, (v5_other, d5_other)
-        other_log.unlink()
-
-        # 4e. Graceful exit 0 on probe (instead of forced-termination exit 42) -> FAIL.
-        rot_file.write_text(
-            '2026-12-07 09:15:02 : SESSION_START="sess-run2" tool=SampleTool\n'
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-run2" | run2\n',
-            encoding="utf-8",
-        )
-        log_file.write_text(
-            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-run2" | run2\n',
-            encoding="utf-8",
-        )
-        graceful_exe = tmp / "graceful_probe.exe"
-        graceful_src = tmp / "graceful_probe.cpp"
-        graceful_src.write_text("int main() { return 0; }\n", encoding="utf-8")
-        clang_exe = _find_clang_cxx()
-        assert clang_exe is not None
-        subprocess.run(
-            [str(clang_exe), str(graceful_src), "-o", str(graceful_exe)],
-            check=True,
-            capture_output=True,
-            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-        )
-        v5_grace, d5_grace = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(graceful_exe)}, sub_run2
-        )
-        assert v5_grace == "FAIL" and "exit 42" in d5_grace, (v5_grace, d5_grace)
-
-        # 4f. Missing executable -> clean FAIL.
-        v5_noexe, d5_noexe = eval_logging_action_count(
-            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, sub_run2
-        )
-        assert v5_noexe == "FAIL" and "does not exist" in d5_noexe, (v5_noexe, d5_noexe)
-
-        # 5. Direct reconciliation unit tests covering spoofing, non-cancellation, leading-space exact
-        # identity, and rotation-spanning missing/duplicate cases on both sides.
         rot_file.unlink()
 
         # 5a. Spoofed diagnostic text echoing ACTION/TARGET/SESSION MUST NOT certify a missing LogAction.

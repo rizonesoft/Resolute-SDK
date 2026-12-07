@@ -252,7 +252,7 @@ Logger::Logger(
       m_resolution(ResolveLogDirectory(m_descriptor, settingsResolution)),
       m_ioHooks(std::move(ioHooks)),
       m_prefixLookup(std::move(prefixLookup)),
-      m_sessionId(GenerateSessionId()) {}
+      m_sessionId(m_ioHooks.sessionIdOverride.empty() ? GenerateSessionId() : m_ioHooks.sessionIdOverride) {}
 
 Logger::~Logger() {
     Close();

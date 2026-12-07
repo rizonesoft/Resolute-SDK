@@ -99,6 +99,8 @@ struct LogIoHooks {
     std::function<bool(const std::filesystem::path& dir, std::vector<std::filesystem::path>& outFiles, DWORD& winErr)>
         listDir;
     std::function<SYSTEMTIME()> nowLocalTime;
+    // Optional caller/harness-supplied session ID (e.g. C05 live conformance challenge nonce).
+    std::wstring sessionIdOverride;
 };
 
 class Logger {
