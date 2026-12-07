@@ -1540,10 +1540,10 @@ def _split_compile_args(text: str) -> list[str]:
     return result
 
 
-def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path | None]:
-    """Extract preprocessor/include/language flags (`-D`, `-U`, `-I`, `-isystem`, `-iquote`,
-    `-include`, `-imacros`, `-x`, `-std=`) and working directory for `path` from a consumer's
-    `compile_commands.json` when one exists under `root/build/` or `root`."""
+def _compile_flags_for_source(path: Path, root: Path) -> tuple[bool, list[str], Path | None]:
+    """Return `(found_entry, flags, entry_dir)` extracting preprocessor/include/language flags
+    (`-D`, `-U`, `-I`, `-isystem`, `-iquote`, `-idirafter`, `-include`, `-imacros`, `-x`, `-std=`)
+    and working directory for `path` from a consumer's `compile_commands.json` when one exists."""
     candidates = [
         root / "build" / "release" / "compile_commands.json",
         root / "build" / "debug" / "compile_commands.json",
@@ -1607,15 +1607,15 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path |
             i = 0
             while i < len(expanded_argv):
                 a = expanded_argv[i]
-                if a in ("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros", "-x") and i + 1 < len(expanded_argv):
+                if a in ("-D", "-U", "-I", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-x") and i + 1 < len(expanded_argv):
                     flags.extend([a, expanded_argv[i + 1]])
                     i += 2
                     continue
-                if a.startswith(("-D", "-U", "-I", "-isystem", "-iquote", "-include", "-imacros", "-x", "-std=")):
+                if a.startswith(("-D", "-U", "-I", "-isystem", "-iquote", "-idirafter", "-include", "-imacros", "-x", "-std=")):
                     flags.append(a)
                 i += 1
-            return flags, entry_dir if (entry_dir and entry_dir.is_dir()) else None
-    return [], None
+            return True, flags, entry_dir if (entry_dir and entry_dir.is_dir()) else None
+    return False, [], None
 
 
 def _find_defined_functions_with_clang_ast(
@@ -1626,7 +1626,7 @@ def _find_defined_functions_with_clang_ast(
     `CompoundStmt` or `CXXTryStmt` body) in any file inside `src_root`. Forwards consumer
     `compile_commands.json` preprocessor/include/language flags and working directory."""
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
-    db_flags, entry_dir = _compile_flags_for_source(path, root)
+    has_db_entry, db_flags, entry_dir = _compile_flags_for_source(path, root)
     has_lang = any(f == "-x" or (f.startswith("-x") and len(f) > 2) for f in db_flags)
     has_std = any(f.startswith("-std=") for f in db_flags)
     is_c_source = path.suffix.lower() == ".c"
@@ -1635,27 +1635,29 @@ def _find_defined_functions_with_clang_ast(
         cmd.extend(["-x", "c" if is_c_source else "c++"])
     if not has_std:
         cmd.append("-std=c17" if is_c_source else "-std=c++23")
-    cmd.extend([
-        "-DUNICODE",
-        "-D_UNICODE",
-        "-DWIN32",
-        "-D_WIN32",
-    ])
-    cmd.extend(db_flags)
-    cmd.extend([
-        "-I", str(path.parent),
-        "-I", str(src_root),
-    ])
-    if (src_root / "include").is_dir():
-        cmd.extend(["-I", str(src_root / "include")])
-    for sdk_inc in (
-        root / "sdk" / "framework" / "include",
-        root / "sdk" / "shared" / "resolute-ui" / "include",
-        SDK_ROOT / "framework" / "include",
-        SDK_ROOT / "shared" / "resolute-ui" / "include",
-    ):
-        if sdk_inc.is_dir():
-            cmd.extend(["-I", str(sdk_inc)])
+    if has_db_entry:
+        # Use the consumer's exact compile-database flags verbatim without injecting any
+        # synthetic -D or -I paths that could shadow -isystem or alter header precedence.
+        cmd.extend(db_flags)
+    else:
+        cmd.extend([
+            "-DUNICODE",
+            "-D_UNICODE",
+            "-DWIN32",
+            "-D_WIN32",
+            "-I", str(path.parent),
+            "-I", str(src_root),
+        ])
+        if (src_root / "include").is_dir():
+            cmd.extend(["-I", str(src_root / "include")])
+        for sdk_inc in (
+            root / "sdk" / "framework" / "include",
+            root / "sdk" / "shared" / "resolute-ui" / "include",
+            SDK_ROOT / "framework" / "include",
+            SDK_ROOT / "shared" / "resolute-ui" / "include",
+        ):
+            if sdk_inc.is_dir():
+                cmd.extend(["-idirafter", str(sdk_inc)])
     cmd.extend(["-Wno-everything", "-ferror-limit=0", "-fsyntax-only", "-Xclang", "-ast-dump=json", str(path)])
     proc = subprocess.run(
         cmd,
@@ -3105,7 +3107,7 @@ def self_test() -> int:
             json.dumps([{
                 "directory": str(bdir),
                 "file": str(hdr_cpp),
-                "arguments": ["clang++", "@flags.rsp", "-c", str(hdr_cpp)],
+                "arguments": ["clang++", "@flags.rsp", f"-I{tool_src}", "-c", str(hdr_cpp)],
             }]),
             encoding="utf-8",
         )
@@ -3165,7 +3167,8 @@ def self_test() -> int:
         assert v_c == "FAIL" and "private logger definition" in d_c and "c_logger.c:2" in d_c, (v_c, d_c)
         (tool_src / "c_logger.c").unlink()
 
-        # Consumer compile_commands.json -I must take precedence over fallback SDK -I directories.
+        # Consumer compile_commands.json -isystem (e.g. CMake SYSTEM SDK dependency) must never
+        # be shadowed by any checker-injected -I or checkout SDK include directory.
         ov_inc = bdir / "override_inc" / "resolute" / "framework"
         ov_inc.mkdir(parents=True)
         (ov_inc / "app.h").write_text("#define CONSUMER_OVERRIDE_LOG 1\n", encoding="utf-8")
@@ -3182,12 +3185,12 @@ def self_test() -> int:
                 {
                     "directory": str(bdir),
                     "file": str(hdr_cpp),
-                    "arguments": ["clang++", "@flags.rsp", "-c", str(hdr_cpp)],
+                    "arguments": ["clang++", "@flags.rsp", f"-I{tool_src}", "-c", str(hdr_cpp)],
                 },
                 {
                     "directory": str(bdir),
                     "file": str(ov_cpp),
-                    "arguments": ["clang++", "-Ioverride_inc", "-c", str(ov_cpp)],
+                    "arguments": ["clang++", "-isystem", "override_inc", "-c", str(ov_cpp)],
                 },
             ]),
             encoding="utf-8",
