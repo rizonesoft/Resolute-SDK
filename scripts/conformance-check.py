@@ -2558,13 +2558,14 @@ def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tupl
 
 
 _C05_ACTION_LINE_RE = re.compile(
-    r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} : '
+    r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) : '
     r'(?:(?:Success|Warning|Error|Finished): )?'
     r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)" SESSION="((?:\\.|[^"\\])+)"(?: \| .*)?$'
 )
 _C05_SESSION_START_RE = re.compile(
-    r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} : SESSION_START="((?:\\.|[^"\\])+)"(?: |$)'
+    r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) : SESSION_START="((?:\\.|[^"\\])+)"(?: |$)'
 )
+_C05_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 
 
 def _unescape_c05_field(raw: str) -> str:
@@ -2585,15 +2586,19 @@ def _reconcile_c05_log_dir(
     expected: dict[tuple[str, str], int],
     *,
     session_id: str | None = None,
+    run_started_at: str | None = None,
 ) -> tuple[str, str]:
     """Reconcile expected `(action, target)` counts against anchored LogAction lines across
     rotated `<tool>.<digits>.log` siblings and active `<tool>.log`.
-    When `session_id` is provided (required for submitted `result["logging_actions"]`), only
-    lines stamped with `SESSION="<session_id>"` are counted, eliminating prior-run attribution
-    and identical-content archive replacement ambiguity by construction."""
+    When `session_id` is provided (required for submitted `result["logging_actions"]`),
+    verifies `session_id == latest_session` (updated by both `SESSION_START` and recovered
+    `ACTION` records) and `latest_session_ts >= run_started_at` (when supplied), counting
+    only lines stamped with `SESSION="<session_id>"`."""
     log_path = log_dir / f"{tool}.log"
     if not log_path.is_file():
         return ("FAIL", f"log file does not exist: {log_path}")
+    if run_started_at is not None and not _C05_TIMESTAMP_RE.match(run_started_at):
+        return ("FAIL", f"invalid run_started_at timestamp: {run_started_at!r}")
     rotated_re = re.compile(rf"^{re.escape(tool)}\.(\d+)\.log$", re.IGNORECASE)
     rotated_pairs: list[tuple[int, Path]] = []
     try:
@@ -2619,19 +2624,22 @@ def _reconcile_c05_log_dir(
 
     actual: dict[tuple[str, str], int] = {}
     latest_session: str | None = None
+    latest_session_ts: str | None = None
     for line in run_lines:
         ms = _C05_SESSION_START_RE.match(line)
         if ms:
-            latest_session = _unescape_c05_field(ms.group(1))
+            latest_session_ts = ms.group(1)
+            latest_session = _unescape_c05_field(ms.group(2))
             continue
         m = _C05_ACTION_LINE_RE.match(line)
         if m:
-            line_session = _unescape_c05_field(m.group(3))
-            if latest_session is None:
-                latest_session = line_session
+            line_ts = m.group(1)
+            line_session = _unescape_c05_field(m.group(4))
+            latest_session = line_session
+            latest_session_ts = line_ts
             if session_id is not None and line_session != session_id:
                 continue
-            pair = (_unescape_c05_field(m.group(1)), _unescape_c05_field(m.group(2)))
+            pair = (_unescape_c05_field(m.group(2)), _unescape_c05_field(m.group(3)))
             actual[pair] = actual.get(pair, 0) + 1
 
     if session_id is not None:
@@ -2641,6 +2649,11 @@ def _reconcile_c05_log_dir(
             return (
                 "FAIL",
                 f"stale session_id {session_id!r}: latest session recorded in {tool}.log is {latest_session!r}",
+            )
+        if run_started_at is not None and (latest_session_ts is None or latest_session_ts < run_started_at):
+            return (
+                "FAIL",
+                f"no log record from current run in {tool}.log (latest timestamp {latest_session_ts!r} < run_started_at {run_started_at!r})",
             )
 
     mismatches: list[str] = []
@@ -2694,6 +2707,10 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
     if not isinstance(session_id, str) or not session_id.strip():
         return ("FAIL", "logging_actions.session_id must be a non-empty string matching the run's Logger::SessionId()")
 
+    run_started_at = rec.get("run_started_at")
+    if run_started_at is not None and not isinstance(run_started_at, str):
+        return ("FAIL", "logging_actions.run_started_at must be a YYYY-MM-DD HH:MM:SS string")
+
     driven = rec.get("driven_actions")
     if not isinstance(driven, list) or not driven:
         return ("FAIL", "logging_actions.driven_actions must be a non-empty list")
@@ -2713,6 +2730,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         tool,
         sub_expected,
         session_id=session_id,
+        run_started_at=run_started_at,
     )
     if v_sub != "PASS":
         return ("FAIL", f"driven actions reconciliation failed: {d_sub}")
@@ -4774,6 +4792,63 @@ def self_test() -> int:
             tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_run2
         )
         assert v5_stale == "FAIL" and "expected 1, found 0" in d5_stale, (v5_stale, d5_stale)
+
+        # 4c-2. Recovered logger after temporary startup write failure (old SESSION_START remains, then new
+        # session recovers and logs its real actions) MUST PASS (ACTION updates latest_session).
+        rot_file.write_text(
+            '2026-12-07 09:00:00 : SESSION_START="sess-prior" tool=SampleTool\n'
+            '2026-12-07 09:00:01 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior"\n',
+            encoding="utf-8",
+        )
+        log_file.write_text(
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-recovered"\n'
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-recovered"\n',
+            encoding="utf-8",
+        )
+        sub_recovered = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "session_id": "sess-recovered",
+                    "run_started_at": "2026-12-07 09:15:00",
+                    "driven_actions": [
+                        {"action": "scan", "target": r"C:\Program Files\App"},
+                        {"action": "flush-dns", "target": "resolver-cache"},
+                    ],
+                }
+            }
+        }
+        v5_rec, d5_rec = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_recovered
+        )
+        assert v5_rec == "PASS", (v5_rec, d5_rec)
+
+        # 4c-3. Failed startup write on retry (no new marker or action at >= run_started_at) MUST FAIL
+        # even if the template replays sess-prior.
+        log_file.write_text(
+            '2026-12-07 09:00:00 : SESSION_START="sess-prior" tool=SampleTool\n'
+            '2026-12-07 09:00:01 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior"\n'
+            '2026-12-07 09:00:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-prior"\n',
+            encoding="utf-8",
+        )
+        rot_file.unlink()
+        sub_failed_startup = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "session_id": "sess-prior",
+                    "run_started_at": "2026-12-07 10:00:00",
+                    "driven_actions": [
+                        {"action": "scan", "target": r"C:\Program Files\App"},
+                        {"action": "flush-dns", "target": "resolver-cache"},
+                    ],
+                }
+            }
+        }
+        v5_fstart, d5_fstart = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_failed_startup
+        )
+        assert v5_fstart == "FAIL" and "run_started_at" in d5_fstart, (v5_fstart, d5_fstart)
 
         # 4d. Another tool's log path (OtherTool.log) MUST BE REJECTED even if it contains matching session lines.
         other_log = log_dir / "OtherTool.log"
