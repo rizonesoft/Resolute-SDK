@@ -146,6 +146,30 @@ bool Application::DefaultLoadConfiguration() {
     return true;
 }
 
+bool Application::DefaultInitLogging() {
+    if (!m_settings) {
+        return true;
+    }
+    m_logger = std::make_unique<Logger>(
+        m_descriptor,
+        m_settings->Resolution(),
+        m_hooks.logIoHooks,
+        m_hooks.logPrefixLookup);
+    if (!m_logger->Resolution().ok) {
+        m_startupError = m_logger->Resolution().error;
+        if (m_hooks.onStartupError) {
+            m_hooks.onStartupError(m_startupError);
+        }
+        return false;
+    }
+    m_logger->ApplySettings(*m_settings);
+    (void)m_logger->Open();
+    for (const auto& entry : m_pendingStartupLogs) {
+        (void)m_logger->Write(LogLevel::Information, entry);
+    }
+    return true;
+}
+
 PersistResult Application::DefaultPersistConfiguration() {
     if (!m_settings) {
         return PersistResult{PersistStatus::Ok, {}};
@@ -246,7 +270,7 @@ int Application::Run() {
     RecordStep(LifecycleStep::InitLogging);
     const bool logOk = m_hooks.initLogging
                            ? m_hooks.initLogging(m_descriptor, m_paths)
-                           : true;
+                           : DefaultInitLogging();
     if (!logOk) {
         PerformShutdown(ShutdownReason::ForcedClose);
         return 1;
@@ -316,11 +340,13 @@ bool Application::RequestNormalClose() {
             if (res.Ok()) {
                 break;
             }
+            const std::wstring prefix = (res.status == PersistStatus::ReadBackFailed)
+                                            ? L"Settings read-back failed on close: "
+                                            : L"Settings write refused on close: ";
             if (m_hooks.logCloseFailure) {
-                const std::wstring prefix = (res.status == PersistStatus::ReadBackFailed)
-                                                ? L"Settings read-back failed on close: "
-                                                : L"Settings write refused on close: ";
                 m_hooks.logCloseFailure(prefix + res.detail);
+            } else if (m_logger) {
+                (void)m_logger->Write(LogLevel::Error, prefix + res.detail);
             }
             if (!m_hooks.onCloseSaveFailed) {
                 // Fail closed: never discard unsaved changes without explicit CloseAnyway consent.
@@ -365,11 +391,15 @@ void Application::PerformShutdown(ShutdownReason reason) {
             const PersistResult res = m_hooks.persistConfiguration
                                           ? m_hooks.persistConfiguration(reason)
                                           : DefaultPersistConfiguration();
-            if (!res.Ok() && m_hooks.logCloseFailure) {
+            if (!res.Ok()) {
                 const std::wstring prefix = (res.status == PersistStatus::ReadBackFailed)
                                                 ? L"Settings read-back failed on shutdown: "
                                                 : L"Settings write refused on shutdown: ";
-                m_hooks.logCloseFailure(prefix + res.detail);
+                if (m_hooks.logCloseFailure) {
+                    m_hooks.logCloseFailure(prefix + res.detail);
+                } else if (m_logger) {
+                    (void)m_logger->Write(LogLevel::Error, prefix + res.detail);
+                }
             }
         }
     }
@@ -388,6 +418,9 @@ void Application::FinishShutdown(ShutdownReason reason) {
         RecordStep(LifecycleStep::FlushLog);
         if (m_hooks.flushLog) {
             m_hooks.flushLog(reason);
+        } else if (m_logger) {
+            (void)m_logger->Flush();
+            m_logger->Close();
         }
     }
 
@@ -425,7 +458,14 @@ bool Application::HandleTimerMessage(Application* app, WPARAM timerId) {
     if (app->m_shutDown || !app->m_memoryTrimTimerActive || !app->m_memoryTrimConfig.reduceMemory) {
         return true;
     }
-    (void)EvaluateMemoryTrimOnce(app->m_memoryTrimConfig, app->m_hooks.memoryTrimHooks);
+    const bool trimmed = EvaluateMemoryTrimOnce(app->m_memoryTrimConfig, app->m_hooks.memoryTrimHooks);
+    if (trimmed && app->m_logger) {
+        (void)app->m_logger->LogAction(
+            L"memory-trim",
+            app->m_descriptor.shortName,
+            LogLevel::Information,
+            L"Automatic working-set trim");
+    }
     return true;
 }
 

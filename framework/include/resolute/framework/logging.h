@@ -1,0 +1,202 @@
+#pragma once
+
+#include <resolute/framework/settings.h>
+#include <resolute/framework/tool_descriptor.h>
+
+#include <windows.h>
+
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <mutex>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace rui::fw {
+
+// Five explicit log levels matching docs/framework/log-surface.md (D01 T03 s4).
+// Levels are always passed explicitly by callers and never guessed from message text.
+enum class LogLevel {
+    Information,
+    Success,
+    Warning,
+    Error,
+    Finished,
+};
+
+using LogPrefixLookup = std::function<std::wstring(LogLevel)>;
+
+[[nodiscard]] std::wstring DefaultLogLevelPrefix(LogLevel level);
+[[nodiscard]] std::wstring FormatLogLine(
+    const SYSTEMTIME& localTime,
+    LogLevel level,
+    std::wstring_view message,
+    const LogPrefixLookup& prefixLookup = {});
+
+// Shared log directory resolver based on D05 T01 s2's selected mode.
+// Consumed by Logger (s3), crash reports (s7), restore records, and suite log viewers.
+struct LogDirectoryResolution {
+    bool ok = false;
+    SettingsMode mode = SettingsMode::Portable;
+    std::filesystem::path logDir;
+    std::filesystem::path activeLogPath;
+    std::wstring error;
+};
+
+[[nodiscard]] LogDirectoryResolution ResolveLogDirectory(
+    const ToolDescriptor& desc, const SettingsResolution& settingsResolution);
+
+struct LogEntry {
+    LogLevel level = LogLevel::Information;
+    std::wstring timestamp;
+    std::wstring line;
+};
+
+enum class LogEventKind {
+    LineCommitted,
+    Rotated,
+    Cleared,
+    RecordingStopped,
+    RecordingRecovered,
+};
+
+struct LogEvent {
+    LogEventKind kind = LogEventKind::LineCommitted;
+    LogEntry entry;
+    std::filesystem::path path;
+    DWORD winError = 0;
+    std::wstring detail;
+};
+
+using LogSubscriber = std::function<void(const LogEvent&)>;
+
+enum class ClearLogStatus {
+    Cleared,
+    NothingToClear,
+    PartiallyCleared,
+};
+
+struct ClearLogResult {
+    ClearLogStatus status = ClearLogStatus::NothingToClear;
+    uint64_t bytesFreed = 0;
+    size_t deletedCount = 0;
+    size_t failedCount = 0;
+    std::wstring firstFailedFile;
+    DWORD winError = 0;
+    std::wstring errorReason;
+    bool reopenedAfterClear = false;
+};
+
+struct LogIoHooks {
+    std::function<HANDLE(const std::filesystem::path& path, DWORD& winErr)> openForAppend;
+    std::function<bool(HANDLE handle, const std::string& bytes, DWORD& winErr)> writeBytes;
+    std::function<bool(HANDLE handle, DWORD& winErr)> flushHandle;
+    std::function<void(HANDLE handle)> closeHandle;
+    std::function<bool(const std::filesystem::path& path, DWORD& winErr)> deleteFile;
+    std::function<SYSTEMTIME()> nowLocalTime;
+};
+
+class Logger {
+public:
+    static constexpr uint64_t kDefaultMaxStorageBytes = 5242880ULL;  // 5 MiB (AutoIt default)
+
+    Logger(
+        ToolDescriptor descriptor,
+        SettingsResolution settingsResolution,
+        LogIoHooks ioHooks = {},
+        LogPrefixLookup prefixLookup = {});
+    ~Logger();
+
+    Logger(const Logger&) = delete;
+    Logger& operator=(const Logger&) = delete;
+    Logger(Logger&&) = delete;
+    Logger& operator=(Logger&&) = delete;
+
+    // Reads LoggingEnabled (default 1) and LoggingStorageSize (default 5,242,880) from s2
+    // and applies them live: disabling writes one final notice then silences; enabling opens;
+    // lowering maxBytes below current size triggers immediate rotation.
+    void ApplySettings(const Settings& settings);
+    void Reconfigure(bool enabled, uint64_t maxStorageBytes);
+
+    // Opens the active log file (creating the log directory if needed) when logging is enabled.
+    [[nodiscard]] bool Open();
+    void Close();
+
+    // Writes one or more explicit-level lines, calling FlushFileBuffers before returning true.
+    // Returns false without adding to the committed feed if writing or flushing fails.
+    [[nodiscard]] bool Write(LogLevel level, std::wstring_view message);
+
+    // Single shared action audit entry point (C05): produces exactly one durable log line
+    // naming action and target, flushed to OS storage before returning.
+    [[nodiscard]] bool LogAction(
+        std::wstring_view action,
+        std::wstring_view target,
+        LogLevel level = LogLevel::Information,
+        std::wstring_view detail = {});
+
+    // Flushes the active OS file handle if open.
+    [[nodiscard]] bool Flush();
+
+    // Shared Clear log operation (Preferences General page & log surface):
+    // closes handle, deletes only this tool's own log files (never unrelated files or folder),
+    // reports Cleared / NothingToClear / PartiallyCleared, and reopens with a first clear line
+    // when logging is enabled.
+    [[nodiscard]] ClearLogResult ClearLog();
+
+    // Attempts to recover from a write-failed state (log surface "Try again").
+    [[nodiscard]] bool TryAgain();
+
+    // Subscription management for the per-tool log surface (D05 T02 s1).
+    size_t Subscribe(LogSubscriber subscriber);
+    void Unsubscribe(size_t token);
+
+    [[nodiscard]] const LogDirectoryResolution& Resolution() const noexcept { return m_resolution; }
+    [[nodiscard]] const std::filesystem::path& ActiveLogPath() const noexcept { return m_resolution.activeLogPath; }
+    [[nodiscard]] const std::filesystem::path& LogDirectory() const noexcept { return m_resolution.logDir; }
+    [[nodiscard]] bool IsEnabled() const;
+    [[nodiscard]] uint64_t MaxStorageBytes() const;
+    [[nodiscard]] bool IsWriteFailed() const;
+    [[nodiscard]] DWORD LastWriteError() const;
+    [[nodiscard]] std::wstring LastWriteErrorReason() const;
+    [[nodiscard]] uint64_t CurrentFileSizeBytes() const;
+    [[nodiscard]] size_t ErrorCount() const;
+    void ResetErrorCount();
+    [[nodiscard]] std::vector<LogEntry> Entries() const;
+
+private:
+    bool EnsureOpenLocked();
+    void CloseLocked();
+    bool RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& outEvents);
+    bool ForceRotateLocked(std::vector<LogEvent>& outEvents);
+    bool WriteSingleLineLocked(
+        LogLevel level,
+        std::wstring_view message,
+        bool countErrorLevel,
+        std::vector<LogEvent>& outEvents);
+    bool IsOwnedLogFileName(std::wstring_view filename) const;
+    void NotifySubscribers(const std::vector<LogEvent>& events);
+    void RecordWriteFailureLocked(DWORD winErr, std::vector<LogEvent>& outEvents);
+    void RecordRecoveryLocked(std::vector<LogEvent>& outEvents);
+    SYSTEMTIME NowLocalTimeLocked() const;
+    uint64_t QueryActiveFileSizeLocked() const;
+
+    ToolDescriptor m_descriptor;
+    LogDirectoryResolution m_resolution;
+    LogIoHooks m_ioHooks;
+    LogPrefixLookup m_prefixLookup;
+
+    mutable std::mutex m_mutex;
+    HANDLE m_handle = INVALID_HANDLE_VALUE;
+    bool m_enabled = true;
+    uint64_t m_maxStorageBytes = kDefaultMaxStorageBytes;
+    bool m_writeFailed = false;
+    DWORD m_lastWriteError = ERROR_SUCCESS;
+    std::wstring m_lastWriteErrorReason;
+    size_t m_errorCount = 0;
+    std::vector<LogEntry> m_entries;
+    size_t m_nextSubscriberToken = 1;
+    std::vector<std::pair<size_t, LogSubscriber>> m_subscribers;
+};
+
+}  // namespace rui::fw

@@ -1471,10 +1471,10 @@ def _find_clang_cxx() -> Path | None:
     return pinned if pinned.is_file() else None
 
 
-def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str, int]]:
+def _tokenize_cpp_with_clang(path: Path, clang_exe: Path, keep_strings: bool = False) -> list[tuple[str, str, int]]:
     """Tokenize a C/C++ source file using the pinned Clang C++23 lexer
     (`-E -Xclang -dump-raw-tokens`), returning significant non-comment/non-literal
-    tokens as `(kind, text, physical_line)` tuples."""
+    tokens (or also string literals when `keep_strings=True`) as `(kind, text, physical_line)` tuples."""
     creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
     proc = subprocess.run(
         [str(clang_exe), "-x", "c++", "-std=c++23", "-E", "-Xclang", "-dump-raw-tokens", str(path)],
@@ -1495,7 +1495,9 @@ def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str
             continue
         parsed_records += 1
         kind = m.group("kind")
-        if kind in ("unknown", "comment", "eof") or kind.endswith("_literal") or kind.endswith("_constant"):
+        if kind in ("unknown", "comment", "eof") or kind.endswith("_constant"):
+            continue
+        if kind.endswith("_literal") and not (keep_strings and kind.endswith("string_literal")):
             continue
         tokens.append((kind, m.group("text"), int(m.group("line"))))
     if parsed_records == 0 and path.stat().st_size > 0:
@@ -1803,7 +1805,7 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
         if f.suffix.lower() not in c01_suffixes:
             continue
         scanned_files.append(f)
-        tokens = _tokenize_cpp_with_clang(f, clang_exe)
+        tokens = _tokenize_cpp_with_clang(f, clang_exe, keep_strings=True)
         rel_posix = f.relative_to(root).as_posix()
         for idx, (kind, text, lineno) in enumerate(tokens):
             if kind != "raw_identifier":
@@ -1985,7 +1987,7 @@ def eval_settings_absent(root: Path, tool: str, spec: dict, result: dict) -> tup
         if f.suffix.lower() not in c02_suffixes:
             continue
         scanned_files.append(f)
-        tokens = _tokenize_cpp_with_clang(f, clang_exe)
+        tokens = _tokenize_cpp_with_clang(f, clang_exe, keep_strings=True)
         rel_posix = f.relative_to(root).as_posix()
         for idx, (kind, text, lineno) in enumerate(tokens):
             if kind != "raw_identifier":
@@ -2359,10 +2361,237 @@ def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> t
         shutil.rmtree(tmp_run, ignore_errors=True)
 
 
+_C04_TYPE_DECLARATIONS: dict[tuple[str, str], str] = {
+    ("class", "Logger"): "private logger type",
+    ("struct", "Logger"): "private logger type",
+    ("class", "LogWriter"): "private log writer type",
+    ("struct", "LogWriter"): "private log writer type",
+    ("class", "FileLogger"): "private file logger type",
+    ("struct", "FileLogger"): "private file logger type",
+    ("class", "LogFile"): "private log file type",
+    ("struct", "LogFile"): "private log file type",
+    ("class", "LogManager"): "private log manager type",
+    ("struct", "LogManager"): "private log manager type",
+    ("class", "LogRecorder"): "private log recorder type",
+    ("struct", "LogRecorder"): "private log recorder type",
+}
+
+_C04_FUNC_DEFINITIONS: dict[str, str] = {
+    "WriteLog": "private log writer definition",
+    "WriteLogLine": "private log writer definition",
+    "AppendLog": "private log append definition",
+    "AppendLogLine": "private log append definition",
+    "FormatLogLine": "private log format definition",
+    "OpenLogFile": "private log opener definition",
+    "RotateLog": "private log rotator definition",
+    "RotateLogFile": "private log rotator definition",
+    "ClearLogFile": "private log clear definition",
+}
+
+_C04_FILE_OPEN_IDENTIFIERS: frozenset[str] = frozenset({
+    "CreateFile", "CreateFileW", "CreateFileA",
+    "fopen", "_wfopen", "fopen_s", "_wfopen_s",
+    "ofstream", "wofstream",
+})
+
+
+def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
+    """C04 (absent): verify the tool defines no private log writer or log formatter of its own.
+    Reuses the pinned Clang raw-token + verbatim compile_commands.json AST pipeline."""
+    clang_exe = _find_clang_cxx()
+    if clang_exe is None:
+        raise Refusal("C04 requires pinned clang++ (reskit/llvm-mingw/bin/clang++.exe)")
+    hits: list[str] = []
+    seen_hits: set[str] = set()
+    src = root / spec["source_dir"]
+    if not src.is_dir():
+        return ("FAIL", f"declared source_dir {spec['source_dir']!r} is missing")
+
+    def _add_hit(msg: str) -> None:
+        if msg not in seen_hits:
+            seen_hits.add(msg)
+            hits.append(msg)
+
+    root_res = root.resolve()
+    scanned_files: list[Path] = []
+    ast_header_candidates: set[Path] = set()
+    c04_suffixes = SOURCE_SUFFIXES | {".c"}
+
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
+        rel_parts = f.relative_to(root).parts
+        if "build" in rel_parts or (rel_parts and rel_parts[0] == "sdk"):
+            continue
+        if f.suffix.lower() not in c04_suffixes:
+            continue
+        scanned_files.append(f)
+        tokens = _tokenize_cpp_with_clang(f, clang_exe, keep_strings=True)
+        rel_posix = f.relative_to(root).as_posix()
+        file_open_lines: list[int] = []
+        has_dot_log_literal = False
+        for idx, (kind, text, lineno) in enumerate(tokens):
+            if kind in ("string_literal", "wide_string_literal", "utf8_string_literal") and ".log" in text.lower():
+                has_dot_log_literal = True
+                continue
+            if kind != "raw_identifier":
+                continue
+            nxt_kind, nxt_text, _ = tokens[idx + 1] if idx + 1 < len(tokens) else ("", "", 0)
+            if text in _C04_FILE_OPEN_IDENTIFIERS and nxt_kind in ("l_paren", "raw_identifier"):
+                file_open_lines.append(lineno)
+            if nxt_kind == "l_paren" and text in _C04_FUNC_DEFINITIONS:
+                ast_header_candidates.add(f)
+            if nxt_kind == "raw_identifier":
+                type_label = _C04_TYPE_DECLARATIONS.get((text, nxt_text))
+                if type_label is not None:
+                    _add_hit(f"{type_label} at {rel_posix}:{lineno}")
+        if has_dot_log_literal and file_open_lines:
+            _add_hit(f"private .log file open/append call at {rel_posix}:{file_open_lines[0]}")
+
+    if hits:
+        return "FAIL", "; ".join(hits[:6])
+
+    tu_files = [f for f in scanned_files if f.suffix.lower() in (".c", ".cc", ".cpp", ".cxx")]
+    db_info = _load_compile_database(root)
+    ast_runs: list[tuple[Path, tuple[list[str], Path | None] | None]] = []
+    if db_info is not None and tu_files:
+        db_path, db_entries = db_info
+        by_norm: dict[str, list[tuple[Path, str, dict]]] = {}
+        for ep_res, ep_norm, entry in db_entries:
+            by_norm.setdefault(ep_norm, []).append((ep_res, ep_norm, entry))
+        covered: set[str] = set()
+        tu_by_norm = {_os.path.normcase(str(f.resolve())): f for f in tu_files}
+        for f_norm, f in tu_by_norm.items():
+            for ep_res, ep_norm, entry in by_norm.get(f_norm, ()):
+                extracted = _extract_entry_flags(entry, ep_norm)
+                if extracted is not None:
+                    ast_runs.append((f, extracted))
+                    covered.add(f_norm)
+        db_dir_res = db_path.parent.resolve()
+        for ep_res, ep_norm, entry in db_entries:
+            try:
+                ep_res.relative_to(db_dir_res)
+            except ValueError:
+                continue
+            if not ep_res.is_file():
+                continue
+            try:
+                unity_text = ep_res.read_text(encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            hits_tu: set[str] = set()
+            for m in _UNITY_INCLUDE_RE.finditer(unity_text):
+                inc_p = Path(m.group(1))
+                if not inc_p.is_absolute():
+                    inc_p = ep_res.parent / inc_p
+                try:
+                    inc_norm = _os.path.normcase(str(inc_p.resolve()))
+                except OSError:
+                    continue
+                if inc_norm in tu_by_norm:
+                    hits_tu.add(inc_norm)
+            if hits_tu:
+                extracted = _extract_entry_flags(entry, ep_norm)
+                if extracted is not None:
+                    ast_runs.append((ep_res, extracted))
+                    covered.update(hits_tu)
+        uncovered = set(tu_by_norm.keys()) - covered
+        if uncovered:
+            missing = sorted(str(tu_by_norm[n]) for n in uncovered)
+            raise Refusal(f"C04 translation unit not covered by compile database ({db_path}): {missing[0]}")
+    else:
+        ast_targets = tu_files if tu_files else sorted(ast_header_candidates)
+        ast_runs = [(f, None) for f in ast_targets]
+
+    for target_path, db_entry in ast_runs:
+        for fn_name, fn_file, fn_line in _find_defined_functions_with_clang_ast(
+            target_path, src, root, clang_exe, db_entry=db_entry
+        ):
+            def_label = _C04_FUNC_DEFINITIONS.get(fn_name)
+            if def_label is not None:
+                try:
+                    def_rel = fn_file.relative_to(root_res).as_posix()
+                except ValueError:
+                    def_rel = fn_file.name
+                _add_hit(f"{def_label} at {def_rel}:{fn_line}")
+    if hits:
+        return "FAIL", "; ".join(hits[:6])
+    return "PASS", "no private log writer or formatter found"
+
+
+_C05_ACTION_LINE_RE = re.compile(
+    r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} : .*?\baction=([^\s;]+)\s+target=([^\s;]+)"
+)
+
+
+def _parse_c05_action_counts(log_path: Path) -> tuple[dict[tuple[str, str], int] | None, str]:
+    """Read an on-disk log file and count exact (action, target) pairs from timestamped lines."""
+    if not log_path.is_file():
+        return None, f"log file does not exist: {log_path}"
+    try:
+        text = log_path.read_text(encoding="utf-8", errors="replace")
+    except OSError as exc:
+        return None, f"could not read log file {log_path}: {exc}"
+    counts: dict[tuple[str, str], int] = {}
+    for line in text.splitlines():
+        m = _C05_ACTION_LINE_RE.match(line.strip())
+        if m:
+            pair = (m.group(1), m.group(2))
+            counts[pair] = counts.get(pair, 0) + 1
+    return counts, ""
+
+
+def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -> tuple[str, str]:
+    """C05 (count): reconcile driven (action, target) operations against actual parsed on-disk
+    log lines by exact (action, target) pair so missing and duplicate records cannot cancel out."""
+    rec = result.get("logging_actions")
+    if isinstance(rec, dict) and tool in rec and isinstance(rec[tool], dict):
+        rec = rec[tool]
+    if not isinstance(rec, dict):
+        return ("FAIL", "missing logging_actions evidence in conformance result")
+
+    log_path_raw = rec.get("log_path")
+    if not isinstance(log_path_raw, str) or not log_path_raw.strip():
+        return ("FAIL", "logging_actions.log_path is missing")
+    log_path = Path(log_path_raw)
+    if not log_path.is_absolute():
+        log_path = root / log_path
+
+    driven = rec.get("driven_actions")
+    if not isinstance(driven, list) or not driven:
+        return ("FAIL", "logging_actions.driven_actions must be a non-empty list")
+
+    expected: dict[tuple[str, str], int] = {}
+    for idx, item in enumerate(driven):
+        if not isinstance(item, dict):
+            return ("FAIL", f"logging_actions.driven_actions[{idx}] must be an object")
+        act = item.get("action")
+        tgt = item.get("target")
+        if not isinstance(act, str) or not act.strip() or not isinstance(tgt, str) or not tgt.strip():
+            return ("FAIL", f"logging_actions.driven_actions[{idx}] requires non-empty 'action' and 'target'")
+        pair = (act.strip(), tgt.strip())
+        expected[pair] = expected.get(pair, 0) + 1
+
+    actual, err = _parse_c05_action_counts(log_path)
+    if actual is None:
+        return ("FAIL", err)
+
+    mismatches: list[str] = []
+    for pair in sorted(set(expected.keys()) | set(actual.keys())):
+        exp_n = expected.get(pair, 0)
+        act_n = actual.get(pair, 0)
+        if exp_n != act_n:
+            mismatches.append(f"({pair[0]}, {pair[1]}): expected {exp_n}, found {act_n}")
+    if mismatches:
+        return ("FAIL", "action log count mismatch: " + "; ".join(mismatches[:6]))
+
+    return ("PASS", f"all {len(driven)} driven action(s) reconciled 1:1 with on-disk log lines")
+
+
 EVALUATORS = {
     "C01": eval_framework_shell,
     "C02": eval_settings_absent,
     "C03": eval_settings_readback,
+    "C04": eval_logging_absent,
+    "C05": eval_logging_action_count,
     "C22": eval_generated_values,
     "C23": eval_layout,
     "C24": eval_build_clean,
@@ -4229,6 +4458,75 @@ def self_test() -> int:
         assert v_miss == "FAIL"
 
     case("C02 and C03 settings evaluators pass clean evidence and fail violations", c02_and_c03_settings_evaluators)
+
+    def c04_and_c05_logging_evaluators():
+        tmp = Path(tempfile.mkdtemp(prefix="conformance_c04_c05_"))
+        scratch.append(tmp)
+        src = tmp / "extensions" / "SampleTool" / "src"
+        src.mkdir(parents=True)
+        # 1. Clean tool using shared framework logger passes C04.
+        (src / "main.cpp").write_text(
+            "int RunTool() { return 0; }\n",
+            encoding="utf-8",
+        )
+        v, d = eval_logging_absent(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, {})
+        assert v == "PASS", (v, d)
+
+        # 2. Private WriteLogLine definition fails C04.
+        (src / "bad_log.cpp").write_text(
+            "void WriteLogLine(const char* msg) { (void)msg; }\n",
+            encoding="utf-8",
+        )
+        v_bad, d_bad = eval_logging_absent(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, {})
+        assert v_bad == "FAIL" and "private log writer definition" in d_bad, (v_bad, d_bad)
+        (src / "bad_log.cpp").unlink()
+
+        # 3. Direct .log file append call fails C04.
+        (src / "bad_append.cpp").write_text(
+            'void f() { void* p = (void*)CreateFileW(L"tool.log"); (void)p; }\n',
+            encoding="utf-8",
+        )
+        v_app, d_app = eval_logging_absent(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, {})
+        assert v_app == "FAIL" and ".log file open/append" in d_app, (v_app, d_app)
+        (src / "bad_append.cpp").unlink()
+
+        # 4. C05 positive: 2 driven actions match 2 exact on-disk lines 1:1.
+        log_file = tmp / "Logs" / "SampleTool.log"
+        log_file.parent.mkdir(parents=True)
+        log_file.write_text(
+            "2026-12-07 09:15:02 : action=reset-winsock target=network-stack; ok\n"
+            "2026-12-07 09:15:03 : Success: action=flush-dns target=resolver-cache; ok\n",
+            encoding="utf-8",
+        )
+        ok_res = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "driven_actions": [
+                        {"action": "reset-winsock", "target": "network-stack"},
+                        {"action": "flush-dns", "target": "resolver-cache"},
+                    ],
+                }
+            }
+        }
+        v5, d5 = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
+        assert v5 == "PASS", (v5, d5)
+
+        # 5. C05 negative: 1 missing + 1 duplicate MUST FAIL (counts cannot cancel out).
+        log_file.write_text(
+            "2026-12-07 09:15:02 : action=reset-winsock target=network-stack; first\n"
+            "2026-12-07 09:15:03 : action=reset-winsock target=network-stack; duplicate\n",
+            encoding="utf-8",
+        )
+        v5_dup, d5_dup = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
+        assert v5_dup == "FAIL" and "expected 1, found 2" in d5_dup and "expected 1, found 0" in d5_dup, (v5_dup, d5_dup)
+
+        # 6. C05 negative: missing log file -> clean FAIL.
+        log_file.unlink()
+        v5_miss, d5_miss = eval_logging_action_count(tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, ok_res)
+        assert v5_miss == "FAIL" and "does not exist" in d5_miss, (v5_miss, d5_miss)
+
+    case("C04 and C05 logging evaluators pass clean evidence and fail violations", c04_and_c05_logging_evaluators)
 
     for d in scratch:
         shutil.rmtree(d, ignore_errors=True)

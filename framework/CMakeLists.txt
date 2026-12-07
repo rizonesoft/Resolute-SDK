@@ -8,6 +8,7 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 set(RESOLUTEFRAMEWORK_SOURCES
     src/app.cpp
+    src/logging.cpp
     src/settings.cpp
 )
 

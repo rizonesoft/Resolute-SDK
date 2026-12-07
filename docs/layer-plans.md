@@ -137,4 +137,11 @@ Settings stay in a plain `.ini` file read and written solely by `rui::fw::Settin
 
 `Application::Run()` loads configuration before `InitLogging`, buffers the mode/path/deciding-rule line and any legacy `.lng` migration line in `PendingStartupLogs()`, and delivers them to `AppHooks::onStartupLog` immediately after `InitLogging` succeeds (where `D05 T01 §3` binds the shared `Logger`). `Application` owns the Win32 `WM_TIMER` (`kMemoryTrimTimerId`) for `ReduceMemory` / `ReduceEveryMill` (300 ms default) / `MinSysMemoryPerc` (80% default), stopping it on disable and during `FinishShutdown()`.
 
+## 5. Logging directory and action audit contract (`D05 T01 §3`)
+
+`rui::fw::ResolveLogDirectory(const ToolDescriptor&, const SettingsResolution&)` (`framework/include/resolute/framework/logging.h`) is the single shared log-directory resolver for the suite: installed mode resolves `%LOCALAPPDATA%\Rizonesoft\<ShortName>\Logs\<ShortName>.log`, and portable mode resolves `<ExeDir>\Logs\<ShortName>.log`. Crash reports (`D05 T01 §7`), restore records, and suite log viewers call `ResolveLogDirectory` directly instead of duplicating path rules.
+
+Every user-initiated and automatic action logs through `Logger::LogAction(action, target, level, detail)` on a worker thread (never blocking the UI message loop) and calls `FlushFileBuffers` before returning `true`, guaranteeing OS-flushed durability even on forced process termination. Level counts (`ErrorCount()`) are tracked strictly by explicit `LogLevel` enum values, never by text heuristics.
+
+
 

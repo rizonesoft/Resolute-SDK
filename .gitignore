@@ -17,6 +17,7 @@ __pycache__/
 
 # Logs and temporary files
 *.log
+!tests/fixtures/**/*.log
 *.tmp
 *.bak
 *~

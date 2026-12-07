@@ -34,8 +34,8 @@ Every tool in the suite, ported or new.
 | C01 | universal | search | The tool contains no private implementation of a framework concern: startup, settings, logging, localization, update, preferences, About, DPI, or theme. | A search of the tool's own source finds no private definition of a concern the framework owns. | D05 T01 §1 |
 | C02 | universal | absent | The tool defines no settings reader or writer of its own. | No settings read or write call exists outside the framework's settings source. | D05 T01 §2 |
 | C03 | universal | readback | Settings are stored in an `.ini` written by the shared writer, and every value a surface shows is read back from what was written. | Write a value, restart the tool, read it back: it survives and matches. | D05 T01 §2 |
-| C04 | universal | absent | The tool defines no log writer of its own. | No file-append or log-format call exists outside the framework's logging source. | D01 T01 §3 |
-| C05 | universal | count | Every action the tool takes on the user's system produces exactly one log line. | Drive a known number of actions and count the lines: the counts reconcile. | D01 T01 §3 |
+| C04 | universal | absent | The tool defines no log writer of its own. | No file-append or log-format call exists outside the framework's logging source. | D05 T01 §3 |
+| C05 | universal | count | Every action the tool takes on the user's system produces exactly one log line. | Drive a known number of actions and count the lines: the counts reconcile. | D05 T01 §3 |
 | C06 | universal | absent | The tool defines no localization loader of its own. | No pack parsing exists outside the framework's localization source. | D01 T01 §4 |
 | C07 | universal | search | Every string that reaches a surface resolves through a language pack. | A search of the tool's own source finds no user-visible string literal. | D01 T01 §4 |
 | C08 | universal | exists | The tool ships a language pack, and every pack file name follows the naming convention exactly, including the region casing. | The pack directory exists and is non-empty, and every file name matches the convention. | D08 T01 §3 |

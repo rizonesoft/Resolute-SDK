@@ -1,5 +1,6 @@
 #pragma once
 
+#include <resolute/framework/logging.h>
 #include <resolute/framework/settings.h>
 #include <resolute/framework/tool_descriptor.h>
 
@@ -76,6 +77,10 @@ struct AppHooks {
     PriorityHooks priorityHooks;
     MemoryTrimHooks memoryTrimHooks;
     std::function<void(const std::wstring&)> onStartupError;
+    // Shared logging hooks (D05 T01 s3). Used automatically by Application when
+    // initLogging / flushLog hooks are not overridden.
+    LogIoHooks logIoHooks;
+    LogPrefixLookup logPrefixLookup;
     // Delivered immediately after InitLogging succeeds (explicit s3 logging handoff).
     std::function<void(const std::wstring&)> onStartupLog;
 };
@@ -124,6 +129,8 @@ public:
     [[nodiscard]] const std::vector<LifecycleStep>& ExecutedSteps() const noexcept { return m_steps; }
     [[nodiscard]] Settings* AppSettings() noexcept { return m_settings.get(); }
     [[nodiscard]] const Settings* AppSettings() const noexcept { return m_settings.get(); }
+    [[nodiscard]] Logger* AppLogger() noexcept { return m_logger.get(); }
+    [[nodiscard]] const Logger* AppLogger() const noexcept { return m_logger.get(); }
     [[nodiscard]] const PriorityState& StartupPriorityState() const noexcept { return m_priorityState; }
     [[nodiscard]] const MemoryTrimConfig& CurrentMemoryTrimConfig() const noexcept { return m_memoryTrimConfig; }
     [[nodiscard]] bool IsMemoryTrimTimerActive() const noexcept { return m_memoryTrimTimerActive; }
@@ -134,6 +141,7 @@ private:
     void RecordStep(LifecycleStep step);
     bool DefaultResolveWorkingDirs(AppPaths& paths) const;
     bool DefaultLoadConfiguration();
+    bool DefaultInitLogging();
     PersistResult DefaultPersistConfiguration();
     void StartMemoryTrimTimer();
     int DefaultRunMessageLoop(HWND hwnd) const;
@@ -144,6 +152,7 @@ private:
     AppHooks m_hooks;
     AppPaths m_paths;
     std::unique_ptr<Settings> m_settings;
+    std::unique_ptr<Logger> m_logger;
     PriorityState m_priorityState;
     MemoryTrimConfig m_memoryTrimConfig;
     bool m_memoryTrimTimerActive = false;

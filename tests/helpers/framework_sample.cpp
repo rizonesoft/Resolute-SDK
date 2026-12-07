@@ -56,6 +56,13 @@ int WINAPI wWinMain(HINSTANCE hInst, HINSTANCE, PWSTR, int) {
         } else if (mode == L"--verify-setting" && appPtr && appPtr->AppSettings()) {
             const auto got = appPtr->AppSettings()->GetString(L"SampleTool", keyArg, L"");
             verifiedOk = (got == valArg) && std::filesystem::exists(appPtr->AppSettings()->FilePath());
+        } else if (mode == L"--log-and-terminate" && appPtr && appPtr->AppLogger()) {
+            const bool logged = appPtr->AppLogger()->LogAction(
+                keyArg, valArg, rui::fw::LogLevel::Information, L"forced termination durability probe");
+            if (!logged) {
+                TerminateProcess(GetCurrentProcess(), 13);
+            }
+            TerminateProcess(GetCurrentProcess(), 42);
         }
         hwnd = CreateWindowExW(0, L"STATIC", d.displayName.c_str(), 0, 0, 0, 1, 1, HWND_MESSAGE, nullptr, hInst,
                                nullptr);
