@@ -150,6 +150,8 @@ bool DefaultHasInnoInstallMarker(const ToolDescriptor& desc, const std::filesyst
     return false;
 }
 
+constexpr size_t kMaxSettingsFileBytes = 16u * 1024u * 1024u;
+
 bool DefaultReadFileBytes(const std::filesystem::path& targetPath, std::string& outBytes, DWORD& winErr) {
     outBytes.clear();
     winErr = ERROR_SUCCESS;
@@ -161,8 +163,10 @@ bool DefaultReadFileBytes(const std::filesystem::path& targetPath, std::string& 
         return false;
     }
     LARGE_INTEGER fileSize{};
-    if (!GetFileSizeEx(h, &fileSize) || fileSize.QuadPart < 0 || fileSize.QuadPart > 16 * 1024 * 1024) {
-        winErr = (fileSize.QuadPart > 16 * 1024 * 1024) ? ERROR_FILE_TOO_LARGE : GetLastError();
+    if (!GetFileSizeEx(h, &fileSize) || fileSize.QuadPart < 0 ||
+        static_cast<uint64_t>(fileSize.QuadPart) > kMaxSettingsFileBytes) {
+        winErr = (static_cast<uint64_t>(fileSize.QuadPart) > kMaxSettingsFileBytes) ? ERROR_FILE_TOO_LARGE
+                                                                                    : GetLastError();
         CloseHandle(h);
         return false;
     }
@@ -326,12 +330,17 @@ bool ReadAdjacentPortableZero(const std::filesystem::path& iniPath, std::wstring
         if (EqualsIgnoreCase(key, L"Portable")) {
             int64_t num = 1;
             const bool isZero = ParseInt64Strict(val, num) && num == 0;
+            // Match GetString / Win32 GetPrivateProfileString first-occurrence semantics.
             if (EqualsIgnoreCase(currentSection, shortName)) {
-                foundToolSectionPortable = true;
-                toolSectionZero = isZero;
+                if (!foundToolSectionPortable) {
+                    foundToolSectionPortable = true;
+                    toolSectionZero = isZero;
+                }
             }
-            foundAnyPortable = true;
-            anyZero = isZero;
+            if (!foundAnyPortable) {
+                foundAnyPortable = true;
+                anyZero = isZero;
+            }
         }
     }
     if (foundToolSectionPortable) return toolSectionZero;
@@ -567,40 +576,58 @@ bool Settings::Load(std::wstring* outError) {
             DWORD readErr = ERROR_SUCCESS;
             const bool readOk = m_ioHooks.readFile ? m_ioHooks.readFile(legacyLng, lngBytes, readErr)
                                                    : DefaultReadFileBytes(legacyLng, lngBytes, readErr);
-            if (readOk) {
-                auto parsedLng = ParseIniBytes(lngBytes);
-                bool hasSettingsSection = false;
-                for (const auto& ln : parsedLng) {
-                    if (ln.kind == IniLine::Kind::Section &&
-                        (EqualsIgnoreCase(ln.section, m_descriptor.shortName) ||
-                         EqualsIgnoreCase(ln.section, L"Settings") ||
-                         EqualsIgnoreCase(ln.section, L"Preferences"))) {
+            if (!readOk) {
+                // Fail loud on unreadable legacy .lng so a temporary lock never silently
+                // skips migration and lets a subsequent save create an unmigrated .ini.
+                m_migration.attempted = true;
+                m_migration.failed = true;
+                m_migration.sourcePath = legacyLng;
+                m_migration.targetPath = m_resolution.settingsPath;
+                m_migration.error = L"Could not read legacy settings file (" + legacyLng.wstring() + L"): " +
+                                    FormatWindowsError(readErr);
+                if (outError) *outError = m_migration.error;
+                return false;
+            }
+            auto parsedLng = ParseIniBytes(lngBytes);
+            bool hasSettingsSection = false;
+            for (auto& ln : parsedLng) {
+                if (ln.kind == IniLine::Kind::Section) {
+                    if (EqualsIgnoreCase(ln.section, m_descriptor.shortName)) {
                         hasSettingsSection = true;
-                        break;
+                    } else if (EqualsIgnoreCase(ln.section, L"Settings") ||
+                               EqualsIgnoreCase(ln.section, L"Preferences")) {
+                        // Normalize legacy [Settings]/[Preferences] sections into [<ShortName>]
+                        // so framework consumers reading DefaultSection() receive migrated keys.
+                        hasSettingsSection = true;
+                        ln.section = m_descriptor.shortName;
                     }
+                } else if (ln.kind == IniLine::Kind::KeyValue &&
+                           (EqualsIgnoreCase(ln.section, L"Settings") ||
+                            EqualsIgnoreCase(ln.section, L"Preferences"))) {
+                    ln.section = m_descriptor.shortName;
                 }
-                if (hasSettingsSection) {
-                    m_migration.attempted = true;
-                    m_migration.sourcePath = legacyLng;
-                    m_migration.targetPath = m_resolution.settingsPath;
-                    m_lines = std::move(parsedLng);
-                    m_dirty = true;
-                    const SettingsSaveResult saveRes = Save();
-                    if (saveRes.Ok()) {
-                        m_migration.migrated = true;
-                        m_migration.logLine = L"Migrated legacy settings from " + legacyLng.wstring() + L" to " +
-                                              m_resolution.settingsPath.wstring();
-                        m_loaded = true;
-                        return true;
-                    }
-                    // Migration failed: preserve source .lng untouched and clear in-memory state.
-                    m_migration.failed = true;
-                    m_migration.error = saveRes.detail;
-                    m_lines.clear();
-                    m_dirty = false;
-                    if (outError) *outError = L"Legacy settings migration failed: " + saveRes.detail;
-                    return false;
+            }
+            if (hasSettingsSection) {
+                m_migration.attempted = true;
+                m_migration.sourcePath = legacyLng;
+                m_migration.targetPath = m_resolution.settingsPath;
+                m_lines = std::move(parsedLng);
+                m_dirty = true;
+                const SettingsSaveResult saveRes = Save();
+                if (saveRes.Ok()) {
+                    m_migration.migrated = true;
+                    m_migration.logLine = L"Migrated legacy settings from " + legacyLng.wstring() + L" to " +
+                                          m_resolution.settingsPath.wstring();
+                    m_loaded = true;
+                    return true;
                 }
+                // Migration failed: preserve source .lng untouched and clear in-memory state.
+                m_migration.failed = true;
+                m_migration.error = saveRes.detail;
+                m_lines.clear();
+                m_dirty = false;
+                if (outError) *outError = L"Legacy settings migration failed: " + saveRes.detail;
+                return false;
             }
         }
         // Fresh start with no existing INI: loaded cleanly with defaults (created on first write).
@@ -645,6 +672,13 @@ SettingsSaveResult Settings::Save() {
     }
 
     const std::string payload = SerializeIniLines(m_lines);
+    if (payload.size() > kMaxSettingsFileBytes) {
+        result.status = PersistStatus::WriteRefused;
+        result.winError = ERROR_FILE_TOO_LARGE;
+        result.detail = L"Settings payload exceeds maximum supported size of 16 MiB (" +
+                        m_resolution.settingsPath.wstring() + L")";
+        return result;
+    }
     const std::filesystem::path tmpPath =
         m_resolution.settingsPath.wstring() + L".tmp." + std::to_wstring(GetCurrentProcessId()) + L"." +
         std::to_wstring(GetCurrentThreadId());
@@ -759,15 +793,30 @@ void Settings::SetString(std::wstring_view section, std::wstring_view key, std::
     }
     const auto cleanTrimmed = std::wstring(TrimWhitespace(clean));
 
-    for (auto& ln : m_lines) {
+    bool updated = false;
+    for (size_t i = 0; i < m_lines.size();) {
+        auto& ln = m_lines[i];
         if (ln.kind == IniLine::Kind::KeyValue && EqualsIgnoreCase(ln.section, section) &&
             EqualsIgnoreCase(ln.key, key)) {
-            if (ln.value != cleanTrimmed) {
-                ln.value = cleanTrimmed;
+            if (!updated) {
+                if (ln.value != cleanTrimmed) {
+                    ln.value = cleanTrimmed;
+                    m_dirty = true;
+                }
+                updated = true;
+                ++i;
+            } else {
+                // Remove duplicate occurrences of the same (section, key) so stale values
+                // cannot survive alongside the updated key.
+                m_lines.erase(m_lines.begin() + static_cast<ptrdiff_t>(i));
                 m_dirty = true;
             }
-            return;
+        } else {
+            ++i;
         }
+    }
+    if (updated) {
+        return;
     }
 
     // Insert at the end of an existing matching section if present.
@@ -921,7 +970,9 @@ PriorityState ApplyStartupPriority(const Settings& settings, const PriorityHooks
         rawPriority > static_cast<int>(ProcessPriority::Realtime)) {
         rawPriority = static_cast<int>(ProcessPriority::Normal);
     }
-    const bool saveRealtime = settings.GetBool(sec, L"SaveRealtime", false);
+    // Strict opt-in: only exact SaveRealtime=1 enables Realtime; any invalid/non-1 value
+    // (such as 2) is rejected so a malformed INI never silently requests Realtime.
+    const bool saveRealtime = (TrimWhitespace(settings.GetString(sec, L"SaveRealtime", L"0")) == L"1");
     return ApplyProcessPriority(static_cast<ProcessPriority>(rawPriority), saveRealtime, hooks);
 }
 

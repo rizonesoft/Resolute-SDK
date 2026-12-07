@@ -1902,18 +1902,25 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
 
 
 _C02_CALL_IDENTIFIERS: dict[str, str] = {
+    "WritePrivateProfileString": "private settings writer call",
     "WritePrivateProfileStringW": "private settings writer call",
     "WritePrivateProfileStringA": "private settings writer call",
+    "GetPrivateProfileString": "private settings reader call",
     "GetPrivateProfileStringW": "private settings reader call",
     "GetPrivateProfileStringA": "private settings reader call",
+    "GetPrivateProfileInt": "private settings reader call",
     "GetPrivateProfileIntW": "private settings reader call",
     "GetPrivateProfileIntA": "private settings reader call",
+    "WritePrivateProfileSection": "private settings writer call",
     "WritePrivateProfileSectionW": "private settings writer call",
     "WritePrivateProfileSectionA": "private settings writer call",
+    "GetPrivateProfileSection": "private settings reader call",
     "GetPrivateProfileSectionW": "private settings reader call",
     "GetPrivateProfileSectionA": "private settings reader call",
+    "WritePrivateProfileStruct": "private settings writer call",
     "WritePrivateProfileStructW": "private settings writer call",
     "WritePrivateProfileStructA": "private settings writer call",
+    "GetPrivateProfileStruct": "private settings reader call",
     "GetPrivateProfileStructW": "private settings reader call",
     "GetPrivateProfileStructA": "private settings reader call",
 }
@@ -2091,9 +2098,9 @@ def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> t
     if rec.get("passed") is not True:
         return ("FAIL", f"settings_readback reported passed={rec.get('passed')!r}")
     mismatches = [
-        f"{k}: wrote {v!r}, read {read_back.get(k)!r}"
+        f"{k}: wrote {v!r} ({type(v).__name__}), read {read_back.get(k)!r} ({type(read_back.get(k)).__name__})"
         for k, v in written.items()
-        if k not in read_back or read_back[k] != v
+        if k not in read_back or type(read_back[k]) is not type(v) or read_back[k] != v
     ]
     if mismatches:
         return ("FAIL", "settings read-back mismatch: " + "; ".join(mismatches[:4]))
@@ -3693,14 +3700,20 @@ def self_test() -> int:
         v_clean, d_clean = eval_settings_absent(tmp, "SampleTool", spec, {})
         assert v_clean == "PASS", (v_clean, d_clean)
 
-        # C02 catches private Win32 INI calls, private Settings types, and private SaveSettings definitions.
-        (tool_src / "bad_call.cpp").write_text(
-            'void f() { WritePrivateProfileStringW(L"S", L"K", L"V", L"a.ini"); }\n',
-            encoding="utf-8",
-        )
-        v_call, d_call = eval_settings_absent(tmp, "SampleTool", spec, {})
-        assert v_call == "FAIL" and "private settings writer call" in d_call and "bad_call.cpp:1" in d_call, (v_call, d_call)
-        (tool_src / "bad_call.cpp").unlink()
+        # C02 catches private Win32 INI calls (both W/A and unsuffixed TCHAR macros),
+        # private Settings types, and private SaveSettings definitions.
+        for fname, code in (
+            ("bad_call.cpp", 'void f() { WritePrivateProfileStringW(L"S", L"K", L"V", L"a.ini"); }\n'),
+            ("bad_macro_call.cpp", 'void f() { WritePrivateProfileString(TEXT("S"), TEXT("K"), TEXT("V"), TEXT("a.ini")); }\n'),
+        ):
+            (tool_src / fname).write_text(code, encoding="utf-8")
+            v_call, d_call = eval_settings_absent(tmp, "SampleTool", spec, {})
+            assert v_call == "FAIL" and "private settings writer call" in d_call and f"{fname}:1" in d_call, (
+                fname,
+                v_call,
+                d_call,
+            )
+            (tool_src / fname).unlink()
 
         (tool_src / "bad_type.cpp").write_text("class SettingsManager { int x = 0; };\n", encoding="utf-8")
         v_type, d_type = eval_settings_absent(tmp, "SampleTool", spec, {})
@@ -3765,6 +3778,19 @@ def self_test() -> int:
         }
         v_val, d_val = eval_settings_readback(tmp, "SampleTool", spec, bad_val)
         assert v_val == "FAIL" and "mismatch" in d_val, (v_val, d_val)
+
+        # Typed mismatch (int 1 vs bool True) must FAIL even though Python considers 1 == True.
+        bad_type_val = {
+            "settings_readback": {
+                "ini_path": "SampleTool.ini",
+                "fresh_process": True,
+                "passed": True,
+                "written": {"ProcessPriority": 1},
+                "read_back": {"ProcessPriority": True},
+            }
+        }
+        v_tval, d_tval = eval_settings_readback(tmp, "SampleTool", spec, bad_type_val)
+        assert v_tval == "FAIL" and "mismatch" in d_tval, (v_tval, d_tval)
 
     case("C02 and C03 settings evaluators pass clean evidence and fail violations", c02_and_c03_settings_evaluators)
 

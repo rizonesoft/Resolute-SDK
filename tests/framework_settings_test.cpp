@@ -165,6 +165,31 @@ TEST_CASE("ResolveSettings enforces all four mode-detection rules and exact path
         REQUIRE(store.GetString(L"SampleTool", L"Theme", L"System") == L"InstalledTheme");
         REQUIRE_FALSE(store.HasKey(L"SampleTool", L"LocalOnly"));
     }
+
+    // Duplicate Portable keys in [SampleTool]: first occurrence wins consistently in resolver and API,
+    // and SetString removes trailing duplicates so a later stale value cannot resurface.
+    {
+        WriteAllBytes(expectedPortable, "[SampleTool]\r\nPortable=0\r\nPortable=1\r\n");
+        rui::fw::SettingsEnvironment env{
+            .executableDir = exeDir,
+            .localAppDataDir = localAppData,
+            .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
+        };
+        const auto res = rui::fw::ResolveSettings(desc, env);
+        REQUIRE(res.ok);
+        REQUIRE(res.mode == rui::fw::SettingsMode::Installed);
+        REQUIRE(res.rule == rui::fw::SettingsModeRule::AdjacentIniPortableZero);
+
+        WriteAllBytes(expectedPortable, "[SampleTool]\r\nPortable=1\r\nTheme=First\r\nTheme=Second\r\n");
+        rui::fw::Settings dupStore(desc, env);
+        REQUIRE(dupStore.Load());
+        REQUIRE(dupStore.GetString(L"SampleTool", L"Theme") == L"First");
+        dupStore.SetString(L"SampleTool", L"Theme", L"Updated");
+        REQUIRE(dupStore.Save().Ok());
+        const std::string saved = ReadAllBytes(expectedPortable);
+        REQUIRE(saved.find("Theme=Updated") != std::string::npos);
+        REQUIRE(saved.find("Theme=Second") == std::string::npos);
+    }
 }
 
 TEST_CASE("Settings reads committed AutoIt-format INI fixture identically and preserves unedited keys", "[framework][settings]") {
@@ -319,6 +344,18 @@ TEST_CASE("Atomic save preserves previous INI on write/replace failure and handl
         REQUIRE(res2.Ok());
         REQUIRE_FALSE(store.HasUnconfirmedSave());
     }
+
+    // 5. Payload exceeding 16 MiB is refused BEFORE replacing the existing readable INI.
+    {
+        WriteAllBytes(iniTarget, originalContent);
+        rui::fw::Settings store(desc, env);
+        REQUIRE(store.Load());
+        store.SetString(L"SampleTool", L"HugeBlob", std::wstring(17u * 1024u * 1024u, L'x'));
+        const auto res = store.Save();
+        REQUIRE(res.status == rui::fw::PersistStatus::WriteRefused);
+        REQUIRE(res.winError == ERROR_FILE_TOO_LARGE);
+        REQUIRE(ReadAllBytes(iniTarget) == originalContent);
+    }
 }
 
 TEST_CASE("Portable mode fails loud at startup when directory is unwritable", "[framework][settings]") {
@@ -361,7 +398,24 @@ TEST_CASE("Legacy .lng fixture migrates safely once, preserves source on failure
         .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
     };
 
-    // 1. Failed migration preserves source .lng untouched and does not leave a partial INI.
+    // 1. Unreadable legacy .lng (e.g. locked by another process) fails loud instead of silently
+    // skipping migration and letting a later save create an unmigrated INI.
+    {
+        rui::fw::SettingsIoHooks lockedIo{};
+        lockedIo.readFile = [](const std::filesystem::path&, std::string&, DWORD& err) {
+            err = ERROR_SHARING_VIOLATION;
+            return false;
+        };
+        std::wstring err;
+        rui::fw::Settings store(desc, env, lockedIo);
+        REQUIRE_FALSE(store.Load(&err));
+        REQUIRE(store.Migration().attempted);
+        REQUIRE(store.Migration().failed);
+        REQUIRE(err.find(lngPath.wstring()) != std::wstring::npos);
+        REQUIRE_FALSE(std::filesystem::exists(iniPath));
+    }
+
+    // 2. Failed migration write preserves source .lng untouched and does not leave a partial INI.
     {
         rui::fw::SettingsIoHooks failIo{};
         failIo.writeTempFile = [](const std::filesystem::path&, const std::string&, DWORD& err) {
@@ -404,6 +458,24 @@ TEST_CASE("Legacy .lng fixture migrates safely once, preserves source on failure
         REQUIRE(store.Migration().logLine.empty());
         REQUIRE(store.GetString(L"SampleTool", L"Language") == L"fr");
     }
+
+    // 4. Legacy [Settings] section in .lng normalizes into [SampleTool] so framework consumers read it.
+    {
+        ScopedTempDir tmp2(L"migrate_settings_sec");
+        const auto exe2 = tmp2.path / L"exe";
+        std::filesystem::create_directories(exe2);
+        WriteAllBytes(exe2 / L"SampleTool.lng", "[Settings]\r\nReduceMemory=0\r\nProcessPriority=3\r\n");
+        rui::fw::SettingsEnvironment env2{
+            .executableDir = exe2,
+            .localAppDataDir = tmp2.path / L"localappdata",
+            .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
+        };
+        rui::fw::Settings store2(desc, env2);
+        REQUIRE(store2.Load());
+        REQUIRE(store2.Migration().migrated);
+        REQUIRE(rui::fw::ReadMemoryTrimConfig(store2).reduceMemory == false);
+        REQUIRE(store2.GetInt(store2.DefaultSection(), L"ProcessPriority", 2) == 3);
+    }
 }
 
 TEST_CASE("Process priority enforces Normal default, SaveRealtime ceiling, refusal read-back, and real Win32 class", "[framework][settings]") {
@@ -432,6 +504,34 @@ TEST_CASE("Process priority enforces Normal default, SaveRealtime ceiling, refus
         REQUIRE(state.saveRealtime == false);
         REQUIRE(state.requested == rui::fw::ProcessPriority::High);
         REQUIRE(state.effective == rui::fw::ProcessPriority::High);
+        REQUIRE(state.status == rui::fw::PriorityApplyStatus::CappedToHighNoOptIn);
+    }
+
+    // 2b. Invalid SaveRealtime=2 in INI MUST NOT grant Realtime opt-in (strictly requires exact "1").
+    {
+        ScopedTempDir tmp(L"strict_rt");
+        const auto exeDir = tmp.path / L"exe";
+        std::filesystem::create_directories(exeDir);
+        WriteAllBytes(exeDir / L"SampleTool.ini", "[SampleTool]\r\nPortable=1\r\nProcessPriority=5\r\nSaveRealtime=2\r\n");
+        rui::fw::Settings store(MakeSampleDescriptor(), {
+            .executableDir = exeDir,
+            .localAppDataDir = tmp.path / L"localappdata",
+            .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
+        });
+        REQUIRE(store.Load());
+        DWORD seenClass = 0;
+        rui::fw::PriorityHooks hooks{
+            .setPriorityClass = [&](DWORD cls, DWORD& err) {
+                seenClass = cls;
+                err = ERROR_SUCCESS;
+                return true;
+            },
+            .getPriorityClass = [&]() { return seenClass; },
+        };
+        const auto state = rui::fw::ApplyStartupPriority(store, hooks);
+        REQUIRE(seenClass == HIGH_PRIORITY_CLASS);
+        REQUIRE(state.saveRealtime == false);
+        REQUIRE(state.requested == rui::fw::ProcessPriority::High);
         REQUIRE(state.status == rui::fw::PriorityApplyStatus::CappedToHighNoOptIn);
     }
 
@@ -472,12 +572,20 @@ TEST_CASE("Application default lifecycle loads/saves settings, hands off startup
     std::filesystem::copy_file(FixtureDir() / L"legacy_settings.lng", exeDir / L"SampleTool.lng");
 
     const auto desc = MakeSampleDescriptor();
+    struct TimerWndCtx {
+        rui::fw::Application* app = nullptr;
+        int rawOsTimerTicks = 0;
+    };
     const wchar_t* kClassName = L"ResoluteSettingsTimerTestWnd";
     WNDCLASSW wc{};
     wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
-        auto* app = reinterpret_cast<rui::fw::Application*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        auto* ctx = reinterpret_cast<TimerWndCtx*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_TIMER && wp == rui::fw::Application::kMemoryTrimTimerId && ctx) {
+            ++ctx->rawOsTimerTicks;
+        }
         bool handled = false;
-        const LRESULT res = rui::fw::Application::HandleSessionMessage(app, msg, wp, lp, handled);
+        const LRESULT res =
+            rui::fw::Application::HandleSessionMessage(ctx ? ctx->app : nullptr, msg, wp, lp, handled);
         if (handled) return res;
         return DefWindowProcW(hwnd, msg, wp, lp);
     };
@@ -485,8 +593,21 @@ TEST_CASE("Application default lifecycle loads/saves settings, hands off startup
     wc.lpszClassName = kClassName;
     RegisterClassW(&wc);
 
+    auto pumpForMs = [](HWND hwnd, int ms) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(ms);
+        while (std::chrono::steady_clock::now() < deadline) {
+            MSG msg{};
+            while (PeekMessageW(&msg, hwnd, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Sleep(5);
+        }
+    };
+
     // 1. First run: migrates .lng, delivers mode/path/rule + migration logs AFTER InitLogging,
-    // drives memory-trim timer above threshold (not at/below), stops after disable/shutdown, and persists edit.
+    // drives REAL OS WM_TIMER ticks above threshold (not at/below), verifies KillTimer uninstalls
+    // the OS timer on disable AND on FinishShutdown, and persists edit.
     {
         std::vector<std::wstring> startupLogs;
         bool initLoggingDone = false;
@@ -526,50 +647,61 @@ TEST_CASE("Application default lifecycle loads/saves settings, hands off startup
             startupLogs.push_back(line);
         };
 
-        rui::fw::Application* appPtr = nullptr;
+        TimerWndCtx ctx{};
         HWND createdHwnd = nullptr;
         hooks.constructMainWindow = [&](const auto&, const auto&) -> HWND {
             createdHwnd = CreateWindowExW(
                 0, kClassName, L"Test", WS_OVERLAPPEDWINDOW, 0, 0, 100, 100, nullptr, nullptr, wc.hInstance, nullptr);
-            SetWindowLongPtrW(createdHwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(appPtr));
+            SetWindowLongPtrW(createdHwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(&ctx));
             return createdHwnd;
         };
         hooks.runMessageLoop = [&](HWND hwnd) -> int {
-            // Enable memory trim with short interval (legacy fixture had ReduceMemory=0).
-            REQUIRE(appPtr->AppSettings() != nullptr);
-            REQUIRE(appPtr->CurrentMemoryTrimConfig().reduceEveryMs == 300);
-            REQUIRE(appPtr->CurrentMemoryTrimConfig().minSysMemoryPerc == 80);
-            appPtr->ApplyMemoryTrimConfig({true, 20, 80});
-            REQUIRE(appPtr->IsMemoryTrimTimerActive());
+            REQUIRE(ctx.app->AppSettings() != nullptr);
+            REQUIRE(ctx.app->CurrentMemoryTrimConfig().reduceEveryMs == 300);
+            REQUIRE(ctx.app->CurrentMemoryTrimConfig().minSysMemoryPerc == 80);
+            ctx.app->ApplyMemoryTrimConfig({true, 20, 80});
+            REQUIRE(ctx.app->IsMemoryTrimTimerActive());
 
-            // At threshold (80%): timer tick must NOT trim.
-            SendMessageW(hwnd, WM_TIMER, rui::fw::Application::kMemoryTrimTimerId, 0);
+            // Pump real OS WM_TIMER ticks at threshold (80%): OS timer fires, must NOT trim.
+            pumpForMs(hwnd, 70);
+            REQUIRE(ctx.rawOsTimerTicks >= 1);
             REQUIRE(trimCount == 0);
 
-            // Above threshold (81%): timer tick trims working set.
+            // Above threshold (81%): real OS WM_TIMER tick trims working set.
             simulatedLoad = 81;
-            SendMessageW(hwnd, WM_TIMER, rui::fw::Application::kMemoryTrimTimerId, 0);
-            REQUIRE(trimCount == 1);
+            const int ticksBefore = ctx.rawOsTimerTicks;
+            pumpForMs(hwnd, 70);
+            REQUIRE(ctx.rawOsTimerTicks > ticksBefore);
+            REQUIRE(trimCount >= 1);
 
-            // Disable memory trim -> no further callbacks.
-            appPtr->ApplyMemoryTrimConfig({false, 20, 80});
-            REQUIRE_FALSE(appPtr->IsMemoryTrimTimerActive());
-            SendMessageW(hwnd, WM_TIMER, rui::fw::Application::kMemoryTrimTimerId, 0);
-            REQUIRE(trimCount == 1);
+            // Disable memory trim -> KillTimer uninstalls the OS timer so ZERO raw ticks arrive.
+            ctx.app->ApplyMemoryTrimConfig({false, 20, 80});
+            REQUIRE_FALSE(ctx.app->IsMemoryTrimTimerActive());
+            const int ticksAfterDisable = ctx.rawOsTimerTicks;
+            const int trimsAfterDisable = trimCount;
+            pumpForMs(hwnd, 70);
+            REQUIRE(ctx.rawOsTimerTicks == ticksAfterDisable);
+            REQUIRE(trimCount == trimsAfterDisable);
 
-            // Mutate setting so normal close persists it.
-            appPtr->AppSettings()->SetString(L"SampleTool", L"Theme", L"Dark");
+            // Re-enable before exit so FinishShutdown must kill the active OS timer itself.
+            ctx.app->ApplyMemoryTrimConfig({true, 20, 80});
+            REQUIRE(ctx.app->IsMemoryTrimTimerActive());
+            ctx.app->AppSettings()->SetString(L"SampleTool", L"Theme", L"Dark");
             return 0;
         };
         hooks.releaseResources = [&](rui::fw::ShutdownReason) {
+            // Verify FinishShutdown already killed the OS timer before the HWND is destroyed.
+            const int ticksAtShutdown = ctx.rawOsTimerTicks;
             if (createdHwnd && IsWindow(createdHwnd)) {
+                pumpForMs(createdHwnd, 60);
+                REQUIRE(ctx.rawOsTimerTicks == ticksAtShutdown);
                 DestroyWindow(createdHwnd);
                 createdHwnd = nullptr;
             }
         };
 
         rui::fw::Application app(desc, std::move(hooks));
-        appPtr = &app;
+        ctx.app = &app;
         REQUIRE(app.Run() == 0);
         REQUIRE(logsDeliveredAfterInitLogging);
         REQUIRE(startupLogs.size() == 2);
