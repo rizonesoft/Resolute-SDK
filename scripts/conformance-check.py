@@ -1426,23 +1426,29 @@ FRAMEWORK_PRIVATE_CONCERN_RES = (
     ("private theme definition", re.compile(r"\bclass\s+Theme\b|\bstruct\s+ColorPalette\b")),
 )
 
-def _strip_cpp_comments_and_strings_preserve_lines(text: str) -> str:
-    """Lex C/C++ source to blank out comments and string/char literals while preserving
-    newlines, so line numbers stay exact and quoted text (including 'https://') is
-    never mistaken for code or a comment delimiter."""
+_STR_PREFIXES = ("u8R", "uR", "UR", "LR", "R")
+_LIT_PREFIXES = ("u8", "u", "U", "L")
+
+
+def _strip_cpp_noncode_tokens_preserve_lines(text: str) -> str:
+    """ISO C++ [lex.pptoken] maximal-munch tokenizer that blanks comments and
+    character/string literals while preserving newlines and consuming identifiers
+    and pp-numbers (including C++14 digit separators) as atomic tokens."""
     out: list[str] = []
     i = 0
     n = len(text)
     while i < n:
         ch = text[i]
         nxt = text[i + 1] if i + 1 < n else ""
-        # Line comment: // ...
+
+        # 1. Line comment: // ...
         if ch == "/" and nxt == "/":
             i += 2
             while i < n and text[i] != "\n":
                 i += 1
             continue
-        # Block comment: /* ... */
+
+        # 2. Block comment: /* ... */
         if ch == "/" and nxt == "*":
             i += 2
             while i < n:
@@ -1454,30 +1460,42 @@ def _strip_cpp_comments_and_strings_preserve_lines(text: str) -> str:
                 i += 1
             out.append(" ")
             continue
-        # Raw string literal: R"delim(...)delim" (with optional encoding prefix)
-        if ch == "R" and nxt == '"':
-            j = i + 2
-            while j < n and text[j] != "(" and text[j] != "\n":
-                j += 1
-            if j < n and text[j] == "(":
-                delim = text[i + 2 : j]
-                end_seq = ")" + delim + '"'
-                end_pos = text.find(end_seq, j + 1)
-                if end_pos != -1:
-                    chunk = text[i : end_pos + len(end_seq)]
-                    out.append("\n" * chunk.count("\n") + " ")
-                    i = end_pos + len(end_seq)
-                    continue
-        # C++14 numeric digit separator (e.g. 1'000, 0xFF'FF): not a character literal.
-        if ch == "'" and i > 0 and i + 1 < n and text[i - 1].isalnum() and text[i + 1].isalnum():
-            out.append(ch)
-            i += 1
+
+        # 3. Raw string literal: (u8|u|U|L)?R"delim(...)delim"
+        raw_matched = False
+        for pref in _STR_PREFIXES:
+            plen = len(pref)
+            if text.startswith(pref, i) and i + plen < n and text[i + plen] == '"':
+                j = i + plen + 1
+                while j < n and text[j] != "(" and text[j] != "\n":
+                    j += 1
+                if j < n and text[j] == "(":
+                    delim = text[i + plen + 1 : j]
+                    end_seq = ")" + delim + '"'
+                    end_pos = text.find(end_seq, j + 1)
+                    if end_pos != -1:
+                        chunk = text[i : end_pos + len(end_seq)]
+                        out.append("\n" * chunk.count("\n") + " ")
+                        i = end_pos + len(end_seq)
+                        raw_matched = True
+                        break
+        if raw_matched:
             continue
-        # Double-quoted string literal or single-quoted char literal
+
+        # 4. Prefixed string or character literal: (u8|u|U|L)?("..." | '...')
+        quote_pos = -1
         if ch in ('"', "'"):
-            quote = ch
+            quote_pos = i
+        else:
+            for pref in _LIT_PREFIXES:
+                plen = len(pref)
+                if text.startswith(pref, i) and i + plen < n and text[i + plen] in ('"', "'"):
+                    quote_pos = i + plen
+                    break
+        if quote_pos != -1:
+            quote = text[quote_pos]
             out.append(" ")
-            i += 1
+            i = quote_pos + 1
             while i < n:
                 c = text[i]
                 if c == "\\" and i + 1 < n:
@@ -1493,6 +1511,35 @@ def _strip_cpp_comments_and_strings_preserve_lines(text: str) -> str:
                 if c == quote:
                     break
             continue
+
+        # 5. pp-number: [0-9] or .[0-9], consuming digit separators ('[0-9A-Za-z_]) and exponents atomically.
+        if ch.isdigit() or (ch == "." and nxt.isdigit()):
+            start = i
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "'" and i + 1 < n and (text[i + 1].isalnum() or text[i + 1] == "_"):
+                    i += 2
+                    continue
+                if c in ("e", "E", "p", "P") and i + 1 < n and text[i + 1] in ("+", "-"):
+                    i += 2
+                    continue
+                if c.isalnum() or c in ("_", "."):
+                    i += 1
+                    continue
+                break
+            out.append(text[start:i])
+            continue
+
+        # 6. Identifier: [A-Za-z_][A-Za-z0-9_]* consumed atomically.
+        if ch.isalpha() or ch == "_":
+            start = i
+            i += 1
+            while i < n and (text[i].isalnum() or text[i] == "_"):
+                i += 1
+            out.append(text[start:i])
+            continue
+
         out.append(ch)
         i += 1
     return "".join(out)
@@ -1511,7 +1558,7 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
             continue
         if f.suffix.lower() not in SOURCE_SUFFIXES:
             continue
-        cleaned = _strip_cpp_comments_and_strings_preserve_lines(f.read_text(errors="replace"))
+        cleaned = _strip_cpp_noncode_tokens_preserve_lines(f.read_text(errors="replace"))
         rel_posix = f.relative_to(root).as_posix()
         for label, rx in FRAMEWORK_PRIVATE_CONCERN_RES:
             for m in rx.finditer(cleaned):
@@ -2768,14 +2815,33 @@ def self_test() -> int:
         v_url, d_url = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_url == "FAIL" and "private Donate surface" in d_url and "url_call.cpp:1" in d_url, (v_url, d_url)
         (tool_src / "url_call.cpp").unlink()
-        # C++14 digit separator before a prohibited call on the same line must not hide the call.
-        (tool_src / "digit_sep.cpp").write_text(
-            "auto limit = 1'000; ShowDonate();\n",
+        # C++ literal class regressions: digit separators (decimal/hex), wide/UTF char
+        # literals (L'A', u'A', U'A', u8'A', '\''), and prefixed raw strings must never
+        # hide a following prohibited call or trigger false positives inside literals.
+        (tool_src / "literals_clean.cpp").write_text(
+            'const wchar_t* r = LR"(ShowDonate(); WritePrivateProfileStringW();)";\n'
+            'const char* u8s = u8"https://rizonesoft.com/ ShowSplash()";\n'
+            "auto n = 1'000 + 0xFF'FF; wchar_t w = L'A'; char q = '\\'';\n",
             encoding="utf-8",
         )
-        v_sep, d_sep = eval_framework_shell(tmp, "SampleTool", spec, {})
-        assert v_sep == "FAIL" and "private Donate surface" in d_sep and "digit_sep.cpp:1" in d_sep, (v_sep, d_sep)
-        (tool_src / "digit_sep.cpp").unlink()
+        v_clean, d_clean = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_clean == "PASS", (v_clean, d_clean)
+        (tool_src / "literals_clean.cpp").unlink()
+        for fname, code in (
+            ("digit_sep.cpp", "auto limit = 1'000 + 0xFF'FF; ShowDonate();\n"),
+            ("wide_char.cpp", "auto c = L'A'; ShowDonate();\n"),
+            ("utf_char.cpp", "auto c = u8'x'; auto d = U'y'; ShowDonate();\n"),
+            ("raw_str.cpp", 'const wchar_t* r = LR"d(hello "world")d"; ShowDonate();\n'),
+        ):
+            p = tool_src / fname
+            p.write_text(code, encoding="utf-8")
+            v_lit, d_lit = eval_framework_shell(tmp, "SampleTool", spec, {})
+            assert v_lit == "FAIL" and "private Donate surface" in d_lit and f"{fname}:1" in d_lit, (
+                fname,
+                v_lit,
+                d_lit,
+            )
+            p.unlink()
         # Both single-line and multiline settings calls inside tool-owned framework/ subdir must fail.
         tool_fw = tmp / "extensions" / "SampleTool" / "framework"
         tool_fw.mkdir(parents=True)
