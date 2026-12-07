@@ -46,7 +46,7 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 12 | §12 | Chart headful UIA SetFocus | §5 | [ ] |
 | 13 | §13 | Verify ToolWindow capture provenance note | §6 | [x] |
 | 14 | §14 | Zero-write audit hook and writable-host checkpoint | §11 | [x] |
-| 15 | §15 | Record reviewer-pin design-check alignment | §8 | [ ] |
+| 15 | §15 | Record reviewer-pin design-check alignment | §8 | [x] |
 
 ## 1. Palette Values in the Theme
 
@@ -426,6 +426,9 @@ Filed from `D01 T01 §8` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s8.md
 - [x] Commit: `docs(todo): verify reviewer-pin design-check alignment`
 
 **Test checkpoint:** Direct read of `todo/01-design/TODO-01-theme-palette.md` (`§8`) confirms the `.conclave/reviewers.toml` `astra` (`--surface`) substitution note, case-insensitive `opus|sonnet|haiku|astra|gpt|gemini|claude` search over `todo/**/*.md` classifies all hits with zero unresolved stale reviewer prescriptions in active sections, and `python scripts/todo-graph.py validate` plus `python scripts/todo-graph.py plan --check` pass.
+
+> **Verified:** 2026-12-07 | §15 | e7348bb1745d67d7701cb1f80a39ce04f7441a6e
+> **Review:** `docs/reviews/d01-t01-s15.json`
 
 ## Verification
 

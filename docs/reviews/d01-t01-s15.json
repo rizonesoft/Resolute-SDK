@@ -1,0 +1,105 @@
+{
+  "ref": "D01 T01 \u00a715",
+  "title": "Record Reviewer-Pin Design-Check Alignment",
+  "implementation_sha": "e7348bb1745d67d7701cb1f80a39ce04f7441a6e",
+  "date": "2026-12-07",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/01-design/D01-T01-s15.md",
+      "verdict": "clean"
+    }
+  ],
+  "checks": [
+    "Direct read of D01 T01 s8:253 confirms astra (--surface) substitution; case-insensitive todo/**/*.md audit classified all 7 hits with 0 unresolved stale reviewer prescriptions; todo-graph.py validate (87 sections) and plan --check (plan current) passed"
+  ],
+  "completion": {
+    "report": "docs/reviews/01-design/D01-T01-s15.md",
+    "verdict": "complete",
+    "candidate": "e7348bb1745d67d7701cb1f80a39ce04f7441a6e",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/01-design/D01-T01-s15.md",
+    "candidate": "b0a616463d332666fa28acb2ad389553162b2c41",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "b0a616463d332666fa28acb2ad389553162b2c41",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 3,
+  "pass_cap": 33
+}

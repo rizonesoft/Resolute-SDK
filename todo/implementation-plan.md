@@ -54,7 +54,7 @@ Sections: 15 | Checklist items: 59
 | [ ]    | D01 T01 §12 | Chart Headful UIA SetFocus                          | windows-host, operator        | 2     |
 | [x]    | D01 T01 §13 | Verify ToolWindow Capture Provenance Note           | windows-host                  | 2     |
 | [x]    | D01 T01 §14 | Zero-Write Audit Hook and Writable-Host Checkpoint  | windows-host                  | 2     |
-| [ ]    | D01 T01 §15 | Record Reviewer-Pin Design-Check Alignment          | windows-host                  | 2     |
+| [x]    | D01 T01 §15 | Record Reviewer-Pin Design-Check Alignment          | windows-host                  | 2     |
 
 ### Phase 3: The framework
 
@@ -135,6 +135,6 @@ Sections: 54 | Checklist items: 320
 | [ ]    | D04 T01 §14 | Rollout of the Release Modules to Every Consumer     | windows-host                  | 7     |
 | [ ]    | D04 T01 §15 | Updates Module: the .NET Notify-Only Update Check    | windows-host                  | 8     |
 
-Progress: 25/87 verified sections, 8 ready to run now.
+Progress: 26/87 verified sections, 7 ready to run now.
 
 Checklist: 129/469 items completed (includes Commit items).
