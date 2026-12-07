@@ -42,9 +42,10 @@ title: "TODO-01 -- The chosen palette in the UI library"
 | 8 | §8 | Control interaction, a11y, and rendering fixes | §1, D00 T01 §3 | [ ] |
 | 9 | §9 | High contrast system-colour palette override | §1 | [x] |
 | 10 | §10 | Adjacent-pixel inline-edit contrast test | §1 | [x] |
-| 11 | §11 | In-memory golden geometry unit tests | §3 | [ ] |
+| 11 | §11 | In-memory golden geometry unit tests | §3 | [x] |
 | 12 | §12 | Chart headful UIA SetFocus and review-record check | §5 | [ ] |
 | 13 | §13 | Verify ToolWindow capture provenance note | §6 | [ ] |
+| 14 | §14 | Zero-write audit hook and writable-host checkpoint | §11 | [ ] |
 
 ## 1. Palette Values in the Theme
 
@@ -335,6 +336,9 @@ Filed from `D01 T01 §3` Completion Review (`docs/reviews/01-design/D01-T01-s3.m
 
 **Test checkpoint:** `python -B -m unittest scripts.tests.test_golden_geometry_check.InMemoryGoldenGeometryCheckTests -v` passes with zero filesystem writes (permitted to read the committed `tests/golden/sidebar-dark-96.png` fixture), and `python -m unittest scripts/tests/test_golden_geometry_check.py -v` passes on a writable host with both in-memory and CLI test classes green.
 
+> **Verified:** 2026-12-07 | §11 | 7755601780b250995968f9d1a9a6cce4078453ed
+> **Review:** `docs/reviews/d01-t01-s11.json`
+
 ## 12. Chart Headful UIA SetFocus and Review-Record Check
 
 Filed from `D01 T01 §5` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s5.md`): verify the cleaned review history in `docs/reviews/01-design/D01-T01-s5.md` and add a headful-tier UIA `IUIAutomationElement::SetFocus()` test on `Chart` series children (so `UIAutomationCore`'s foreground activation is exercised in the headful focus-guard tier while default headless tests remain focus-safe).
@@ -368,6 +372,23 @@ Filed from `D01 T01 §6` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s6.md
 - [ ] Commit: `docs: verify ToolWindow capture provenance against live sample controls`
 
 **Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L toolwindow --no-tests=error` passes and `docs/captures/toolwindow-README.md` matches `tests/toolwindow_test.cpp`.
+
+## 14. Zero-Write Audit Hook and Writable-Host Checkpoint
+
+Filed from `D01 T01 §11` Completion Review (`docs/reviews/01-design/D01-T01-s11.md`): P3 record finding noting the writable-host full-module checkpoint was not recorded in the review record for `7755601`. Adds an in-suite `sys.addaudithook` zero-filesystem-write assertion covering `InMemoryGoldenGeometryCheckTests` and verifies the full writable-host `test_golden_geometry_check.py` suite.
+
+**Phase:** 2
+**Needs:** windows-host
+**Surface:** no
+
+**Build order:**
+
+1. Add a self-enforcing `sys.addaudithook` zero-write test in `scripts/tests/test_golden_geometry_check.py` proving `InMemoryGoldenGeometryCheckTests` performs zero filesystem writes on any host, and verify both the `-B` class-only run and the full writable-host suite. Done when: both commands pass and zero write events occur during the in-memory suite.
+
+- [ ] Add a `sys.addaudithook` zero-write regression in `scripts/tests/test_golden_geometry_check.py` verifying `InMemoryGoldenGeometryCheckTests` triggers zero filesystem write events (allowing only reads of `tests/golden/sidebar-dark-96.png`), and record passing full-module writable-host output in the review prompt. Done when: `python -B -m unittest scripts.tests.test_golden_geometry_check.InMemoryGoldenGeometryCheckTests -v` and `python -m unittest scripts/tests/test_golden_geometry_check.py -v` both pass cleanly. Cheaper substitute: relying on manual sandbox inspection instead of an automated audit-hook assertion.
+- [ ] Commit: `tests: enforce zero filesystem writes for in-memory golden geometry tests`
+
+**Test checkpoint:** `python -B -m unittest scripts.tests.test_golden_geometry_check.InMemoryGoldenGeometryCheckTests -v` and `python -m unittest scripts/tests/test_golden_geometry_check.py -v` both pass cleanly.
 
 ## Verification
 
