@@ -358,7 +358,7 @@ bool Logger::AcquireFileLockLocked(DWORD* outErr) {
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr,
         OPEN_ALWAYS,
-        FILE_ATTRIBUTE_NORMAL,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_WRITE_THROUGH,
         nullptr);
     if (h == INVALID_HANDLE_VALUE) {
         const DWORD err = GetLastError();
@@ -457,14 +457,18 @@ bool Logger::ClearPendingTruncateMarkerLocked(DWORD* outErr) {
     if (m_fileLockHandle == INVALID_HANDLE_VALUE) {
         return true;
     }
+    // m_fileLockHandle is opened with FILE_FLAG_WRITE_THROUGH. Only fail if SetFilePointerEx or
+    // SetEndOfFile fails (leaving the 16-byte RLOGTRNC marker intact); once SetEndOfFile succeeds
+    // the active log is already OS-flushed and the sidecar is visibly 0 bytes, so flush is
+    // best-effort and never creates a split-brain state where A reports failure with a clean sidecar.
     LARGE_INTEGER zero{};
     if (!SetFilePointerEx(m_fileLockHandle, zero, nullptr, FILE_BEGIN) ||
-        !SetEndOfFile(m_fileLockHandle) ||
-        !FlushFileBuffers(m_fileLockHandle)) {
+        !SetEndOfFile(m_fileLockHandle)) {
         const DWORD err = GetLastError();
         if (outErr) *outErr = (err != ERROR_SUCCESS) ? err : ERROR_WRITE_FAULT;
         return false;
     }
+    (void)FlushFileBuffers(m_fileLockHandle);
     return true;
 }
 
@@ -989,9 +993,13 @@ bool Logger::WriteSingleLineLocked(
     }
 
     // Commit: clear the write-ahead marker only after FlushFileBuffers succeeded. If clearing
-    // fails, fail closed so disk recovery and Entries() stay consistent.
+    // fails (SetFilePointerEx / SetEndOfFile failed, so the 16-byte marker is still intact),
+    // attempt immediate rollback and fail closed so disk recovery and Entries() stay consistent.
     DWORD clearWalErr = ERROR_SUCCESS;
     if (!ClearPendingTruncateMarkerLocked(&clearWalErr)) {
+        if (RollbackUnflushedWriteLocked(preWriteSize, payload)) {
+            (void)ClearPendingTruncateMarkerLocked();
+        }
         CloseLocked();
         RecordWriteFailureLocked(clearWalErr != ERROR_SUCCESS ? clearWalErr : ERROR_WRITE_FAULT, outEvents);
         return false;
