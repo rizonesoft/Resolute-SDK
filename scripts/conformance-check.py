@@ -2557,15 +2557,23 @@ def eval_logging_absent(root: Path, tool: str, spec: dict, result: dict) -> tupl
     return "PASS", "no private log writer or formatter found"
 
 
+_C05_DEFAULT_LEVEL_PREFIXES = {
+    "Success": "Success:",
+    "Warning": "Warning:",
+    "Error": "Error:",
+    "Finished": "Finished:",
+}
 _C05_ACTION_LINE_RE = re.compile(
     r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) : '
-    r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)" SESSION="((?:\\.|[^"\\])+)"'
-    r'(?: LEVEL="(?:Information|Success|Warning|Error|Finished)")?'
+    r'(?:(.+?) )?'
+    r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)" SESSION="((?:\\.|[^"\\])+)" '
+    r'LEVEL="(Information|Success|Warning|Error|Finished)"'
     r'(?: \| .*)?$'
 )
 _C05_SESSION_START_RE = re.compile(
-    r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) : SESSION_START="((?:\\.|[^"\\])+)"(?: |$)'
+    r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}) : SESSION_START="((?:\\.|[^"\\])+)"(?: (.*))?$'
 )
+_C05_PREFIX_FIELD_RE = re.compile(r'P_(SUCCESS|WARNING|ERROR|FINISHED)="((?:\\.|[^"\\])+)"')
 _C05_TIMESTAMP_RE = re.compile(r"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$")
 
 
@@ -2624,6 +2632,7 @@ def _reconcile_c05_log_dir(
     run_lines.extend(active_lines)
 
     actual: dict[tuple[str, str], int] = {}
+    session_prefixes: dict[str, dict[str, str]] = {}
     latest_session: str | None = None
     latest_session_ts: str | None = None
     for line in run_lines:
@@ -2631,16 +2640,33 @@ def _reconcile_c05_log_dir(
         if ms:
             latest_session_ts = ms.group(1)
             latest_session = _unescape_c05_field(ms.group(2))
+            rest = ms.group(3) or ""
+            prefixes = dict(_C05_DEFAULT_LEVEL_PREFIXES)
+            for pm in _C05_PREFIX_FIELD_RE.finditer(rest):
+                lvl_key = pm.group(1).capitalize()
+                prefixes[lvl_key] = _unescape_c05_field(pm.group(2))
+            session_prefixes[latest_session] = prefixes
             continue
         m = _C05_ACTION_LINE_RE.match(line)
         if m:
             line_ts = m.group(1)
-            line_session = _unescape_c05_field(m.group(4))
+            line_prefix = m.group(2)
+            line_action = _unescape_c05_field(m.group(3))
+            line_target = _unescape_c05_field(m.group(4))
+            line_session = _unescape_c05_field(m.group(5))
+            line_level = m.group(6)
+            prefixes = session_prefixes.get(line_session, _C05_DEFAULT_LEVEL_PREFIXES)
+            if line_level == "Information":
+                if line_prefix is not None:
+                    continue
+            else:
+                if line_prefix != prefixes.get(line_level):
+                    continue
             latest_session = line_session
             latest_session_ts = line_ts
             if session_id is not None and line_session != session_id:
                 continue
-            pair = (_unescape_c05_field(m.group(2)), _unescape_c05_field(m.group(3)))
+            pair = (line_action, line_target)
             actual[pair] = actual.get(pair, 0) + 1
 
     if session_id is not None:
@@ -2787,7 +2813,7 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         for idx, (act_k, tgt_k) in enumerate(stage1_expected.keys()):
             esc_act = act_k.replace("\\", "\\\\").replace('"', '\\"')
             esc_tgt = tgt_k.replace("\\", "\\\\").replace('"', '\\"')
-            ln = f'2026-12-07 09:00:0{idx + 1} : ACTION="{esc_act}" TARGET="{esc_tgt}" SESSION="{prior_session}" LEVEL="Success"'
+            ln = f'2026-12-07 09:00:0{idx + 1} : Success: ACTION="{esc_act}" TARGET="{esc_tgt}" SESSION="{prior_session}" LEVEL="Success"'
             (prior_lines_1 if idx == 0 else prior_lines_2).append(ln)
         (act_logs / f"{tool}.1.log").write_text("\n".join(prior_lines_1) + "\n", encoding="utf-8")
         (act_logs / f"{tool}.log").write_text(
@@ -4920,7 +4946,7 @@ def self_test() -> int:
             '        std::string esc;\n'
             '        for (char c : tgt) { if (c == \'\\\\\' || c == \'"\') esc.push_back(\'\\\\\'); esc.push_back(c); }\n'
             '        lf << "2026-12-07 09:15:02 : SESSION_START=\\"" << sess << "\\" tool=CustomTool\\r\\n";\n'
-            '        lf << "2026-12-07 09:15:02 : ACTION=\\"custom-scan\\" TARGET=\\"" << esc << "\\" SESSION=\\"" << sess << "\\" LEVEL=\\"Success\\"\\r\\n";\n'
+            '        lf << "2026-12-07 09:15:02 : Success: ACTION=\\"custom-scan\\" TARGET=\\"" << esc << "\\" SESSION=\\"" << sess << "\\" LEVEL=\\"Success\\"\\r\\n";\n'
             '        return 0;\n'
             '    }\n'
             '    if (argc >= 5 && std::string(argv[1]) == "--log-and-terminate") {\n'
@@ -4935,7 +4961,7 @@ def self_test() -> int:
             '        std::string esc;\n'
             '        for (char c : tgt) { if (c == \'\\\\\' || c == \'"\') esc.push_back(\'\\\\\'); esc.push_back(c); }\n'
             '        std::ofstream lf(logP, std::ios::binary | std::ios::app);\n'
-            '        lf << "2026-12-07 09:15:02 : ACTION=\\"" << act << "\\" TARGET=\\"" << esc << "\\" SESSION=\\"probe\\"\\r\\n";\n'
+            '        lf << "2026-12-07 09:15:02 : ACTION=\\"" << act << "\\" TARGET=\\"" << esc << "\\" SESSION=\\"probe\\" LEVEL=\\"Information\\"\\r\\n";\n'
             '        lf.flush();\n'
             '        TerminateProcess(GetCurrentProcess(), 42);\n'
             '    }\n'
@@ -5109,12 +5135,12 @@ def self_test() -> int:
         # 5-pre. Replaying prior session after a newer run started -> FAIL; recovered logger -> PASS.
         rot_file.write_text(
             '2026-12-07 09:00:00 : SESSION_START="sess-prior" tool=SampleTool\n'
-            '2026-12-07 09:00:01 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior"\n',
+            '2026-12-07 09:00:01 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior" LEVEL="Information"\n',
             encoding="utf-8",
         )
         log_file.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-recovered"\n'
-            '2026-12-07 09:15:03 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-recovered" LEVEL="Success"\n',
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-recovered" LEVEL="Information"\n'
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-recovered" LEVEL="Success"\n',
             encoding="utf-8",
         )
         v5_replay, d5_replay = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="sess-prior")
@@ -5125,21 +5151,33 @@ def self_test() -> int:
         assert v5_rec == "PASS", (v5_rec, d5_rec)
         rot_file.unlink()
 
-        # 5a. Spoofed diagnostic text echoing ACTION/TARGET/SESSION (with or without a colon prefix)
-        # MUST NOT certify a missing LogAction; canonical LEVEL="..." LogAction lines MUST pass.
+        # 5a. Spoofed diagnostic text echoing ACTION/TARGET/SESSION (with prefix, colon prefix, or
+        # missing LEVEL) MUST NOT certify a missing LogAction; session-declared localized prefixes
+        # (including colonless "OK") MUST pass.
         log_file.write_text(
-            '2026-12-07 09:15:02 : diagnostic echoed ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1"\n'
-            '2026-12-07 09:15:03 : diagnostic echoed: ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1"\n'
-            '2026-12-07 09:15:04 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | ok\n',
+            '2026-12-07 09:15:01 : SESSION_START="s1" tool=SampleTool P_SUCCESS="OK" P_WARNING="Warn" P_ERROR="Err" P_FINISHED="Done"\n'
+            '2026-12-07 09:15:02 : diagnostic echoed ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" LEVEL="Success"\n'
+            '2026-12-07 09:15:03 : diagnostic echoed: ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" LEVEL="Success"\n'
+            '2026-12-07 09:15:04 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1"\n'
+            '2026-12-07 09:15:05 : OK ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | ok\n',
             encoding="utf-8",
         )
         v5_spoof, d5_spoof = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
         assert v5_spoof == "FAIL" and "expected 1, found 0" in d5_spoof, (v5_spoof, d5_spoof)
 
+        log_file.write_text(
+            '2026-12-07 09:15:01 : SESSION_START="s1" tool=SampleTool P_SUCCESS="OK" P_WARNING="Warn" P_ERROR="Err" P_FINISHED="\u5b8c\u6210"\n'
+            '2026-12-07 09:15:02 : OK ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" LEVEL="Success" | ok\n'
+            '2026-12-07 09:15:03 : \u5b8c\u6210 ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Finished" | ok\n',
+            encoding="utf-8",
+        )
+        v5_loc, d5_loc = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
+        assert v5_loc == "PASS", (v5_loc, d5_loc)
+
         # 5b. 1 missing + 1 duplicate MUST FAIL (counts cannot cancel out).
         log_file.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | first\n'
-            '2026-12-07 09:15:03 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | duplicate\n',
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" LEVEL="Information" | first\n'
+            '2026-12-07 09:15:03 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" LEVEL="Information" | duplicate\n',
             encoding="utf-8",
         )
         v5_dup, d5_dup = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
@@ -5147,21 +5185,27 @@ def self_test() -> int:
 
         # 5c. Exact identity: leading-space filename passes verbatim and fails when trimmed.
         exp_lead = {("scan", " Report.txt"): 1}
-        log_file.write_text('2026-12-07 09:15:02 : ACTION="scan" TARGET=" Report.txt" SESSION="s1"\n', encoding="utf-8")
+        log_file.write_text(
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET=" Report.txt" SESSION="s1" LEVEL="Information"\n',
+            encoding="utf-8",
+        )
         v5_lead_ok, d5_lead_ok = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_lead, session_id="s1")
         assert v5_lead_ok == "PASS", (v5_lead_ok, d5_lead_ok)
-        log_file.write_text('2026-12-07 09:15:02 : ACTION="scan" TARGET="Report.txt" SESSION="s1"\n', encoding="utf-8")
+        log_file.write_text(
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="Report.txt" SESSION="s1" LEVEL="Information"\n',
+            encoding="utf-8",
+        )
         v5_lead_bad, d5_lead_bad = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_lead, session_id="s1")
         assert v5_lead_bad == "FAIL", (v5_lead_bad, d5_lead_bad)
 
         # 5d. Rotation-spanning: pass 1:1 across .1.log and .log, fail duplicate/missing on either side.
         rot_file = log_dir / "SampleTool.1.log"
         rot_file.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | pre-rotate\n',
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" LEVEL="Information" | pre-rotate\n',
             encoding="utf-8",
         )
         log_file.write_text(
-            '2026-12-07 09:15:03 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | post-rotate\n',
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | post-rotate\n',
             encoding="utf-8",
         )
         v5_rot_ok, d5_rot_ok = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
@@ -5169,8 +5213,8 @@ def self_test() -> int:
 
         # Duplicate in rotated file -> FAIL.
         rot_file.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | first\n'
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | dup\n',
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" LEVEL="Information" | first\n'
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" LEVEL="Information" | dup\n',
             encoding="utf-8",
         )
         v5_rot_dup, d5_rot_dup = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
@@ -5178,12 +5222,12 @@ def self_test() -> int:
 
         # Duplicate on active side -> FAIL.
         rot_file.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" | pre-rotate\n',
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="s1" LEVEL="Information" | pre-rotate\n',
             encoding="utf-8",
         )
         log_file.write_text(
-            '2026-12-07 09:15:03 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | first\n'
-            '2026-12-07 09:15:04 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | dup\n',
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | first\n'
+            '2026-12-07 09:15:04 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | dup\n',
             encoding="utf-8",
         )
         v5_act_dup, d5_act_dup = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")
@@ -5197,7 +5241,7 @@ def self_test() -> int:
         # Missing first action with active log still present (no rotated sibling) -> FAIL.
         rot_file.unlink()
         log_file.write_text(
-            '2026-12-07 09:15:03 : ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | current run\n',
+            '2026-12-07 09:15:03 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="s1" LEVEL="Success" | current run\n',
             encoding="utf-8",
         )
         v5_miss_act, d5_miss_act = _reconcile_c05_log_dir(log_dir, "SampleTool", exp_two, session_id="s1")

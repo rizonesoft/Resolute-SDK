@@ -431,12 +431,9 @@ bool Logger::WriteSingleLineLocked(
     LogLevel level,
     std::wstring_view message,
     bool countErrorLevel,
-    std::vector<LogEvent>& outEvents,
-    bool includeLevelPrefix) {
+    std::vector<LogEvent>& outEvents) {
     const SYSTEMTIME st = NowLocalTimeLocked();
-    const std::wstring formatted = includeLevelPrefix
-                                       ? FormatLogLine(st, level, message, m_prefixLookup)
-                                       : FormatLogLine(st, LogLevel::Information, message, {});
+    const std::wstring formatted = FormatLogLine(st, level, message, m_prefixLookup);
     const std::string payload = WideToUtf8(formatted) + "\r\n";
 
     if (!EnsureOpenLocked()) {
@@ -637,6 +634,24 @@ static std::wstring_view CanonicalLogLevelName(LogLevel level) noexcept {
     return L"Information";
 }
 
+std::wstring Logger::SessionStartMessage() const {
+    auto resolvePrefix = [this](LogLevel lvl) -> std::wstring {
+        std::wstring p;
+        if (m_prefixLookup) {
+            p = m_prefixLookup(lvl);
+        }
+        if (p.empty()) {
+            p = DefaultLogLevelPrefix(lvl);
+        }
+        return p;
+    };
+    return L"SESSION_START=\"" + EscapeQuotedField(m_sessionId) + L"\" tool=" + m_descriptor.shortName +
+           L" P_SUCCESS=\"" + EscapeQuotedField(resolvePrefix(LogLevel::Success)) +
+           L"\" P_WARNING=\"" + EscapeQuotedField(resolvePrefix(LogLevel::Warning)) +
+           L"\" P_ERROR=\"" + EscapeQuotedField(resolvePrefix(LogLevel::Error)) +
+           L"\" P_FINISHED=\"" + EscapeQuotedField(resolvePrefix(LogLevel::Finished)) + L"\"";
+}
+
 bool Logger::LogAction(
     std::wstring_view action,
     std::wstring_view target,
@@ -654,7 +669,7 @@ bool Logger::LogAction(
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_enabled) return true;
         std::vector<LogEvent> events;
-        ok = WriteSingleLineLocked(level, msg, true, events, false);
+        ok = WriteSingleLineLocked(level, msg, true, events);
         QueueEventsLocked(std::move(events));
     }
     DrainNotifications();

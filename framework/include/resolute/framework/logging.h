@@ -161,6 +161,7 @@ public:
     [[nodiscard]] const std::filesystem::path& ActiveLogPath() const noexcept { return m_resolution.activeLogPath; }
     [[nodiscard]] const std::filesystem::path& LogDirectory() const noexcept { return m_resolution.logDir; }
     [[nodiscard]] const std::wstring& SessionId() const noexcept { return m_sessionId; }
+    [[nodiscard]] std::wstring SessionStartMessage() const;
     [[nodiscard]] bool IsEnabled() const;
     [[nodiscard]] uint64_t MaxStorageBytes() const;
     [[nodiscard]] bool IsWriteFailed() const;
@@ -180,8 +181,7 @@ private:
         LogLevel level,
         std::wstring_view message,
         bool countErrorLevel,
-        std::vector<LogEvent>& outEvents,
-        bool includeLevelPrefix = true);
+        std::vector<LogEvent>& outEvents);
     bool IsOwnedLogFileName(std::wstring_view filename) const;
     void QueueEventsLocked(std::vector<LogEvent>&& events);
     void DrainNotifications();
