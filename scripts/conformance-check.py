@@ -1504,31 +1504,34 @@ def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str
 
 
 def _split_compile_args(text: str) -> list[str]:
-    """Split a compile command or @response-file string into argv tokens, stripping
-    surrounding double-quote delimiters (including `-I"dir with space"` forms)
-    while preserving Windows backslash path separators."""
-    import shlex
-
-    raw_tokens = shlex.split(text, posix=(sys.platform != "win32"))
+    """Split a compile command or @response-file string into argv tokens using
+    Win32 `CommandLineToArgvW` on Windows (handling embedded quotes such as
+    `-I"generated config"` and standalone quoted paths natively) and POSIX
+    `shlex.split` elsewhere."""
+    stripped = text.strip()
+    if not stripped:
+        return []
     if sys.platform != "win32":
-        return raw_tokens
-    cleaned: list[str] = []
-    for tok in raw_tokens:
-        out: list[str] = []
-        i = 0
-        n = len(tok)
-        while i < n:
-            if tok[i] == "\\" and i + 1 < n and tok[i + 1] == '"':
-                out.append('"')
-                i += 2
-                continue
-            if tok[i] == '"':
-                i += 1
-                continue
-            out.append(tok[i])
-            i += 1
-        cleaned.append("".join(out))
-    return cleaned
+        import shlex
+
+        return shlex.split(stripped, posix=True)
+    import ctypes
+    from ctypes import wintypes
+
+    shell32 = ctypes.windll.shell32
+    kernel32 = ctypes.windll.kernel32
+    shell32.CommandLineToArgvW.argtypes = [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
+    shell32.CommandLineToArgvW.restype = ctypes.POINTER(wintypes.LPWSTR)
+    kernel32.LocalFree.argtypes = [wintypes.HLOCAL]
+    argc = ctypes.c_int(0)
+    # Prefix a dummy argv[0] so Windows parses every token in `stripped` with argument rules.
+    argv_ptr = shell32.CommandLineToArgvW("c01 " + stripped, ctypes.byref(argc))
+    if not argv_ptr:
+        raise Refusal("C01 failed to parse Windows compile command line")
+    try:
+        return [argv_ptr[i] for i in range(1, argc.value)]
+    finally:
+        kernel32.LocalFree(argv_ptr)
 
 
 def _compile_flags_for_source(path: Path, root: Path) -> tuple[list[str], Path | None]:
@@ -3057,13 +3060,14 @@ def self_test() -> int:
             p.unlink()
 
         # Header-supplied logger body macro AND inline header logger definition gated by
-        # compile_commands.json `@response-file` with quoted path containing spaces.
+        # compile_commands.json `@response-file` with relative `-I"generated config"` (embedded quotes)
+        # AND `-include features.h` resolved from the build directory.
         bdir = tmp / "build" / "release"
         gen_inc = bdir / "generated config"
         gen_inc.mkdir(parents=True)
         (gen_inc / "features.h").write_text("#define CONSUMER_FEATURE_LOG 1\n", encoding="utf-8")
         (bdir / "flags.rsp").write_text(
-            '-include "generated config/features.h" -DUSE_SHARED_LOGGER=1\n',
+            '-I"generated config" -include features.h -DUSE_SHARED_LOGGER=1\n',
             encoding="utf-8",
         )
         (tool_src / "log_macros.h").write_text(
