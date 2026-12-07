@@ -328,12 +328,12 @@ Filed from `D01 T01 §3` Completion Review (`docs/reviews/01-design/D01-T01-s3.m
 
 **Build order:**
 
-1. Add in-memory unit tests in `scripts/tests/test_golden_geometry_check.py` exercising `compare_images` and `_open_png` via `io.BytesIO` without touching the filesystem so core geometry invariants run in read-only sandboxes. Done when: in-memory test cases pass without creating temp directories and the full `test_golden_geometry_check.py` suite passes.
+1. Add `InMemoryGoldenGeometryCheckTests` in `scripts/tests/test_golden_geometry_check.py` exercising `compare_images` and `_open_png` via `io.BytesIO` without touching the filesystem (aside from reading the committed `tests/golden/sidebar-dark-96.png` fixture) so core geometry invariants run in read-only sandboxes. Done when: `python -B -m unittest scripts.tests.test_golden_geometry_check.InMemoryGoldenGeometryCheckTests -v` passes with zero filesystem writes and the full `test_golden_geometry_check.py` suite passes on a writable host.
 
-- [ ] Add in-memory `compare_images` and `_open_png` (`io.BytesIO`) unit tests in `scripts/tests/test_golden_geometry_check.py` covering palette recolour, border delta 9->8 recolour, interior glyph shift, real `sidebar-dark-96.png` single-direction edge erasure, subtle delta-6 mark shift, dimension mismatch, and non-PNG rejection without requiring writable temp directories. Done when: running the in-memory test class succeeds with zero filesystem writes and the full suite passes. Cheaper substitute: skipping disk tests instead of keeping both in-memory and CLI disk tests.
-- [ ] Commit: `tests: add in-memory golden geometry unit tests for read-only sandboxes`
+- [x] Add `InMemoryGoldenGeometryCheckTests` in `scripts/tests/test_golden_geometry_check.py` testing `compare_images` and `_open_png` (`io.BytesIO`) for palette recolour, border delta 9->8 recolour, interior glyph shift, real `sidebar-dark-96.png` single-direction edge erasure, subtle delta-6 mark shift, dimension mismatch, valid PNG loading via `_open_png(io.BytesIO(...))`, and rejection (`UnidentifiedImageError` or `ValueError`) of both a decodable BMP and corrupt non-image bytes via `_open_png(io.BytesIO(...))`, without requiring writable temp directories. Done when: running the in-memory test class via `python -B -m unittest` succeeds with zero filesystem writes and the full suite passes. Cheaper substitute: skipping disk tests instead of keeping both in-memory and CLI disk tests, or only testing corrupt bytes without a decodable BMP.
+- [x] Commit: `tests: add in-memory golden geometry unit tests for read-only sandboxes`
 
-**Test checkpoint:** `python -m unittest scripts/tests/test_golden_geometry_check.py -v` passes with both in-memory and CLI test classes green.
+**Test checkpoint:** `python -B -m unittest scripts.tests.test_golden_geometry_check.InMemoryGoldenGeometryCheckTests -v` passes with zero filesystem writes (permitted to read the committed `tests/golden/sidebar-dark-96.png` fixture), and `python -m unittest scripts/tests/test_golden_geometry_check.py -v` passes on a writable host with both in-memory and CLI test classes green.
 
 ## 12. Chart Headful UIA SetFocus and Review-Record Check
 
