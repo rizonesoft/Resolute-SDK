@@ -69,8 +69,7 @@ class InMemoryGoldenGeometryCheckTests(unittest.TestCase):
             mutated = orig.copy()
             mutated.putpixel((19, 22), orig.getpixel((20, 22)))
             reasons = mod.compare_images(orig, mutated)
-        self.assertTrue(reasons)
-        self.assertTrue(any("right=1" in r for r in reasons))
+        self.assertEqual(reasons, ["internal edge hard diff: right=1 bottom=0 pixel(s)"])
 
     def test_subtle_low_contrast_mark_shift_fails(self) -> None:
         old_img = Image.new("RGBA", (32, 32), (20, 20, 20, 255))
@@ -102,6 +101,7 @@ class InMemoryGoldenGeometryCheckTests(unittest.TestCase):
         bmp_buf = _encode_image(sample.convert("RGB"), "BMP")
         with Image.open(io.BytesIO(bmp_buf.getvalue())) as sanity:
             self.assertEqual(sanity.format, "BMP")
+            sanity.load()
         with self.assertRaises((UnidentifiedImageError, ValueError)):
             mod._open_png(bmp_buf)
 
