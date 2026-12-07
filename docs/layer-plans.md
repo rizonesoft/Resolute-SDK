@@ -43,6 +43,8 @@ Resolute `python scripts/todo-graph.py query stats` before moving Domain 01 (`b5
 | `D01 T03 §6` | Refusal, Crash, Singleton, Shutdown Notices | Verified | Spec; 34 rows `D05 T01 §6`, `§7`, `§8` |
 | `D01 T03 §7` | Splash, Donate, and the String Audit | Verified | Spec; `D05 T01 §1`, `D05 T02 §1`, `§3` |
 
+Split-behavior ownership for the verified specifications above: `D01 T03 §2` owns the 37-row Preferences matrix in `D05 T02 §2` and startup priority/memory-trim application in `D05 T01 §2`; `D01 T03 §3` owns the Language and tool-page matrices in `D05 T02 §2`, restart-on-request in `D05 T01 §7`, and RTL text rendering in `D05 T03 §7`; `D01 T03 §7` owns no-splash startup in `D05 T01 §1` and zero Donate surfaces in `D05 T02 §1` and `D05 T02 §3`.
+
 ### Verified Specification Evidence (`rizonesoft/Resolute` `D01 T03 §1` to `§7`)
 
 All seven sections of `todo/01-framework/TODO-03-framework-surfaces.md` were stamped in `rizonesoft/Resolute` (file closed out in commit `d4361805`). Every review record below lives under `docs/reviews/01-framework/` in `rizonesoft/Resolute`:

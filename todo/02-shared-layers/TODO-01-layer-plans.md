@@ -131,5 +131,5 @@ Every ported tool is measured against its AutoIt original, and every original in
 
 ## Verification
 
-- `todo/03-framework/` and `todo/04-repair-contract/` validate and own every open section Resolute's two domains had, the reference-data self-tests pass here, and Resolute carries none of the moved material.
+- `todo/05-framework/` and `todo/06-repair-contract/` validate and own every open section Resolute's two domains had, the reference-data self-tests pass here, `docs/layer-plans.md` pins the AutoIt framework reference to `rizonesoft/Resolute-Classic` (recognizing `Resolute`'s retained `resolute_au3/` launcher specification), and Resolute carries none of the moved framework plans, repair-contract plans, or reference-data tooling.
 - `python scripts/todo-graph.py validate` and `python scripts/todo-graph.py plan --check` pass.
