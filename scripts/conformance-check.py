@@ -1555,10 +1555,10 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[bool, list[str], 
             continue
         try:
             entries = json.loads(db_path.read_text(encoding="utf-8", errors="replace"))
-        except (OSError, json.JSONDecodeError):
-            continue
+        except (OSError, json.JSONDecodeError) as exc:
+            raise Refusal(f"C01 compile database unreadable or invalid ({db_path}): {exc}") from None
         if not isinstance(entries, list):
-            continue
+            raise Refusal(f"C01 compile database must be a JSON array ({db_path})")
         for entry in entries:
             if not isinstance(entry, dict):
                 continue
@@ -1652,6 +1652,9 @@ def _compile_flags_for_source(path: Path, root: Path) -> tuple[bool, list[str], 
                 flags.append(a)
                 i += 1
             return True, flags, entry_dir if (entry_dir and entry_dir.is_dir()) else None
+        # Do not fall through from an existing higher-priority database (e.g. Release)
+        # to a lower-priority configuration (e.g. Debug).
+        break
     return False, [], None
 
 
@@ -3260,6 +3263,20 @@ def self_test() -> int:
         # Missing @response-file referenced by compile_commands.json must refuse (fail closed, never PASS).
         (bdir / "flags.rsp").unlink()
         refuses(lambda: eval_framework_shell(tmp, "SampleTool", spec, {}), "response file missing")
+
+        # Truncated/invalid Release compile_commands.json must refuse instead of falling back to Debug.
+        dbg_dir = tmp / "build" / "debug"
+        dbg_dir.mkdir(parents=True)
+        (dbg_dir / "compile_commands.json").write_text(
+            json.dumps([{
+                "directory": str(dbg_dir),
+                "file": str(hdr_cpp),
+                "arguments": ["clang++", "-c", str(hdr_cpp)],
+            }]),
+            encoding="utf-8",
+        )
+        (bdir / "compile_commands.json").write_text("{truncated", encoding="utf-8")
+        refuses(lambda: eval_framework_shell(tmp, "SampleTool", spec, {}), "compile database unreadable or invalid")
         hdr_cpp.unlink()
 
         shutil.rmtree(tmp / "build")
