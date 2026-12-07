@@ -175,7 +175,7 @@ def _classify(stderr: str, database: str | None) -> str:
     match = re.search(r"ERROR (\d+) \(([0-9A-Z]+)\)(?: at line \d+)?: (.*)", stderr)
     code = int(match.group(1)) if match else None
     if code in (2002, 2003, 2005, 2013, 2006):
-        return "refused: the server does not answer (start it with tools/refdata/server.ps1 -Start, or check the option file's host and port)"
+        return f"refused: the server does not answer (start it with {SERVER_SCRIPT} -Start, or check the option file's host and port)"
     if code == 1045:
         return "refused: authentication failed (the option file's user or password is not accepted)"
     if code == 1049:
@@ -193,7 +193,7 @@ def run_sql(sql: str, *, options: Path, database: str | None = None, tool: str =
     SENT[0] += 1
     exe = client_path(tool)
     if not exe.is_file():
-        raise Refused(f"refused: no {tool} client at {exe} (run tools/refdata/server.ps1 -Install, or set RESOLUTE_REFDATA_CLIENT)")
+        raise Refused(f"refused: no {tool} client at {exe} (run {SERVER_SCRIPT} -Install, or set RESOLUTE_REFDATA_CLIENT)")
     # The option file by its name, from its own folder: the mysql client could not open a --defaults-extra-file path
     # holding a character such as é (measured 2026-11-13), and a Windows profile folder may hold one.
     args = [str(exe), f"--defaults-extra-file={options.name}", "--connect-timeout=5", "--default-character-set=utf8mb4"]
@@ -532,7 +532,8 @@ def cmd_export(s: Session, out_dir: Path = EXPORT_DIR, check: bool = False, repl
         for name in skipped:
             print(f"export: {name}: no stamped version, so no file is owed")
         if changed or leftover:
-            print(f"export: {len(changed) + len(leftover)} file(s) differ from the database; run python tools/refdata/refdata.py export, review the diff and commit it")
+            cli_hint = "sdk/tools/refdata/refdata.py" if SDK_ROOT.name == "sdk" else "tools/refdata/refdata.py"
+            print(f"export: {len(changed) + len(leftover)} file(s) differ from the database; run python {cli_hint} export, review the diff and commit it")
             return 1
         print(f"export: {len(wanted)} file(s) match the database")
         return 0
@@ -591,12 +592,18 @@ def cmd_backup(s: Session, path: str, timeout: int = TIMEOUT_SECONDS) -> int:
     exe = client_path("mysqldump")
     if not exe.is_file():
         raise Refused(f"refused: no mysqldump at {exe}")
-    partial = target.with_name(target.name + ".partial")
     kept = f"the earlier backup at {target} was kept unchanged" if target.exists() else f"there was no earlier backup at {target}"
     try:
-        out = open(partial, "wb")
+        out = tempfile.NamedTemporaryFile(
+            mode="wb",
+            dir=str(target.parent),
+            prefix=f".{target.name}.",
+            suffix=".partial",
+            delete=False,
+        )
+        partial = Path(out.name)
     except OSError as exc:
-        raise Refused(f"refused: backup could not write {partial} ({exc.strerror or exc}); nothing was written and {kept}; "
+        raise Refused(f"refused: backup could not write staging file beside {target} ({exc.strerror or exc}); nothing was written and {kept}; "
                       "choose a destination folder this account can write to") from None
     with out:
         proc = subprocess.Popen(
@@ -1785,7 +1792,7 @@ def _phase_export(t: SelfTestRun) -> None:
         back, problem = None, str(error)
     checks.check("backslashes, tabs, line breaks, Unicode, a missing source and a source that is a hyphen all read back as they were stored",
                  code == 0 and back is not None and sorted(back.entries) == sorted(awkward), problem or said.strip()[-300:])
-    verify = subprocess.run([sys.executable, str(REPO / "scripts" / "refdata-verify.py"), str(out)], capture_output=True, encoding="utf-8", check=False)
+    verify = subprocess.run([sys.executable, str(SDK_ROOT / "scripts" / "refdata-verify.py"), str(out)], capture_output=True, encoding="utf-8", check=False)
     checks.check("the no-server gate accepts a real export holding those values", verify.returncode == 0 and "3 export(s) sound" in verify.stdout, verify.stdout.strip())
 
     # Drift, named: an edited file, a missing one, a left-over one. Then a plain export puts all three right.

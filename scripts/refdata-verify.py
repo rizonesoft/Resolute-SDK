@@ -15,14 +15,25 @@ Stdlib only; the format lives in tools/refdata/refdata_format.py, shared with th
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 import tempfile
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(REPO / "tools" / "refdata"))
+SDK_ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(SDK_ROOT / "tools" / "refdata"))
 import refdata_format as fmt   # after the path line above, which is what makes it importable
 
+
+def _default_consumer_root() -> Path:
+    if os.environ.get("RESOLUTE_REFDATA_REPO"):
+        return Path(os.environ["RESOLUTE_REFDATA_REPO"]).resolve()
+    if SDK_ROOT.name == "sdk":
+        return SDK_ROOT.parent
+    return Path.cwd().resolve()
+
+
+REPO = _default_consumer_root()
 DEFAULT_DIRS = (REPO / "data" / "refdata" / "export", REPO / "data" / "refdata" / "fixtures")
 
 
@@ -46,6 +57,8 @@ def check_dirs(dirs, require_nonempty=()) -> tuple[list[str], int]:
     for directory in dirs:
         dpath = Path(directory)
         resolved = dpath.resolve()
+        if resolved in seen_dirs:
+            continue
         seen_dirs.add(resolved)
         if not dpath.is_dir():
             if resolved in required:
@@ -61,18 +74,21 @@ def check_dirs(dirs, require_nonempty=()) -> tuple[list[str], int]:
                 problems.append(problem)
     for req in require_nonempty:
         rpath = Path(req)
-        if rpath.resolve() not in seen_dirs:
-            if not rpath.is_dir():
-                problems.append(f"{rpath}: required reference-data directory is missing")
-            else:
-                files = sorted(rpath.glob("*" + fmt.SUFFIX))
-                if not files:
-                    problems.append(f"{rpath}: required reference-data directory holds no *{fmt.SUFFIX} files")
-                for path in files:
-                    count += 1
-                    problem = check_file(path)
-                    if problem:
-                        problems.append(problem)
+        resolved = rpath.resolve()
+        if resolved in seen_dirs:
+            continue
+        seen_dirs.add(resolved)
+        if not rpath.is_dir():
+            problems.append(f"{rpath}: required reference-data directory is missing")
+        else:
+            files = sorted(rpath.glob("*" + fmt.SUFFIX))
+            if not files:
+                problems.append(f"{rpath}: required reference-data directory holds no *{fmt.SUFFIX} files")
+            for path in files:
+                count += 1
+                problem = check_file(path)
+                if problem:
+                    problems.append(problem)
     return problems, count
 
 
@@ -123,12 +139,23 @@ def self_test() -> int:
         (root / "broken.refdata").write_bytes(edited.replace(b"dataset sample", b"dataset broken"))
         problems, count = check_dirs([root, root / "absent"])
         check("a directory is checked whole, a missing one is not a fault", count == 2 and len(problems) == 1 and "broken" in problems[0], repr(problems))
-        req_problems, _ = check_dirs([root / "absent"], require_nonempty=[root / "absent"])
-        check("a missing required directory fails by name", len(req_problems) == 1 and "required reference-data directory is missing" in req_problems[0], repr(req_problems))
+        absent = root / "absent"
+        req_problems, _ = check_dirs([absent], require_nonempty=[absent])
+        check("a missing required directory fails by name",
+              len(req_problems) == 1 and str(absent) in req_problems[0] and "required reference-data directory is missing" in req_problems[0],
+              repr(req_problems))
         empty_dir = root / "empty_req"
         empty_dir.mkdir()
         empty_problems, _ = check_dirs([empty_dir], require_nonempty=[empty_dir])
-        check("an empty required directory fails by name", len(empty_problems) == 1 and "holds no *.refdata files" in empty_problems[0], repr(empty_problems))
+        check("an empty required directory fails by name",
+              len(empty_problems) == 1 and str(empty_dir) in empty_problems[0] and "holds no *.refdata files" in empty_problems[0],
+              repr(empty_problems))
+        dup_dir = root / "dup_req"
+        dup_dir.mkdir()
+        (dup_dir / "sample.refdata").write_bytes(data)
+        dup_problems, dup_count = check_dirs([], require_nonempty=[dup_dir, dup_dir])
+        check("duplicate required directories are checked once without inflating count",
+              not dup_problems and dup_count == 1, repr((dup_problems, dup_count)))
     if failed:
         print(f"self-test: {len(failed)} failed: " + "; ".join(failed))
         return 1
