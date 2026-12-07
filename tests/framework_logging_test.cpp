@@ -1173,12 +1173,17 @@ TEST_CASE("Framework logging: ClearLog removes only own files, handles locked fi
     REQUIRE(logger.Open());
     REQUIRE(logger.Write(rui::fw::LogLevel::Information, L"Active log entry."));
 
-    // Create an unrelated file and a rotated file for this tool.
+    // Create an unrelated file, a same-tool numbered backup (.2.log), and a rotated file (.1.log).
     const auto unrelatedPath = logger.LogDirectory() / L"OtherTool.log";
+    const auto userBackupPath = logger.LogDirectory() / L"SampleTool.2.log";
     const auto rotatedPath = logger.LogDirectory() / L"SampleTool.1.log";
     {
         std::ofstream out(unrelatedPath, std::ios::binary);
         out << "keep me\n";
+    }
+    {
+        std::ofstream out(userBackupPath, std::ios::binary);
+        out << "user numbered backup\n";
     }
     {
         std::ofstream out(rotatedPath, std::ios::binary);
@@ -1215,6 +1220,8 @@ TEST_CASE("Framework logging: ClearLog removes only own files, handles locked fi
     REQUIRE(cleared.failedCount == 0);
     REQUIRE(cleared.reopenedAfterClear);
     REQUIRE(fs::exists(unrelatedPath));
+    REQUIRE(fs::exists(userBackupPath));
+    REQUIRE(ReadLines(userBackupPath) == std::vector<std::string>{"user numbered backup"});
     REQUIRE_FALSE(fs::exists(rotatedPath));
     const auto reopenedLines = ReadLines(logger.ActiveLogPath());
     REQUIRE(reopenedLines.size() == 1);
@@ -1504,4 +1511,215 @@ TEST_CASE("Framework logging: Application default lifecycle delivers s2 startup 
     }
     REQUIRE(modeLines == 1);
     REQUIRE(migrationLines == 1);
+}
+
+TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operation closing, and off-UI ClearLog",
+          "[framework]") {
+    // 1. Startup audit replay: fail after the first startup entry, recover via TryAgain(),
+    // and verify every expected entry appears on disk exactly once.
+    {
+        ScopedTempDir tmp;
+        rui::fw::SettingsResolution res;
+        res.ok = true;
+        res.mode = rui::fw::SettingsMode::Portable;
+        res.dataDir = tmp.Path();
+
+        int writeCalls = 0;
+        bool failSecondWrite = true;
+        rui::fw::LogIoHooks hooks;
+        hooks.nowLocalTime = []() { return FixedTime(1); };
+        hooks.writeBytes = [&](HANDLE h, const std::string& bytes, DWORD& err) -> bool {
+            ++writeCalls;
+            if (failSecondWrite && writeCalls == 2) {
+                failSecondWrite = false;
+                err = ERROR_LOCK_VIOLATION;
+                return false;
+            }
+            DWORD written = 0;
+            if (!WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+
+        rui::fw::Logger logger(MakeTool(), res, std::move(hooks));
+        REQUIRE(logger.Open());
+        REQUIRE_FALSE(logger.QueueStartupEntries({
+            L"Startup entry 1 (mode)",
+            L"Startup entry 2 (migration)",
+            L"Startup entry 3 (priority)",
+        }));
+        REQUIRE(logger.IsWriteFailed());
+        REQUIRE(logger.TryAgain());
+        REQUIRE_FALSE(logger.IsWriteFailed());
+
+        const auto lines = ReadLines(logger.ActiveLogPath());
+        REQUIRE(lines.size() == 3);
+        REQUIRE(lines[0].find("Startup entry 1 (mode)") != std::string::npos);
+        REQUIRE(lines[1].find("Startup entry 2 (migration)") != std::string::npos);
+        REQUIRE(lines[2].find("Startup entry 3 (priority)") != std::string::npos);
+        logger.Close();
+    }
+
+    // 2. Bilingual recovery: under a non-English pack, recover current-language, English,
+    // third-language, and unprefixed lines with true severities and unchanged text.
+    {
+        ScopedTempDir tmp;
+        rui::fw::SettingsResolution res;
+        res.ok = true;
+        res.mode = rui::fw::SettingsMode::Portable;
+        res.dataDir = tmp.Path();
+        const auto logPath = tmp.Path() / L"Logs" / L"SampleTool.log";
+        fs::create_directories(logPath.parent_path());
+
+        rui::fw::LogPrefixLookup germanPack = [](rui::fw::LogLevel lvl) -> std::wstring {
+            switch (lvl) {
+                case rui::fw::LogLevel::Success: return L"Erfolg:";
+                case rui::fw::LogLevel::Warning: return L"Warnung:";
+                case rui::fw::LogLevel::Error: return L"Fehler:";
+                case rui::fw::LogLevel::Finished: return L"Abgeschlossen:";
+                case rui::fw::LogLevel::Information: return L"";
+            }
+            return L"";
+        };
+        rui::fw::Logger logger(MakeTool(), res, {}, germanPack);
+        REQUIRE(logger.Open());
+        // Append pre-recovery lines directly to disk as if written earlier in this session.
+        {
+            std::ofstream out(logPath, std::ios::binary | std::ios::app);
+            out << "2026-12-07 09:15:01 : Fehler: German error line\r\n";
+            out << "2026-12-07 09:15:02 : Error: English error line\r\n";
+            out << "2026-12-07 09:15:03 : Erreur: French third-language line\r\n";
+            out << "2026-12-07 09:15:04 : Plain unprefixed line\r\n";
+        }
+        REQUIRE(logger.TryAgain());
+        const auto entries = logger.Entries();
+        REQUIRE(entries.size() == 4);
+        REQUIRE(entries[0].level == rui::fw::LogLevel::Error);
+        REQUIRE(entries[0].line == L"2026-12-07 09:15:01 : Fehler: German error line");
+        REQUIRE(entries[1].level == rui::fw::LogLevel::Error);
+        REQUIRE(entries[1].line == L"2026-12-07 09:15:02 : Error: English error line");
+        REQUIRE(entries[2].level == rui::fw::LogLevel::Information);
+        REQUIRE(entries[2].line == L"2026-12-07 09:15:03 : Erreur: French third-language line");
+        REQUIRE(entries[3].level == rui::fw::LogLevel::Information);
+        REQUIRE(entries[3].line == L"2026-12-07 09:15:04 : Plain unprefixed line");
+        logger.Close();
+    }
+
+    // 3. Operation closing record: two successive operations through BeginOperation / FinishOperation.
+    // First has 1 error -> closes at Error; second has 0 errors -> closes at Finished without inheriting.
+    {
+        ScopedTempDir tmp;
+        rui::fw::SettingsResolution res;
+        res.ok = true;
+        res.mode = rui::fw::SettingsMode::Portable;
+        res.dataDir = tmp.Path();
+        rui::fw::LogIoHooks hooks;
+        hooks.nowLocalTime = []() { return FixedTime(5); };
+        rui::fw::Logger logger(MakeTool(), res, std::move(hooks));
+        REQUIRE(logger.Open());
+
+        logger.BeginOperation();
+        REQUIRE(logger.Write(rui::fw::LogLevel::Error, L"Step failed"));
+        REQUIRE(logger.OperationErrorCount() == 1);
+        REQUIRE(logger.FinishOperation(L"Operation 1 complete"));
+        REQUIRE(logger.OperationErrorCount() == 0);
+
+        logger.BeginOperation();
+        REQUIRE(logger.Write(rui::fw::LogLevel::Success, L"Step succeeded"));
+        REQUIRE(logger.OperationErrorCount() == 0);
+        REQUIRE(logger.FinishOperation(L"Operation 2 complete"));
+
+        const auto entries = logger.Entries();
+        REQUIRE(entries.size() == 4);
+        REQUIRE(entries[1].level == rui::fw::LogLevel::Error);
+        REQUIRE(entries[1].line.find(L"Operation 1 complete (1 error)") != std::wstring::npos);
+        REQUIRE(entries[3].level == rui::fw::LogLevel::Finished);
+        REQUIRE(entries[3].line.find(L"Finished: Operation 2 complete") != std::wstring::npos);
+
+        const auto diskLines = ReadLines(logger.ActiveLogPath());
+        REQUIRE(diskLines.size() == 4);
+        REQUIRE(diskLines[1].find("Error: Operation 1 complete (1 error)") != std::string::npos);
+        REQUIRE(diskLines[3].find("Finished: Operation 2 complete") != std::string::npos);
+        logger.Close();
+    }
+
+    // 4. Off-UI-thread ScheduleClearLog with delayed flush keeps UI message pump responsive.
+    {
+        ScopedTempDir tmp;
+        std::atomic<bool> releaseFlush{false};
+        std::atomic<bool> inDelayedFlush{false};
+        std::atomic<bool> clearFinished{false};
+        rui::fw::ClearLogResult asyncResult{};
+
+        rui::fw::AppHooks hooks;
+        hooks.settingsEnv = {
+            .executableDir = tmp.Path(),
+            .localAppDataDir = tmp.Path(),
+            .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
+        };
+        bool armDelay = false;
+        hooks.logIoHooks.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
+            if (armDelay) {
+                armDelay = false;
+                inDelayedFlush.store(true, std::memory_order_release);
+                while (!releaseFlush.load(std::memory_order_acquire)) {
+                    Sleep(5);
+                }
+            }
+            if (!FlushFileBuffers(h)) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+        hooks.constructMainWindow = [](const rui::fw::ToolDescriptor&, const rui::fw::AppPaths&) -> HWND {
+            return reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
+        };
+        int uiMessagesProcessedWhileBlocked = 0;
+        hooks.runMessageLoop = [&](HWND) -> int {
+            armDelay = true;
+            // Dispatched via pointer captured below after app construction.
+            return 0;
+        };
+        hooks.releaseResources = [](rui::fw::ShutdownReason) {};
+
+        rui::fw::Application* appPtr = nullptr;
+        hooks.runMessageLoop = [&](HWND) -> int {
+            armDelay = true;
+            appPtr->ScheduleClearLog([&](rui::fw::ClearLogResult r) {
+                asyncResult = std::move(r);
+                clearFinished.store(true, std::memory_order_release);
+            });
+            // Pump synthetic UI messages while the worker is blocked inside delayed flush.
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+            while (!inDelayedFlush.load(std::memory_order_acquire) &&
+                   std::chrono::steady_clock::now() < deadline) {
+                Sleep(2);
+            }
+            REQUIRE(inDelayedFlush.load(std::memory_order_acquire));
+            for (int i = 0; i < 5; ++i) {
+                PostThreadMessageW(GetCurrentThreadId(), WM_USER + 1, static_cast<WPARAM>(i), 0);
+                MSG msg{};
+                if (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                    ++uiMessagesProcessedWhileBlocked;
+                }
+            }
+            releaseFlush.store(true, std::memory_order_release);
+            while (!clearFinished.load(std::memory_order_acquire) &&
+                   std::chrono::steady_clock::now() < deadline) {
+                Sleep(2);
+            }
+            return 0;
+        };
+
+        rui::fw::Application app(MakeTool(), std::move(hooks));
+        appPtr = &app;
+        REQUIRE(app.Run() == 0);
+        REQUIRE(uiMessagesProcessedWhileBlocked == 5);
+        REQUIRE(clearFinished.load(std::memory_order_acquire));
+        REQUIRE(asyncResult.status == rui::fw::ClearLogStatus::Cleared);
+        REQUIRE(asyncResult.reopenedAfterClear);
+    }
 }

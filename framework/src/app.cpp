@@ -166,10 +166,13 @@ bool Application::DefaultInitLogging() {
     m_logger->ApplySettings(*m_settings);
     (void)m_logger->Open();
     if (m_logger->IsEnabled()) {
-        (void)m_logger->Write(LogLevel::Information, m_logger->SessionStartMessage());
-    }
-    for (const auto& entry : m_pendingStartupLogs) {
-        (void)m_logger->Write(LogLevel::Information, entry);
+        std::vector<std::wstring> startupBatch;
+        startupBatch.reserve(1 + m_pendingStartupLogs.size());
+        startupBatch.push_back(m_logger->SessionStartMessage());
+        for (const auto& entry : m_pendingStartupLogs) {
+            startupBatch.push_back(entry);
+        }
+        (void)m_logger->QueueStartupEntries(std::move(startupBatch));
     }
     return true;
 }
@@ -218,24 +221,41 @@ void Application::StopMemoryTrimTimer() {
     m_logQueueCv.wait(lock, [this]() { return !m_trimRunning; });
 }
 
-void Application::ScheduleMemoryTrim(MemoryTrimConfig cfg) {
-    std::lock_guard<std::mutex> lock(m_logQueueMutex);
-    if (m_logWorkerStop) return;
-    if (!m_logWorker.joinable()) {
-        m_logWorker = std::thread([this]() {
-            for (;;) {
-                MemoryTrimConfig runCfg{};
-                {
-                    std::unique_lock<std::mutex> qlock(m_logQueueMutex);
-                    m_logQueueCv.wait(qlock, [this]() { return m_logWorkerStop || m_trimPending; });
-                    if (!m_trimPending) {
-                        if (m_logWorkerStop) break;
-                        continue;
-                    }
+void Application::EnsureLogWorkerLocked() {
+    if (m_logWorker.joinable()) return;
+    m_logWorker = std::thread([this]() {
+        for (;;) {
+            std::function<void()> task;
+            bool runTrim = false;
+            MemoryTrimConfig runCfg{};
+            {
+                std::unique_lock<std::mutex> qlock(m_logQueueMutex);
+                m_logQueueCv.wait(qlock, [this]() {
+                    return m_logWorkerStop || !m_logTasks.empty() || m_trimPending;
+                });
+                if (!m_logTasks.empty()) {
+                    task = std::move(m_logTasks.front());
+                    m_logTasks.pop_front();
+                } else if (m_trimPending) {
                     runCfg = m_pendingTrimCfg;
                     m_trimPending = false;
                     m_trimRunning = true;
+                    runTrim = true;
+                } else if (m_logWorkerStop) {
+                    break;
+                } else {
+                    continue;
                 }
+            }
+            if (task) {
+                try {
+                    task();
+                } catch (...) {
+                    // Never allow a throwing callback on the worker thread to terminate the process.
+                }
+                continue;
+            }
+            if (runTrim) {
                 try {
                     const bool trimmed = EvaluateMemoryTrimOnce(runCfg, m_hooks.memoryTrimHooks);
                     if (trimmed && m_logger) {
@@ -254,8 +274,46 @@ void Application::ScheduleMemoryTrim(MemoryTrimConfig cfg) {
                 }
                 m_logQueueCv.notify_all();
             }
-        });
-    }
+        }
+    });
+}
+
+void Application::ScheduleLogReconfigure(
+    bool enabled, uint64_t maxStorageBytes, std::function<void()> onDone) {
+    std::lock_guard<std::mutex> lock(m_logQueueMutex);
+    if (m_logWorkerStop) return;
+    EnsureLogWorkerLocked();
+    m_logTasks.push_back([this, enabled, maxStorageBytes, done = std::move(onDone)]() {
+        if (m_logger) {
+            m_logger->Reconfigure(enabled, maxStorageBytes);
+        }
+        if (done) {
+            done();
+        }
+    });
+    m_logQueueCv.notify_one();
+}
+
+void Application::ScheduleClearLog(std::function<void(ClearLogResult)> onDone) {
+    std::lock_guard<std::mutex> lock(m_logQueueMutex);
+    if (m_logWorkerStop) return;
+    EnsureLogWorkerLocked();
+    m_logTasks.push_back([this, done = std::move(onDone)]() {
+        ClearLogResult res{};
+        if (m_logger) {
+            res = m_logger->ClearLog();
+        }
+        if (done) {
+            done(res);
+        }
+    });
+    m_logQueueCv.notify_one();
+}
+
+void Application::ScheduleMemoryTrim(MemoryTrimConfig cfg) {
+    std::lock_guard<std::mutex> lock(m_logQueueMutex);
+    if (m_logWorkerStop) return;
+    EnsureLogWorkerLocked();
     // Coalesce repeated timer ticks to at most one pending automatic trim+log operation so
     // sustained storage latency can never accumulate an unbounded backlog.
     m_pendingTrimCfg = cfg;

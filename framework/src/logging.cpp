@@ -862,12 +862,20 @@ static LogLevel InferRecoveredLogLevel(std::wstring_view line, const LogPrefixLo
     if (line.find(L"LEVEL=\"Information\"") != std::wstring_view::npos) return LogLevel::Information;
     if (line.size() <= 22) return LogLevel::Information;
     const std::wstring_view body = line.substr(22);
+    auto matchesPrefix = [&](std::wstring_view pref) -> bool {
+        return !pref.empty() && body.starts_with(pref) &&
+               (body.size() == pref.size() || body[pref.size()] == L' ');
+    };
+    // Accept both the active translated prefix and the built-in English prefix so recovery
+    // under a non-English pack still classifies English log lines at their true severity.
     for (LogLevel lvl : {LogLevel::Error, LogLevel::Warning, LogLevel::Success, LogLevel::Finished}) {
-        std::wstring pref;
-        if (lookup) pref = lookup(lvl);
-        if (pref.empty()) pref = DefaultLogLevelPrefix(lvl);
-        if (!pref.empty() && body.starts_with(pref) &&
-            (body.size() == pref.size() || body[pref.size()] == L' ')) {
+        if (lookup) {
+            const std::wstring translated = lookup(lvl);
+            if (matchesPrefix(translated)) {
+                return lvl;
+            }
+        }
+        if (matchesPrefix(DefaultLogLevelPrefix(lvl))) {
             return lvl;
         }
     }
@@ -1027,6 +1035,7 @@ bool Logger::WriteSingleLineLocked(
 
     if (countErrorLevel && level == LogLevel::Error) {
         ++m_errorCount;
+        ++m_operationErrorCount;
     }
     LogEntry entry{level, FormatTimestamp(st), formatted};
     m_entries.push_back(entry);
@@ -1211,36 +1220,114 @@ static std::wstring SanitizeDiagnosticActionTokens(std::wstring_view seg) {
     return out;
 }
 
+bool Logger::FlushPendingStartupEntriesLocked(std::vector<LogEvent>& outEvents) {
+    while (!m_pendingStartupEntries.empty()) {
+        const std::wstring nextEntry = m_pendingStartupEntries.front();
+        if (!WriteSingleLineLocked(LogLevel::Information, nextEntry, false, outEvents)) {
+            return false;
+        }
+        m_pendingStartupEntries.pop_front();
+    }
+    return true;
+}
+
+bool Logger::QueueStartupEntries(std::vector<std::wstring> entries) {
+    bool allOk = true;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        for (auto& entry : entries) {
+            if (!entry.empty()) {
+                m_pendingStartupEntries.push_back(std::move(entry));
+            }
+        }
+        if (!m_enabled) {
+            m_pendingStartupEntries.clear();
+            return true;
+        }
+        std::vector<LogEvent> events;
+        allOk = FlushPendingStartupEntriesLocked(events);
+        QueueEventsLocked(std::move(events));
+    }
+    DrainNotifications();
+    return allOk;
+}
+
+void Logger::BeginOperation() {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_operationErrorCount = 0;
+}
+
+bool Logger::FinishOperation(std::wstring_view summary) {
+    size_t opErrors = 0;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        opErrors = m_operationErrorCount;
+        m_operationErrorCount = 0;
+    }
+    if (opErrors > 0) {
+        std::wstring msg(summary);
+        msg.append(L" (");
+        msg.append(std::to_wstring(opErrors));
+        msg.append(opErrors == 1 ? L" error)" : L" errors)");
+        bool ok = false;
+        {
+            std::lock_guard<std::mutex> lock(m_mutex);
+            if (!m_enabled) return true;
+            std::vector<LogEvent> events;
+            if (!FlushPendingStartupEntriesLocked(events)) {
+                QueueEventsLocked(std::move(events));
+                ok = false;
+            } else {
+                // Closing record reflects the operation's error count without double-counting itself.
+                ok = WriteSingleLineLocked(LogLevel::Error, SanitizeDiagnosticActionTokens(msg), false, events);
+                QueueEventsLocked(std::move(events));
+            }
+        }
+        DrainNotifications();
+        return ok;
+    }
+    return Write(LogLevel::Finished, summary);
+}
+
+size_t Logger::OperationErrorCount() const {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    return m_operationErrorCount;
+}
+
 bool Logger::Write(LogLevel level, std::wstring_view message) {
     bool allOk = true;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_enabled) return true;
         std::vector<LogEvent> events;
-
-        // Split multiline messages into non-empty lines (matching AutoIt _Logging_EditWrite).
-        size_t pos = 0;
-        bool wroteAny = false;
-        while (pos <= message.size()) {
-            size_t eol = message.find(L'\n', pos);
-            const bool hasNl = (eol != std::wstring_view::npos);
-            if (!hasNl) eol = message.size();
-            std::wstring_view seg = message.substr(pos, eol - pos);
-            if (!seg.empty() && seg.back() == L'\r') seg.remove_suffix(1);
-            pos = hasNl ? (eol + 1) : (message.size() + 1);
-            if (seg.empty()) continue;
-            wroteAny = true;
-            const std::wstring safeSeg = SanitizeDiagnosticActionTokens(seg);
-            if (!WriteSingleLineLocked(level, safeSeg, true, events)) {
-                allOk = false;
-                break;
+        if (!FlushPendingStartupEntriesLocked(events)) {
+            QueueEventsLocked(std::move(events));
+            allOk = false;
+        } else {
+            // Split multiline messages into non-empty lines (matching AutoIt _Logging_EditWrite).
+            size_t pos = 0;
+            bool wroteAny = false;
+            while (pos <= message.size()) {
+                size_t eol = message.find(L'\n', pos);
+                const bool hasNl = (eol != std::wstring_view::npos);
+                if (!hasNl) eol = message.size();
+                std::wstring_view seg = message.substr(pos, eol - pos);
+                if (!seg.empty() && seg.back() == L'\r') seg.remove_suffix(1);
+                pos = hasNl ? (eol + 1) : (message.size() + 1);
+                if (seg.empty()) continue;
+                wroteAny = true;
+                const std::wstring safeSeg = SanitizeDiagnosticActionTokens(seg);
+                if (!WriteSingleLineLocked(level, safeSeg, true, events)) {
+                    allOk = false;
+                    break;
+                }
             }
+            if (!wroteAny && !message.empty()) {
+                const std::wstring safeMsg = SanitizeDiagnosticActionTokens(message);
+                allOk = WriteSingleLineLocked(level, safeMsg, true, events);
+            }
+            QueueEventsLocked(std::move(events));
         }
-        if (!wroteAny && !message.empty()) {
-            const std::wstring safeMsg = SanitizeDiagnosticActionTokens(message);
-            allOk = WriteSingleLineLocked(level, safeMsg, true, events);
-        }
-        QueueEventsLocked(std::move(events));
     }
     DrainNotifications();
     return allOk;
@@ -1292,7 +1379,9 @@ bool Logger::LogAction(
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_enabled) return true;
         std::vector<LogEvent> events;
-        ok = WriteSingleLineLocked(level, msg, true, events, true);
+        if (FlushPendingStartupEntriesLocked(events)) {
+            ok = WriteSingleLineLocked(level, msg, true, events, true);
+        }
         QueueEventsLocked(std::move(events));
     }
     DrainNotifications();
@@ -1318,22 +1407,10 @@ bool Logger::Flush() {
 }
 
 bool Logger::IsOwnedLogFileName(std::wstring_view filename) const {
+    // Only delete files this writer actually creates: the active log and its single rotated archive.
     const std::wstring activeName = m_descriptor.shortName + L".log";
-    if (EqualsIgnoreCase(filename, activeName)) {
-        return true;
-    }
-    // Rotated files owned by this tool: <ShortName>.<digits>.log
-    const std::wstring prefix = m_descriptor.shortName + L".";
-    constexpr std::wstring_view kSuffix = L".log";
-    if (filename.size() <= prefix.size() + kSuffix.size()) return false;
-    if (!EqualsIgnoreCase(filename.substr(0, prefix.size()), prefix)) return false;
-    if (!EqualsIgnoreCase(filename.substr(filename.size() - kSuffix.size()), kSuffix)) return false;
-    const auto middle = filename.substr(prefix.size(), filename.size() - prefix.size() - kSuffix.size());
-    if (middle.empty()) return false;
-    for (wchar_t ch : middle) {
-        if (ch < L'0' || ch > L'9') return false;
-    }
-    return true;
+    const std::wstring rotatedName = m_descriptor.shortName + L".1.log";
+    return EqualsIgnoreCase(filename, activeName) || EqualsIgnoreCase(filename, rotatedName);
 }
 
 ClearLogResult Logger::ClearLog() {
@@ -1499,8 +1576,12 @@ bool Logger::TryAgain() {
                     ok = false;
                 } else {
                     ReconcileEntriesFromDiskLocked();
-                    RecordRecoveryLocked(events);
-                    ok = true;
+                    if (FlushPendingStartupEntriesLocked(events)) {
+                        RecordRecoveryLocked(events);
+                        ok = true;
+                    } else {
+                        ok = false;
+                    }
                 }
             }
         }

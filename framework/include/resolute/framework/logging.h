@@ -153,6 +153,16 @@ public:
     // when logging is enabled.
     [[nodiscard]] ClearLogResult ClearLog();
 
+    // Queues startup audit records (such as SESSION_START and settings migration lines),
+    // writing immediately if possible and retaining any uncommitted tail for replay on TryAgain()
+    // or the next Write() so startup audit lines are neither lost nor duplicated.
+    bool QueueStartupEntries(std::vector<std::wstring> entries);
+
+    // Operation-scoped error tracking and closing record helper.
+    void BeginOperation();
+    bool FinishOperation(std::wstring_view summary);
+    [[nodiscard]] size_t OperationErrorCount() const;
+
     // Attempts to recover from a write-failed state (log surface "Try again").
     [[nodiscard]] bool TryAgain();
 
@@ -199,6 +209,7 @@ private:
         uint64_t preWriteSize, std::string_view expectedPayload, DWORD* outErr = nullptr);
     bool VerifyAndRepairTailLocked(DWORD* outErr = nullptr);
     void ReconcileEntriesFromDiskLocked(uint64_t maxBytes = UINT64_MAX);
+    bool FlushPendingStartupEntriesLocked(std::vector<LogEvent>& outEvents);
     void RecordWriteFailureLocked(DWORD winErr, std::vector<LogEvent>& outEvents);
     void RecordRecoveryLocked(std::vector<LogEvent>& outEvents);
     SYSTEMTIME NowLocalTimeLocked() const;
@@ -225,6 +236,8 @@ private:
     DWORD m_lastWriteError = ERROR_SUCCESS;
     std::wstring m_lastWriteErrorReason;
     size_t m_errorCount = 0;
+    size_t m_operationErrorCount = 0;
+    std::deque<std::wstring> m_pendingStartupEntries;
     std::vector<LogEntry> m_entries;
     std::deque<LogEvent> m_pendingEvents;
     bool m_dispatching = false;

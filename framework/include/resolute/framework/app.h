@@ -125,6 +125,11 @@ public:
     void ApplyMemoryTrimConfig(const MemoryTrimConfig& cfg);
     void StopMemoryTrimTimer();
 
+    // Dispatches durable Preferences / Clear log commands onto the background log worker so
+    // storage latency never freezes the UI thread.
+    void ScheduleLogReconfigure(bool enabled, uint64_t maxStorageBytes, std::function<void()> onDone = {});
+    void ScheduleClearLog(std::function<void(ClearLogResult)> onDone = {});
+
     [[nodiscard]] const ToolDescriptor& Descriptor() const noexcept { return m_descriptor; }
     [[nodiscard]] const AppPaths& Paths() const noexcept { return m_paths; }
     [[nodiscard]] HWND MainWindow() const noexcept { return m_mainWindow; }
@@ -148,6 +153,7 @@ private:
     bool DefaultInitLogging();
     PersistResult DefaultPersistConfiguration();
     void StartMemoryTrimTimer();
+    void EnsureLogWorkerLocked();
     void ScheduleMemoryTrim(MemoryTrimConfig cfg);
     void StopLogWorker();
     int DefaultRunMessageLoop(HWND hwnd) const;
@@ -161,6 +167,7 @@ private:
     std::unique_ptr<Logger> m_logger;
     std::mutex m_logQueueMutex;
     std::condition_variable m_logQueueCv;
+    std::deque<std::function<void()>> m_logTasks;
     bool m_trimPending = false;
     bool m_trimRunning = false;
     MemoryTrimConfig m_pendingTrimCfg;
