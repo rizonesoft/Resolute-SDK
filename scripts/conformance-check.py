@@ -1556,11 +1556,13 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                                     j += 1
                                     break
                             j += 1
-                        # Now scan at top level (paren depth 0) for '{' before ';',
+                        # Now scan at top level (paren depth 0) for '{' or EOF before ';',
                         # distinguishing a C++20/23 requires-clause from a requires-expression.
+                        # Only an explicit top-level ';' proves a non-defining declaration;
+                        # '{' or EOF without ';' (such as a macro-supplied body) counts as a definition.
                         pdepth = 0
                         in_requires_clause = False
-                        is_def = False
+                        is_def = True
                         while j < len(tokens):
                             tk, tval = tokens[j][0], tokens[j][1]
                             if pdepth == 0 and tk == "raw_identifier" and tval == "requires":
@@ -1602,6 +1604,7 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                                     is_def = True
                                     break
                                 if tk == "semi":
+                                    is_def = False
                                     break
                             j += 1
                         if is_def:
@@ -2879,14 +2882,15 @@ def self_test() -> int:
         v_clean, d_clean = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_clean == "PASS", (v_clean, d_clean)
         (tool_src / "literals_clean.cpp").unlink()
-        for fname, code in (
-            ("priv_log.cpp", "void WriteLog(int level) noexcept(true) {}\n"),
-            ("priv_log_req.cpp", "template<class T> void WriteLog(T value) requires (sizeof(T) > 0) {}\n"),
+        for fname, code, want_line in (
+            ("priv_log.cpp", "void WriteLog(int level) noexcept(true) {}\n", 1),
+            ("priv_log_req.cpp", "template<class T> void WriteLog(T value) requires (sizeof(T) > 0) {}\n", 1),
+            ("priv_log_macro.cpp", "#define LOG_BODY { flush(); }\nvoid WriteLog() LOG_BODY\n", 2),
         ):
             p = tool_src / fname
             p.write_text(code, encoding="utf-8")
             v_plog, d_plog = eval_framework_shell(tmp, "SampleTool", spec, {})
-            assert v_plog == "FAIL" and "private logger definition" in d_plog and f"{fname}:1" in d_plog, (
+            assert v_plog == "FAIL" and "private logger definition" in d_plog and f"{fname}:{want_line}" in d_plog, (
                 fname,
                 v_plog,
                 d_plog,
