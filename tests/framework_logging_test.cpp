@@ -739,6 +739,100 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         REQUIRE(lockLogger.Write(rui::fw::LogLevel::Information, L"Writes after lock restored"));
         REQUIRE(lockLogger.Entries().size() == 1);
         lockLogger.Close();
+
+        // 2i. Two already-open loggers A and B: A suffers a partial write while B holds an open
+        // handle and rollback is blocked; after storage recovers, B writes on its existing handle
+        // BEFORE A retries. B MUST repair A's unterminated fragment so lines never merge.
+        ScopedTempDir openPairTmp;
+        rui::fw::SettingsResolution openPairRes;
+        openPairRes.ok = true;
+        openPairRes.mode = rui::fw::SettingsMode::Portable;
+        openPairRes.dataDir = openPairTmp.Path();
+        const auto openPairLog = openPairTmp.Path() / L"Logs" / L"SampleTool.log";
+        bool injectPartialOnA = false;
+        rui::fw::LogIoHooks openPairHooksA;
+        openPairHooksA.nowLocalTime = []() { return FixedTime(9); };
+        openPairHooksA.writeBytes = [&](HANDLE h, const std::string& bytes, DWORD& err) -> bool {
+            if (injectPartialOnA) {
+                injectPartialOnA = false;
+                DWORD written = 0;
+                const DWORD half = static_cast<DWORD>(std::min<size_t>(bytes.size() / 2, 16));
+                WriteFile(h, bytes.data(), half, &written, nullptr);
+                FlushFileBuffers(h);
+                SetFileAttributesW(openPairLog.c_str(), FILE_ATTRIBUTE_READONLY);
+                err = ERROR_WRITE_FAULT;
+                return false;
+            }
+            DWORD written = 0;
+            if (!WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+        rui::fw::LogIoHooks openPairHooksB;
+        openPairHooksB.nowLocalTime = []() { return FixedTime(10); };
+        rui::fw::Logger openA(MakeTool(), openPairRes, std::move(openPairHooksA));
+        rui::fw::Logger openB(MakeTool(), openPairRes, std::move(openPairHooksB));
+        REQUIRE(openA.Open());
+        REQUIRE(openA.Write(rui::fw::LogLevel::Information, L"Initial clean line"));
+        REQUIRE(openB.Open());
+        injectPartialOnA = true;
+        REQUIRE_FALSE(openA.Write(rui::fw::LogLevel::Error, L"Partial line from A"));
+        REQUIRE(openA.IsWriteFailed());
+        REQUIRE(SetFileAttributesW(openPairLog.c_str(), FILE_ATTRIBUTE_NORMAL));
+        REQUIRE(openB.Write(rui::fw::LogLevel::Success, L"Clean line from already-open B"));
+        const auto openPairLines = ReadLines(openPairLog);
+        REQUIRE(openPairLines.size() == 2);
+        REQUIRE(openPairLines[0] == "2026-12-07 09:15:09 : Initial clean line");
+        REQUIRE(openPairLines[1] == "2026-12-07 09:15:10 : Success: Clean line from already-open B");
+        openA.Close();
+        openB.Close();
+
+        // 2j. Identical-record offset guard: A fails flush + rollback on a CRLF line; storage
+        // recovers and B commits an identically formatted line at the same timestamp; A's TryAgain()
+        // MUST NOT truncate B's acknowledged record.
+        ScopedTempDir identTmp;
+        rui::fw::SettingsResolution identRes;
+        identRes.ok = true;
+        identRes.mode = rui::fw::SettingsMode::Portable;
+        identRes.dataDir = identTmp.Path();
+        const auto identLog = identTmp.Path() / L"Logs" / L"SampleTool.log";
+        bool failIdentFlush = false;
+        rui::fw::LogIoHooks identHooksA;
+        identHooksA.nowLocalTime = []() { return FixedTime(11); };
+        identHooksA.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
+            if (failIdentFlush) {
+                failIdentFlush = false;
+                SetFileAttributesW(identLog.c_str(), FILE_ATTRIBUTE_READONLY);
+                err = ERROR_DISK_FULL;
+                return false;
+            }
+            if (!FlushFileBuffers(h)) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+        rui::fw::Logger identA(MakeTool(), identRes, std::move(identHooksA));
+        REQUIRE(identA.Open());
+        REQUIRE(identA.Write(rui::fw::LogLevel::Information, L"Baseline line"));
+        failIdentFlush = true;
+        REQUIRE_FALSE(identA.Write(rui::fw::LogLevel::Success, L"Identical action"));
+        REQUIRE(identA.IsWriteFailed());
+        REQUIRE(SetFileAttributesW(identLog.c_str(), FILE_ATTRIBUTE_NORMAL));
+        {
+            rui::fw::LogIoHooks identHooksB;
+            identHooksB.nowLocalTime = []() { return FixedTime(11); };
+            rui::fw::Logger identB(MakeTool(), identRes, std::move(identHooksB));
+            REQUIRE(identB.Open());
+            REQUIRE(identB.Write(rui::fw::LogLevel::Success, L"Identical action"));
+            identB.Close();
+        }
+        const uint64_t sizeAfterIdentB = fs::file_size(identLog);
+        REQUIRE(identA.TryAgain());
+        REQUIRE(fs::file_size(identLog) == sizeAfterIdentB);
+        identA.Close();
     }
 
     // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.

@@ -518,13 +518,14 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
         return true;
     }
 
-    // Hold exclusive write access (FILE_SHARE_READ only) across re-verification,
-    // backward scan / rejected-payload tail check, truncation, and flush.
+    // Hold FileLockGuard across re-verification, backward scan / rejected-payload tail check,
+    // truncation, and flush. FILE_SHARE_READ | FILE_SHARE_WRITE allows repair even when another
+    // Logger instance holds an idle open append handle, while FileLockGuard serializes all writers.
     CloseLocked();
     HANDLE repairHandle = CreateFileW(
         m_resolution.activeLogPath.c_str(),
         FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        FILE_SHARE_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
@@ -582,10 +583,12 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
                 }
             }
             truncTarget = cleanEnd;
-        } else if (!m_rejectedTrailingPayload.empty() && totalBytes >= m_rejectedTrailingPayload.size()) {
-            // Check whether the file still ends with our exact unflushed CRLF payload; if so,
-            // truncate it so a failed-flush record can never be published as committed on TryAgain().
-            const uint64_t checkOff = totalBytes - m_rejectedTrailingPayload.size();
+        } else if (!m_rejectedTrailingPayload.empty() &&
+                   totalBytes == m_rejectedTrailingOffset + m_rejectedTrailingPayload.size()) {
+            // Check whether the file is still at the exact offset + payload written by this
+            // Logger's failed flush; if another writer appended an identically formatted record
+            // later, totalBytes is strictly larger and we never touch that writer's record.
+            const uint64_t checkOff = m_rejectedTrailingOffset;
             std::string tailBuf(m_rejectedTrailingPayload.size(), '\0');
             LARGE_INTEGER tailPos{};
             tailPos.QuadPart = static_cast<LONGLONG>(checkOff);
@@ -604,8 +607,8 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
         }
         const bool removingRejectedTail =
             truncTarget.has_value() && !m_rejectedTrailingPayload.empty() &&
-            totalBytes >= m_rejectedTrailingPayload.size() &&
-            *truncTarget == totalBytes - m_rejectedTrailingPayload.size();
+            totalBytes == m_rejectedTrailingOffset + m_rejectedTrailingPayload.size() &&
+            *truncTarget == m_rejectedTrailingOffset;
         if (truncTarget.has_value()) {
             LARGE_INTEGER truncPos{};
             truncPos.QuadPart = static_cast<LONGLONG>(*truncTarget);
@@ -631,6 +634,7 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
         }
     }
     m_rejectedTrailingPayload.clear();
+    m_rejectedTrailingOffset = 0;
     CloseHandle(repairHandle);
     DWORD reopenErr = ERROR_SUCCESS;
     HANDLE rh = m_ioHooks.openForAppend
@@ -662,6 +666,7 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
     m_sessionDiskStartOffset = 0;
     m_needsTailRepair = false;
     m_rejectedTrailingPayload.clear();
+    m_rejectedTrailingOffset = 0;
     m_rejectedLines.clear();
     if (!EnsureOpenLocked()) {
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
@@ -703,7 +708,7 @@ bool Logger::RollbackUnflushedWriteLocked(
     HANDLE truncHandle = CreateFileW(
         m_resolution.activeLogPath.c_str(),
         FILE_READ_DATA | FILE_WRITE_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-        FILE_SHARE_READ,
+        FILE_SHARE_READ | FILE_SHARE_WRITE,
         nullptr,
         OPEN_EXISTING,
         FILE_ATTRIBUTE_NORMAL,
@@ -861,6 +866,11 @@ bool Logger::WriteSingleLineLocked(
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
         return false;
     }
+    DWORD tailErr = ERROR_SUCCESS;
+    if (!VerifyAndRepairTailLocked(&tailErr)) {
+        RecordWriteFailureLocked(tailErr != ERROR_SUCCESS ? tailErr : ERROR_WRITE_FAULT, outEvents);
+        return false;
+    }
     uint64_t preWriteSize = 0;
     if (!RotateIfNeededLocked(payload.size(), outEvents, &preWriteSize)) {
         return false;
@@ -903,6 +913,7 @@ bool Logger::WriteSingleLineLocked(
         // never imports it into Entries() even if another writer appended after it.
         if (!RollbackUnflushedWriteLocked(preWriteSize, payload)) {
             m_rejectedTrailingPayload = payload;
+            m_rejectedTrailingOffset = preWriteSize;
             m_rejectedLines.push_back(formatted);
         }
         CloseLocked();
