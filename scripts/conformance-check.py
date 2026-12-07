@@ -1537,11 +1537,31 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                 if call_label is not None:
                     hits.append(f"{call_label} at {rel_posix}:{lineno}")
                     continue
-                if prev_kind == "raw_identifier" and prev_text not in ("return", "else", "case"):
+                if prev_kind == "raw_identifier" and prev_text in (
+                    "void", "bool", "int", "auto", "HRESULT", "DWORD", "LRESULT",
+                ):
                     def_label = _C01_FUNC_DEFINITIONS.get(text)
                     if def_label is not None:
-                        hits.append(f"{def_label} at {rel_posix}:{lineno}")
-                        continue
+                        # Require an actual function body '{' after the parameter list (...).
+                        depth = 0
+                        j = idx + 1
+                        while j < len(tokens):
+                            tk = tokens[j][0]
+                            if tk == "l_paren":
+                                depth += 1
+                            elif tk == "r_paren":
+                                depth -= 1
+                                if depth == 0:
+                                    break
+                            j += 1
+                        k = j + 1
+                        while k < len(tokens) and tokens[k][0] == "raw_identifier" and tokens[k][1] in (
+                            "const", "noexcept", "override", "final",
+                        ):
+                            k += 1
+                        if k < len(tokens) and tokens[k][0] == "l_brace":
+                            hits.append(f"{def_label} at {rel_posix}:{lineno}")
+                            continue
             if nxt_kind == "raw_identifier":
                 type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
@@ -2804,6 +2824,7 @@ def self_test() -> int:
             'const wchar_t* r = LR"(ShowDonate(); WritePrivateProfileStringW();)";\n'
             'const char* u8s = u8"https://rizonesoft.com/ ShowSplash()";\n'
             "auto n = 1'000 + 0xFF'FF; wchar_t w = L'A'; char q = '\\'';\n"
+            "#define LOG_START WriteLog(1)\n"
             "void Caller() { WriteLog(1); }\n",
             encoding="utf-8",
         )
