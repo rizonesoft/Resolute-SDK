@@ -1426,14 +1426,71 @@ FRAMEWORK_PRIVATE_CONCERN_RES = (
     ("private theme definition", re.compile(r"\bclass\s+Theme\b|\bstruct\s+ColorPalette\b")),
 )
 
-_CPP_BLOCK_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
-_CPP_LINE_COMMENT_RE = re.compile(r"//[^\n]*")
-
-
-def _strip_cpp_comments_preserve_lines(text: str) -> str:
-    """Strip C/C++ comments while preserving newline count so line numbers remain exact."""
-    without_block = _CPP_BLOCK_COMMENT_RE.sub(lambda m: "\n" * m.group(0).count("\n"), text)
-    return _CPP_LINE_COMMENT_RE.sub("", without_block)
+def _strip_cpp_comments_and_strings_preserve_lines(text: str) -> str:
+    """Lex C/C++ source to blank out comments and string/char literals while preserving
+    newlines, so line numbers stay exact and quoted text (including 'https://') is
+    never mistaken for code or a comment delimiter."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        nxt = text[i + 1] if i + 1 < n else ""
+        # Line comment: // ...
+        if ch == "/" and nxt == "/":
+            i += 2
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        # Block comment: /* ... */
+        if ch == "/" and nxt == "*":
+            i += 2
+            while i < n:
+                if text[i] == "*" and i + 1 < n and text[i + 1] == "/":
+                    i += 2
+                    break
+                if text[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append(" ")
+            continue
+        # Raw string literal: R"delim(...)delim" (with optional encoding prefix)
+        if ch == "R" and nxt == '"':
+            j = i + 2
+            while j < n and text[j] != "(" and text[j] != "\n":
+                j += 1
+            if j < n and text[j] == "(":
+                delim = text[i + 2 : j]
+                end_seq = ")" + delim + '"'
+                end_pos = text.find(end_seq, j + 1)
+                if end_pos != -1:
+                    chunk = text[i : end_pos + len(end_seq)]
+                    out.append("\n" * chunk.count("\n") + " ")
+                    i = end_pos + len(end_seq)
+                    continue
+        # Double-quoted string literal or single-quoted char literal
+        if ch in ('"', "'"):
+            quote = ch
+            out.append(" ")
+            i += 1
+            while i < n:
+                c = text[i]
+                if c == "\\" and i + 1 < n:
+                    if text[i + 1] == "\n":
+                        out.append("\n")
+                    i += 2
+                    continue
+                if c == "\n":
+                    out.append("\n")
+                    i += 1
+                    break
+                i += 1
+                if c == quote:
+                    break
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
 
 
 def eval_framework_shell(root: Path, tool, spec, ctx):
@@ -1449,11 +1506,12 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
             continue
         if f.suffix.lower() not in SOURCE_SUFFIXES:
             continue
-        cleaned = _strip_cpp_comments_preserve_lines(f.read_text(errors="replace"))
-        for lineno, line in enumerate(cleaned.splitlines(), 1):
-            for label, rx in FRAMEWORK_PRIVATE_CONCERN_RES:
-                if rx.search(line):
-                    hits.append(f"{label} at {f.relative_to(root).as_posix()}:{lineno}")
+        cleaned = _strip_cpp_comments_and_strings_preserve_lines(f.read_text(errors="replace"))
+        rel_posix = f.relative_to(root).as_posix()
+        for label, rx in FRAMEWORK_PRIVATE_CONCERN_RES:
+            for m in rx.finditer(cleaned):
+                lineno = cleaned.count("\n", 0, m.start()) + 1
+                hits.append(f"{label} at {rel_posix}:{lineno}")
     if hits:
         return "FAIL", "; ".join(hits[:6])
     return "PASS", "no private framework-concern implementation found"
@@ -2689,23 +2747,36 @@ def self_test() -> int:
         tool_src = tmp / "extensions" / "SampleTool" / "src"
         tool_src.mkdir(parents=True)
         (tool_src / "main.cpp").write_text(
-            "// ShowDonate was removed in D01 T03 s7; /* WritePrivateProfileStringW */\nint main() { return 0; }\n",
+            '// ShowDonate was removed in D01 T03 s7; /* WritePrivateProfileStringW */\n'
+            'const char* kMsg = "ShowDonate was removed";\n'
+            'int main() { return 0; }\n',
             encoding="utf-8",
         )
         spec = {"source_dir": "extensions/SampleTool"}
         verdict, detail = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert verdict == "PASS", (verdict, detail)
-        # Tool-owned framework/ subdir must still be scanned and private settings I/O rejected.
+        # Prohibited call after a quoted URL containing '//' must still be caught.
+        (tool_src / "url_call.cpp").write_text(
+            'const char* u = "https://rizonesoft.com/"; ShowDonate();\n',
+            encoding="utf-8",
+        )
+        v_url, d_url = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_url == "FAIL" and "private Donate surface" in d_url and "url_call.cpp:1" in d_url, (v_url, d_url)
+        (tool_src / "url_call.cpp").unlink()
+        # Multiline call inside tool-owned framework/ subdir must be caught with exact line number.
         tool_fw = tmp / "extensions" / "SampleTool" / "framework"
         tool_fw.mkdir(parents=True)
         (tool_fw / "legacy.cpp").write_text(
-            "void Save() { WritePrivateProfileStringW(L\"S\", L\"K\", L\"V\", L\"a.ini\"); }\n",
+            'void Save() {\n'
+            '    WritePrivateProfileStringW\n'
+            '        (L"S", L"K", L"V", L"a.ini");\n'
+            '}\n',
             encoding="utf-8",
         )
         verdict2, detail2 = eval_framework_shell(tmp, "SampleTool", spec, {})
-        assert verdict2 == "FAIL" and "private settings I/O" in detail2 and "legacy.cpp:1" in detail2, (verdict2, detail2)
+        assert verdict2 == "FAIL" and "private settings I/O" in detail2 and "legacy.cpp:2" in detail2, (verdict2, detail2)
 
-    case("C01 evaluator ignores comments, scans tool subdirs, and rejects private concerns", c01_framework_shell_evaluator)
+    case("C01 evaluator lexes comments/strings and catches multiline private calls", c01_framework_shell_evaluator)
 
     for d in scratch:
         shutil.rmtree(d, ignore_errors=True)
