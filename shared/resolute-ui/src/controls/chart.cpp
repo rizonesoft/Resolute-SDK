@@ -16,8 +16,10 @@ namespace rui {
 
 namespace {
 
-constexpr UINT kMsgFocusSeries = WM_APP + 0x41;
-constexpr UINT kMsgFocusRoot   = WM_APP + 0x42;
+constexpr UINT    kMsgFocusSeries  = WM_APP + 0x41;
+constexpr UINT    kMsgFocusRoot    = WM_APP + 0x42;
+constexpr LRESULT kFocusBlocked    = 1;
+constexpr LRESULT kFocusAcquired   = 2;
 
 constexpr int64_t kEpochDiff100Ns = 116444736000000000LL;  // 1601-01-01 to 1970-01-01 in 100ns
 constexpr int64_t kTicksPerMs     = 10000LL;
@@ -236,9 +238,12 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetFocus() override {
-        if (!m_chart || !m_chart->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
-        m_chart->FocusSeries(m_seriesIndex);
-        return S_OK;
+        HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+        if (!hwnd || !IsWindow(hwnd)) return UIA_E_ELEMENTNOTAVAILABLE;
+        const LRESULT r = SendMessageW(hwnd, kMsgFocusSeries, static_cast<WPARAM>(m_seriesIndex), 0);
+        if (r == kFocusAcquired) return S_OK;
+        if (r == kFocusBlocked) return UIA_E_INVALIDOPERATION;
+        return UIA_E_ELEMENTNOTAVAILABLE;
     }
     HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override;
 
@@ -262,6 +267,7 @@ public:
 
 private:
     std::atomic<ULONG> m_refCount{1};
+    std::atomic<HWND>  m_hwnd{nullptr};
     ChartUiaProvider*  m_root        = nullptr;
     Chart*             m_chart       = nullptr;
     int                m_seriesIndex = 0;
@@ -275,7 +281,8 @@ class ChartUiaProvider final
     , public IRawElementProviderFragment
     , public IValueProvider {
 public:
-    explicit ChartUiaProvider(Chart* chart) : m_chart(chart) {}
+    explicit ChartUiaProvider(Chart* chart)
+        : m_hwnd(chart ? chart->Handle() : nullptr), m_chart(chart) {}
     ~ChartUiaProvider() {
         for (auto* child : m_children) {
             if (child) {
@@ -287,6 +294,7 @@ public:
     }
 
     void Disconnect() {
+        m_hwnd.store(nullptr, std::memory_order_release);
         m_chart = nullptr;
         ClearChildren();
     }
@@ -437,14 +445,12 @@ public:
         return S_OK;
     }
     HRESULT STDMETHODCALLTYPE SetFocus() override {
-        if (!m_chart || !m_chart->IsAlive()) return UIA_E_ELEMENTNOTAVAILABLE;
-        HWND hwnd = m_chart->Handle();
-        if (hwnd && GetCurrentThreadId() != GetWindowThreadProcessId(hwnd, nullptr)) {
-            SendMessageW(hwnd, kMsgFocusRoot, 0, 0);
-            return S_OK;
-        }
-        ::SetFocus(hwnd);
-        return S_OK;
+        HWND hwnd = m_hwnd.load(std::memory_order_acquire);
+        if (!hwnd || !IsWindow(hwnd)) return UIA_E_ELEMENTNOTAVAILABLE;
+        const LRESULT r = SendMessageW(hwnd, kMsgFocusRoot, 0, 0);
+        if (r == kFocusAcquired) return S_OK;
+        if (r == kFocusBlocked) return UIA_E_INVALIDOPERATION;
+        return UIA_E_ELEMENTNOTAVAILABLE;
     }
     HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot** pRetVal) override {
         if (!pRetVal) return E_INVALIDARG;
@@ -498,12 +504,13 @@ public:
 
 private:
     std::atomic<ULONG>                    m_refCount{1};
+    std::atomic<HWND>                     m_hwnd{nullptr};
     Chart*                                m_chart = nullptr;
     std::vector<ChartSeriesUiaProvider*>  m_children;
 };
 
 ChartSeriesUiaProvider::ChartSeriesUiaProvider(ChartUiaProvider* root, Chart* chart, int seriesIndex)
-    : m_root(root), m_chart(chart), m_seriesIndex(seriesIndex) {
+    : m_hwnd(chart ? chart->Handle() : nullptr), m_root(root), m_chart(chart), m_seriesIndex(seriesIndex) {
     if (m_root) m_root->AddRef();
 }
 
@@ -515,6 +522,7 @@ ChartSeriesUiaProvider::~ChartSeriesUiaProvider() {
 }
 
 void ChartSeriesUiaProvider::Disconnect() {
+    m_hwnd.store(nullptr, std::memory_order_release);
     m_chart = nullptr;
     if (m_root) {
         ChartUiaProvider* r = m_root;
@@ -1316,15 +1324,13 @@ void Chart::NotifyUiaValueChanged(int seriesIdx) {
     }
 }
 
-void Chart::FocusSeries(int seriesIndex) {
+bool Chart::FocusSeries(int seriesIndex) {
     if (m_hwnd && GetCurrentThreadId() != GetWindowThreadProcessId(m_hwnd, nullptr)) {
-        SendMessageW(m_hwnd, kMsgFocusSeries, static_cast<WPARAM>(seriesIndex), 0);
-        return;
+        return SendMessageW(m_hwnd, kMsgFocusSeries, static_cast<WPARAM>(seriesIndex), 0) == kFocusAcquired;
     }
     if (seriesIndex < 0 || seriesIndex >= static_cast<int>(m_series.size())) {
-        return;
+        return false;
     }
-    m_hasFocus      = true;
     m_focusedSeries = seriesIndex;
     int64_t startMs = 0, endMs = 0;
     ComputeVisibleRange(startMs, endMs);
@@ -1337,20 +1343,72 @@ void Chart::FocusSeries(int seriesIndex) {
     } else {
         m_focusedPoint = -1;
     }
+    bool gotOsFocus = false;
     if (m_hwnd && IsWindowVisible(m_hwnd)) {
         HWND rootWnd = GetAncestor(m_hwnd, GA_ROOT);
         if (!rootWnd || IsWindowEnabled(rootWnd)) {
             ::SetFocus(m_hwnd);
+            gotOsFocus = (::GetFocus() == m_hwnd);
         }
+    }
+    if (gotOsFocus) {
+        m_hasFocus = true;
     }
     Repaint();
     NotifyUiaValueChanged(seriesIndex);
-    if (m_uiaProvider && UiaClientsAreListening()) {
+    if (gotOsFocus && m_uiaProvider && UiaClientsAreListening()) {
         if (auto* child = m_uiaProvider->GetOrCreateChild(seriesIndex)) {
             UiaRaiseAutomationEvent(static_cast<IRawElementProviderSimple*>(child),
                                     UIA_AutomationFocusChangedEventId);
         }
     }
+    return gotOsFocus;
+}
+
+bool Chart::QueryUiaFocusedElement(std::wstring& outName, std::vector<int>& outRuntimeId, bool& outHasFocus) {
+    outName.clear();
+    outRuntimeId.clear();
+    outHasFocus = false;
+    if (!m_hwnd) return false;
+    if (!m_uiaProvider) {
+        m_uiaProvider = new ChartUiaProvider(this);
+    }
+    ComPtr<IRawElementProviderFragment> frag;
+    if (FAILED(m_uiaProvider->GetFocus(&frag)) || !frag) return false;
+
+    SAFEARRAY* psa = nullptr;
+    if (SUCCEEDED(frag->GetRuntimeId(&psa)) && psa) {
+        LONG lb = 0, ub = -1;
+        if (SUCCEEDED(SafeArrayGetLBound(psa, 1, &lb)) && SUCCEEDED(SafeArrayGetUBound(psa, 1, &ub))) {
+            for (LONG i = lb; i <= ub; ++i) {
+                int v = 0;
+                if (SUCCEEDED(SafeArrayGetElement(psa, &i, &v))) {
+                    outRuntimeId.push_back(v);
+                }
+            }
+        }
+        SafeArrayDestroy(psa);
+    }
+
+    ComPtr<IRawElementProviderSimple> simple;
+    if (SUCCEEDED(frag.As(&simple)) && simple) {
+        VARIANT vName;
+        VariantInit(&vName);
+        if (SUCCEEDED(simple->GetPropertyValue(UIA_NamePropertyId, &vName)) &&
+            vName.vt == VT_BSTR && vName.bstrVal) {
+            outName = vName.bstrVal;
+        }
+        VariantClear(&vName);
+
+        VARIANT vFocus;
+        VariantInit(&vFocus);
+        if (SUCCEEDED(simple->GetPropertyValue(UIA_HasKeyboardFocusPropertyId, &vFocus)) &&
+            vFocus.vt == VT_BOOL) {
+            outHasFocus = (vFocus.boolVal == VARIANT_TRUE);
+        }
+        VariantClear(&vFocus);
+    }
+    return true;
 }
 
 // ── Interaction (Always Over Original Unreduced Visible Samples) ─
@@ -2318,11 +2376,17 @@ LRESULT CALLBACK Chart::ChartProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_GETDLGCODE:
         return DLGC_WANTARROWS;
     case kMsgFocusSeries:
-        self->FocusSeries(static_cast<int>(wp));
-        return 0;
-    case kMsgFocusRoot:
-        ::SetFocus(hwnd);
-        return 0;
+        return self->FocusSeries(static_cast<int>(wp)) ? kFocusAcquired : kFocusBlocked;
+    case kMsgFocusRoot: {
+        if (IsWindowVisible(hwnd)) {
+            HWND rootWnd = GetAncestor(hwnd, GA_ROOT);
+            if (!rootWnd || IsWindowEnabled(rootWnd)) {
+                ::SetFocus(hwnd);
+                if (::GetFocus() == hwnd) return kFocusAcquired;
+            }
+        }
+        return kFocusBlocked;
+    }
     case WM_GETOBJECT:
         if (static_cast<long>(lp) == UiaRootObjectId) {
             if (!self->m_uiaProvider) {

@@ -802,17 +802,75 @@ TEST_CASE("Chart UI Automation exposes series, read-only values, empty state, an
     SysFreeString(afterFocusVal);
     REQUIRE(focusValStr.find(L"Commit Size") != std::wstring::npos);
 
-    // Teardown with a client-held child reference must cleanly disconnect without leaking or crashing.
+    // Teardown with a client-held child reference must cleanly disconnect without leaking or crashing,
+    // and calling SetFocus on a disconnected child must return UIA_E_ELEMENTNOTAVAILABLE.
     {
-        rui::Chart tempChart;
-        tempChart.Create(host.hwnd, GetModuleHandleW(nullptr), 4013);
-        tempChart.AddSeries(s0);
-        ComPtr<IUIAutomationElement> tempRoot;
-        REQUIRE(SUCCEEDED(uia->ElementFromHandle(tempChart.Handle(), &tempRoot)));
         ComPtr<IUIAutomationElement> heldChild;
-        REQUIRE(SUCCEEDED(walker->GetFirstChildElement(tempRoot.Get(), &heldChild)));
-        REQUIRE(heldChild != nullptr);
-        // tempChart goes out of scope while heldChild and tempRoot are still alive.
+        {
+            rui::Chart tempChart;
+            tempChart.Create(host.hwnd, GetModuleHandleW(nullptr), 4013);
+            tempChart.AddSeries(s0);
+            ComPtr<IUIAutomationElement> tempRoot;
+            REQUIRE(SUCCEEDED(uia->ElementFromHandle(tempChart.Handle(), &tempRoot)));
+            REQUIRE(SUCCEEDED(walker->GetFirstChildElement(tempRoot.Get(), &heldChild)));
+            REQUIRE(heldChild != nullptr);
+            // tempChart goes out of scope while heldChild is still alive.
+        }
+        const HRESULT postTeardownHr = heldChild->SetFocus();
+        REQUIRE(FAILED(postTeardownHr));
+    }
+
+    // Disabled/hidden host must NOT acquire keyboard focus or emit UIA_AutomationFocusChangedEventId.
+    {
+        struct FocusEventSpy final : public IUIAutomationFocusChangedEventHandler {
+            std::atomic<ULONG> refs{1};
+            std::atomic<int>   calls{0};
+            ULONG STDMETHODCALLTYPE AddRef() override { return ++refs; }
+            ULONG STDMETHODCALLTYPE Release() override {
+                ULONG r = --refs;
+                if (r == 0) delete this;
+                return r;
+            }
+            HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+                if (!ppv) return E_INVALIDARG;
+                if (riid == __uuidof(IUnknown) || riid == __uuidof(IUIAutomationFocusChangedEventHandler)) {
+                    *ppv = static_cast<IUIAutomationFocusChangedEventHandler*>(this);
+                    AddRef();
+                    return S_OK;
+                }
+                *ppv = nullptr;
+                return E_NOINTERFACE;
+            }
+            HRESULT STDMETHODCALLTYPE HandleFocusChangedEvent(IUIAutomationElement*) override {
+                ++calls;
+                return S_OK;
+            }
+        };
+
+        rui::Chart disabledChart;
+        disabledChart.Create(host.hwnd, GetModuleHandleW(nullptr), 4014);
+        disabledChart.AddSeries(s0);
+        disabledChart.AddSeries(s1);
+        REQUIRE_FALSE(disabledChart.HasKeyboardFocus());
+
+        ComPtr<FocusEventSpy> focusSpy;
+        focusSpy.Attach(new FocusEventSpy());
+        REQUIRE(SUCCEEDED(uia->AddFocusChangedEventHandler(nullptr, focusSpy.Get())));
+        const bool acquired = disabledChart.FocusSeries(1);
+        for (int i = 0; i < 10; ++i) {
+            MSG msg{};
+            while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+            Sleep(5);
+        }
+        uia->RemoveFocusChangedEventHandler(focusSpy.Get());
+
+        REQUIRE_FALSE(acquired);
+        REQUIRE(disabledChart.FocusedSeriesIndex() == 1);
+        REQUIRE_FALSE(disabledChart.HasKeyboardFocus());
+        REQUIRE(focusSpy->calls.load() == 0);
     }
 }
 

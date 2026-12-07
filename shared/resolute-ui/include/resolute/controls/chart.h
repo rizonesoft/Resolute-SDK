@@ -171,7 +171,8 @@ public:
     std::wstring UiaSeriesValue(int seriesIndex) const;
     D2D1_RECT_F  UiaSeriesBoundsScreen(int seriesIndex) const;
     int          FocusedSeriesIndex() const { return m_focusedSeries; }
-    void         FocusSeries(int seriesIndex);
+    bool         FocusSeries(int seriesIndex);
+    bool         QueryUiaFocusedElement(std::wstring& outName, std::vector<int>& outRuntimeId, bool& outHasFocus);
     bool         IsAlive() const { return m_hwnd != nullptr; }
 
 private:

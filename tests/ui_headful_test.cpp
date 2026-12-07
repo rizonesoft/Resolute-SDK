@@ -357,31 +357,42 @@ TEST_CASE("Chart UIA child SetFocus selects target series and updates focus",
     // messages so UIAutomationCore can re-enter WM_GETOBJECT and GetFocus without
     // deadlocking on the same STA thread.
     struct UiaOutcome {
-        HRESULT      coHr            = E_FAIL;
-        HRESULT      createHr        = E_FAIL;
-        HRESULT      rootHr          = E_FAIL;
-        HRESULT      valPatHr        = E_FAIL;
-        HRESULT      beforeValHr     = E_FAIL;
-        std::wstring beforeVal;
-        HRESULT      walkerHr        = E_FAIL;
-        HRESULT      firstChildHr    = E_FAIL;
-        HRESULT      secondChildHr   = E_FAIL;
-        HRESULT      setFocusHr      = E_FAIL;
-        HRESULT      afterValHr      = E_FAIL;
-        std::wstring afterVal;
-        HRESULT      getFocusedHr       = E_FAIL;
-        std::wstring focusedName;
-        BOOL         firstChildHasFocus = TRUE;
-        BOOL         childHasFocus      = FALSE;
-        HRESULT      compareHr          = E_FAIL;
-        BOOL         sameElement        = FALSE;
-        HWND         fgAfter            = nullptr;
-        HWND         focusAfter         = nullptr;
+        HRESULT          coHr               = E_FAIL;
+        HRESULT          createHr           = E_FAIL;
+        HRESULT          rootHr             = E_FAIL;
+        HRESULT          valPatHr           = E_FAIL;
+        HRESULT          beforeValHr        = E_FAIL;
+        std::wstring     beforeVal;
+        HRESULT          walkerHr           = E_FAIL;
+        HRESULT          firstChildHr       = E_FAIL;
+        HRESULT          secondChildHr      = E_FAIL;
+        HRESULT          secondRidHr        = E_FAIL;
+        std::vector<int> secondChildRid;
+        HRESULT          setFocusHr         = E_FAIL;
+        HRESULT          firstChildFocusHr  = E_FAIL;
+        BOOL             firstChildHasFocus = TRUE;
+        HRESULT          childFocusHr       = E_FAIL;
+        BOOL             childHasFocus      = FALSE;
+        HRESULT          afterValHr         = E_FAIL;
+        std::wstring     afterVal;
+        HRESULT          getFocusedHr       = E_FAIL;
+        std::wstring     focusedName;
+        HRESULT          compareHr          = E_FAIL;
+        BOOL             sameElement        = FALSE;
+        HWND             fgAfter            = nullptr;
+        HWND             focusAfter         = nullptr;
     } out;
 
     const HWND chartHwnd = chart.Handle();
     std::atomic<bool> uiaDone{false};
     std::thread uiaThread([&] {
+        // Declared first so it signals completion only after every COM pointer
+        // and the MTA apartment guard have been destroyed on any exit path.
+        struct SignalDone {
+            std::atomic<bool>& flag;
+            ~SignalDone() { flag = true; }
+        } doneGuard{uiaDone};
+
         using Microsoft::WRL::ComPtr;
         out.coHr = CoInitializeEx(nullptr, COINIT_MULTITHREADED);
         struct ScopedMtaUninit {
@@ -393,22 +404,16 @@ TEST_CASE("Chart UIA child SetFocus selects target series and updates focus",
 
         ComPtr<IUIAutomation> uia;
         out.createHr = CoCreateInstance(CLSID_CUIAutomation, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&uia));
-        if (FAILED(out.createHr) || !uia) {
-            uiaDone = true;
-            return;
-        }
+        if (FAILED(out.createHr) || !uia) return;
+
         ComPtr<IUIAutomationElement> root;
         out.rootHr = uia->ElementFromHandle(chartHwnd, &root);
-        if (FAILED(out.rootHr) || !root) {
-            uiaDone = true;
-            return;
-        }
+        if (FAILED(out.rootHr) || !root) return;
+
         ComPtr<IUIAutomationValuePattern> rootVal;
         out.valPatHr = root->GetCurrentPatternAs(UIA_ValuePatternId, IID_PPV_ARGS(&rootVal));
-        if (FAILED(out.valPatHr) || !rootVal) {
-            uiaDone = true;
-            return;
-        }
+        if (FAILED(out.valPatHr) || !rootVal) return;
+
         BSTR beforeBstr = nullptr;
         out.beforeValHr = rootVal->get_CurrentValue(&beforeBstr);
         if (SUCCEEDED(out.beforeValHr) && beforeBstr) {
@@ -418,31 +423,38 @@ TEST_CASE("Chart UIA child SetFocus selects target series and updates focus",
 
         ComPtr<IUIAutomationTreeWalker> walker;
         out.walkerHr = uia->get_ControlViewWalker(&walker);
-        if (FAILED(out.walkerHr) || !walker) {
-            uiaDone = true;
-            return;
-        }
+        if (FAILED(out.walkerHr) || !walker) return;
+
         ComPtr<IUIAutomationElement> firstChild;
         out.firstChildHr = walker->GetFirstChildElement(root.Get(), &firstChild);
-        if (FAILED(out.firstChildHr) || !firstChild) {
-            uiaDone = true;
-            return;
-        }
+        if (FAILED(out.firstChildHr) || !firstChild) return;
+
         ComPtr<IUIAutomationElement> secondChild;
         out.secondChildHr = walker->GetNextSiblingElement(firstChild.Get(), &secondChild);
-        if (FAILED(out.secondChildHr) || !secondChild) {
-            uiaDone = true;
-            return;
+        if (FAILED(out.secondChildHr) || !secondChild) return;
+
+        SAFEARRAY* ridPsa = nullptr;
+        out.secondRidHr = secondChild->GetRuntimeId(&ridPsa);
+        if (SUCCEEDED(out.secondRidHr) && ridPsa) {
+            LONG lb = 0, ub = -1;
+            if (SUCCEEDED(SafeArrayGetLBound(ridPsa, 1, &lb)) &&
+                SUCCEEDED(SafeArrayGetUBound(ridPsa, 1, &ub))) {
+                for (LONG i = lb; i <= ub; ++i) {
+                    int v = 0;
+                    if (SUCCEEDED(SafeArrayGetElement(ridPsa, &i, &v))) {
+                        out.secondChildRid.push_back(v);
+                    }
+                }
+            }
+            SafeArrayDestroy(ridPsa);
         }
 
         out.setFocusHr = secondChild->SetFocus();
-        if (FAILED(out.setFocusHr)) {
-            uiaDone = true;
-            return;
-        }
-        firstChild->get_CurrentHasKeyboardFocus(&out.firstChildHasFocus);
-        secondChild->get_CurrentHasKeyboardFocus(&out.childHasFocus);
-        out.fgAfter = GetForegroundWindow();
+        if (FAILED(out.setFocusHr)) return;
+
+        out.firstChildFocusHr = firstChild->get_CurrentHasKeyboardFocus(&out.firstChildHasFocus);
+        out.childFocusHr      = secondChild->get_CurrentHasKeyboardFocus(&out.childHasFocus);
+        out.fgAfter           = GetForegroundWindow();
 
         BSTR afterBstr = nullptr;
         out.afterValHr = rootVal->get_CurrentValue(&afterBstr);
@@ -461,7 +473,6 @@ TEST_CASE("Chart UIA child SetFocus selects target series and updates focus",
             }
             out.compareHr = uia->CompareElements(focused.Get(), secondChild.Get(), &out.sameElement);
         }
-        uiaDone = true;
     });
 
     while (!uiaDone.load()) {
@@ -474,6 +485,15 @@ TEST_CASE("Chart UIA child SetFocus selects target series and updates focus",
     }
     uiaThread.join();
     out.focusAfter = GetFocus();
+
+    // Unconditionally verify ChartUiaProvider::GetFocus() returns the exact secondChild
+    // fragment (name, focus flag, and runtime ID) even on a locked desktop where Windows
+    // denies global foreground activation.
+    std::wstring     fragName;
+    std::vector<int> fragRid;
+    bool             fragHasFocus = false;
+    REQUIRE(chart.QueryUiaFocusedElement(fragName, fragRid, fragHasFocus));
+
     RESOLUTE_HEADFUL_CHECK_INPUT();
 
     REQUIRE(SUCCEEDED(out.coHr));
@@ -486,11 +506,19 @@ TEST_CASE("Chart UIA child SetFocus selects target series and updates focus",
     REQUIRE(SUCCEEDED(out.walkerHr));
     REQUIRE(SUCCEEDED(out.firstChildHr));
     REQUIRE(SUCCEEDED(out.secondChildHr));
+    REQUIRE(SUCCEEDED(out.secondRidHr));
+    REQUIRE_FALSE(out.secondChildRid.empty());
     REQUIRE(SUCCEEDED(out.setFocusHr));
     REQUIRE(chart.FocusedSeriesIndex() == 1);
     REQUIRE(out.focusAfter == chartHwnd);
+    REQUIRE(SUCCEEDED(out.firstChildFocusHr));
     REQUIRE(out.firstChildHasFocus == FALSE);
+    REQUIRE(SUCCEEDED(out.childFocusHr));
     REQUIRE(out.childHasFocus == TRUE);
+    REQUIRE(fragName == L"Commit Size (MB)");
+    REQUIRE(fragHasFocus);
+    REQUIRE(fragRid == std::vector<int>{UiaAppendRuntimeId, 2});
+    REQUIRE(out.secondChildRid.back() == 2);
     REQUIRE(SUCCEEDED(out.afterValHr));
     REQUIRE(out.afterVal.find(L"Commit Size") != std::wstring::npos);
     // Global UIA GetFocusedElement queries the OS foreground window; when the desktop
