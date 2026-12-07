@@ -1442,6 +1442,12 @@ _C01_CALL_IDENTIFIERS = {
     "AboutDialog": "private Preferences/About dialog",
 }
 
+_C01_FUNC_DEFINITIONS = {
+    "WriteLog": "private logger definition",
+    "InitLog": "private logger definition",
+    "OpenLogFile": "private logger definition",
+}
+
 _C01_TYPE_DECLARATIONS = {
     ("class", "Logger"): "private logger definition",
     ("struct", "Logger"): "private logger definition",
@@ -1497,12 +1503,135 @@ def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str
     return tokens
 
 
+def _compile_flags_for_source(path: Path, root: Path) -> list[str]:
+    """Extract `-D` and `-I`/`-isystem` flags for `path` from a consumer's
+    `compile_commands.json` when one exists under `root/build/`."""
+    import shlex
+
+    candidates = [
+        root / "build" / "release" / "compile_commands.json",
+        root / "build" / "debug" / "compile_commands.json",
+        root / "compile_commands.json",
+    ]
+    target_norm = _os.path.normcase(str(path.resolve()))
+    for db_path in candidates:
+        if not db_path.is_file():
+            continue
+        try:
+            entries = json.loads(db_path.read_text(encoding="utf-8", errors="replace"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        if not isinstance(entries, list):
+            continue
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            ef = entry.get("file")
+            if not isinstance(ef, str):
+                continue
+            ep = Path(ef)
+            if not ep.is_absolute() and isinstance(entry.get("directory"), str):
+                ep = Path(entry["directory"]) / ep
+            if _os.path.normcase(str(ep.resolve())) != target_norm:
+                continue
+            raw_args = entry.get("arguments")
+            if isinstance(raw_args, list):
+                argv = [str(a) for a in raw_args]
+            elif isinstance(entry.get("command"), str):
+                argv = shlex.split(entry["command"], posix=(sys.platform != "win32"))
+            else:
+                continue
+            flags: list[str] = []
+            i = 0
+            while i < len(argv):
+                a = argv[i]
+                if a in ("-D", "-I", "-isystem") and i + 1 < len(argv):
+                    flags.extend([a, argv[i + 1]])
+                    i += 2
+                    continue
+                if a.startswith(("-D", "-I")):
+                    flags.append(a)
+                i += 1
+            return flags
+    return []
+
+
+def _find_defined_functions_with_clang_ast(
+    path: Path, src_root: Path, root: Path, clang_exe: Path
+) -> list[tuple[str, int]]:
+    """Parse `path` with the pinned Clang C++23 AST dumper (`-fsyntax-only -Xclang -ast-dump=json`)
+    and return `(name, physical_line)` for every `FunctionDecl` defined (having a `CompoundStmt`
+    body) in `path` itself. Handles all C++23 syntax (`noexcept(...)`, `requires`, trailing return
+    types, macro-supplied bodies, and consumer `compile_commands.json` defines) without staging."""
+    creationflags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    cmd = [
+        str(clang_exe),
+        "-x", "c++",
+        "-std=c++23",
+        "-DUNICODE",
+        "-D_UNICODE",
+        "-DWIN32",
+        "-D_WIN32",
+        "-I", str(path.parent),
+        "-I", str(src_root),
+    ]
+    if (src_root / "include").is_dir():
+        cmd.extend(["-I", str(src_root / "include")])
+    cmd.extend(_compile_flags_for_source(path, root))
+    cmd.extend(["-Wno-everything", "-ferror-limit=0", "-fsyntax-only", "-Xclang", "-ast-dump=json", str(path)])
+    proc = subprocess.run(
+        cmd,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+        creationflags=creationflags,
+    )
+    try:
+        ast = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise Refusal(f"C01 Clang AST parser produced invalid JSON for {path}: {exc}") from None
+    if not isinstance(ast, dict) or ast.get("kind") != "TranslationUnitDecl":
+        raise Refusal(f"C01 Clang AST parser returned unexpected root for {path}")
+
+    target_norm = _os.path.normcase(str(path.resolve()))
+    state = [target_norm, 1]
+    defined: list[tuple[str, int]] = []
+
+    def _update_loc(loc_obj) -> None:
+        if not isinstance(loc_obj, dict):
+            return
+        eff = loc_obj.get("expansionLoc") or loc_obj
+        if isinstance(eff, dict):
+            if "file" in eff and isinstance(eff["file"], str):
+                state[0] = _os.path.normcase(_os.path.abspath(eff["file"]))
+            if "line" in eff and isinstance(eff["line"], int):
+                state[1] = eff["line"]
+
+    def _walk(node) -> None:
+        if not isinstance(node, dict):
+            return
+        _update_loc(node.get("loc"))
+        _update_loc((node.get("range") or {}).get("begin"))
+        if node.get("kind") == "FunctionDecl":
+            name = node.get("name")
+            if isinstance(name, str) and state[0] == target_norm:
+                inner = node.get("inner") or []
+                if any(isinstance(c, dict) and c.get("kind") == "CompoundStmt" for c in inner):
+                    defined.append((name, state[1]))
+        for child in node.get("inner") or ():
+            _walk(child)
+
+    _walk(ast)
+    return defined
+
+
 def eval_framework_shell(root: Path, tool, spec, ctx):
     """C01: tool contains no private implementation of framework-owned concerns
     (startup, settings, logging, localization, update, preferences, About, DPI, or theme).
-    Tokenized with the pinned Clang C++23 raw lexer (`-dump-raw-tokens`) so comments,
-    literals, digit separators, and C++23 line-spliced macros are handled identically
-    to the compiler without needing external headers or ad-hoc declaration parsing."""
+    Uses the pinned Clang C++23 raw lexer (`-dump-raw-tokens`) for token/call/type checks
+    and the pinned Clang C++23 AST (`-ast-dump=json`) for free-function definitions."""
     clang_exe = _find_clang_cxx()
     if clang_exe is None:
         raise Refusal("C01 requires pinned clang++ (reskit/llvm-mingw/bin/clang++.exe)")
@@ -1518,6 +1647,7 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
             continue
         tokens = _tokenize_cpp_with_clang(f, clang_exe)
         rel_posix = f.relative_to(root).as_posix()
+        has_func_def_candidate = False
         for idx, (kind, text, lineno) in enumerate(tokens):
             if kind != "raw_identifier":
                 continue
@@ -1531,10 +1661,17 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                 if call_label is not None:
                     hits.append(f"{call_label} at {rel_posix}:{lineno}")
                     continue
+                if text in _C01_FUNC_DEFINITIONS:
+                    has_func_def_candidate = True
             if nxt_kind == "raw_identifier":
                 type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
                     hits.append(f"{type_label} at {rel_posix}:{lineno}")
+        if has_func_def_candidate:
+            for fn_name, fn_line in _find_defined_functions_with_clang_ast(f, src, root, clang_exe):
+                def_label = _C01_FUNC_DEFINITIONS.get(fn_name)
+                if def_label is not None:
+                    hits.append(f"{def_label} at {rel_posix}:{fn_line}")
     if hits:
         return "FAIL", "; ".join(hits[:6])
     return "PASS", "no private framework-concern implementation found"
@@ -2807,17 +2944,52 @@ def self_test() -> int:
         assert v_clean == "PASS", (v_clean, d_clean)
         (tool_src / "literals_clean.cpp").unlink()
 
-        # Private logger class/struct definitions fail at their exact physical line even after blank lines/includes.
-        (tool_src / "priv_logger.cpp").write_text(
-            "\n#include <missing_sys_header.h>\nclass Logger { void flush(); };\n",
+        # Private logger class AND free-function definitions (noexcept, requires-clause, and
+        # header-supplied body macro with consumer compile_commands.json defines) all fail at
+        # their exact physical line via Clang's C++23 AST.
+        for fname, code, want_line in (
+            ("priv_logger.cpp", "\n#include <missing_sys_header.h>\nclass Logger { void flush(); };\n", 3),
+            ("priv_log.cpp", "\n#include <missing_sys_header.h>\nvoid WriteLog(int level) noexcept(true) {}\n", 3),
+            ("priv_log_req.cpp", "template<class T> void WriteLog(T value) requires (sizeof(T) > 0) {}\n", 1),
+        ):
+            p = tool_src / fname
+            p.write_text(code, encoding="utf-8")
+            v_plog, d_plog = eval_framework_shell(tmp, "SampleTool", spec, {})
+            assert v_plog == "FAIL" and "private logger definition" in d_plog and f"{fname}:{want_line}" in d_plog, (
+                fname,
+                v_plog,
+                d_plog,
+            )
+            p.unlink()
+
+        # Header-supplied logger body macro gated by consumer compile_commands.json define (both "..." and <...>).
+        (tool_src / "log_macros.h").write_text(
+            "#ifdef CONSUMER_FEATURE_LOG\n#define LOG_BODY { int done = 1; }\n#endif\n",
             encoding="utf-8",
         )
-        v_plog, d_plog = eval_framework_shell(tmp, "SampleTool", spec, {})
-        assert v_plog == "FAIL" and "private logger definition" in d_plog and "priv_logger.cpp:3" in d_plog, (
-            v_plog,
-            d_plog,
+        hdr_cpp = tool_src / "priv_log_hdr.cpp"
+        (tmp / "compile_commands.json").write_text(
+            json.dumps([{
+                "directory": str(tmp),
+                "file": str(hdr_cpp),
+                "arguments": ["clang++", "-DCONSUMER_FEATURE_LOG", "-c", str(hdr_cpp)],
+            }]),
+            encoding="utf-8",
         )
-        (tool_src / "priv_logger.cpp").unlink()
+        for inc_line in ('#include "log_macros.h"', '#include <log_macros.h>'):
+            hdr_cpp.write_text(
+                f"\n{inc_line}\nvoid WriteLog() LOG_BODY;\nint log_level;\n",
+                encoding="utf-8",
+            )
+            v_hdr, d_hdr = eval_framework_shell(tmp, "SampleTool", spec, {})
+            assert v_hdr == "FAIL" and "private logger definition" in d_hdr and "priv_log_hdr.cpp:3" in d_hdr, (
+                inc_line,
+                v_hdr,
+                d_hdr,
+            )
+            hdr_cpp.unlink()
+        (tmp / "compile_commands.json").unlink()
+        (tool_src / "log_macros.h").unlink()
 
         # Local headers and non-standard .inc includes never abort C01 (no fragile header staging).
         (tool_src / "sdk_wrap.h").write_text("#include <resolute/framework/app.h>\n", encoding="utf-8")
