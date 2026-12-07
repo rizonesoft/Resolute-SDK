@@ -218,9 +218,6 @@ private:
     bool m_sessionHeaderCommitted = false;
     bool m_sessionDiskStartCaptured = false;
     bool m_needsTailRepair = false;
-    std::string m_rejectedTrailingPayload;
-    uint64_t m_rejectedTrailingOffset = 0;
-    std::vector<std::wstring> m_rejectedLines;
     uint64_t m_sessionDiskStartOffset = 0;
     uint64_t m_maxStorageBytes = kDefaultMaxStorageBytes;
     bool m_writeFailed = false;

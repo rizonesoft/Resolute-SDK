@@ -906,6 +906,69 @@ TEST_CASE("Framework logging: partial write rollback, historical-file TryAgain p
         }
         sibA.Close();
         sibB.Close();
+
+        // 2l. Write-ahead marker invariant: prove the 16-byte RLOGTRNC + preWriteSize marker is
+        // ALREADY durably written to <activeLogPath>.lock BEFORE writeBytes executes, so even if
+        // the writer terminates immediately after WriteFile (never running any post-failure code),
+        // sibling B truncates the uncommitted CRLF line on recovery and never publishes it.
+        ScopedTempDir walTmp;
+        rui::fw::SettingsResolution walRes;
+        walRes.ok = true;
+        walRes.mode = rui::fw::SettingsMode::Portable;
+        walRes.dataDir = walTmp.Path();
+        const auto walLog = walTmp.Path() / L"Logs" / L"SampleTool.log";
+        const auto walLock = walTmp.Path() / L"Logs" / L"SampleTool.log.lock";
+        bool captureWalDuringWrite = false;
+        bool walPresentBeforeWrite = false;
+        uint64_t walOffsetBeforeWrite = UINT64_MAX;
+        rui::fw::LogIoHooks walHooksA;
+        walHooksA.nowLocalTime = []() { return FixedTime(14); };
+        walHooksA.writeBytes = [&](HANDLE h, const std::string& bytes, DWORD& err) -> bool {
+            if (captureWalDuringWrite) {
+                captureWalDuringWrite = false;
+                HANDLE rd = CreateFileW(
+                    walLock.c_str(), FILE_READ_DATA | SYNCHRONIZE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+                if (rd != INVALID_HANDLE_VALUE) {
+                    DWORD got = 0;
+                    // Read bytes 0..15 via shared handle? LockFileEx locks byte 0 exclusively,
+                    // so verify file size == 16 (marker written ahead of writeBytes).
+                    LARGE_INTEGER sz{};
+                    if (GetFileSizeEx(rd, &sz) && sz.QuadPart == 16) {
+                        walPresentBeforeWrite = true;
+                        // Bytes 8..15 are unlocked (LockFileEx locks byte 0 length 1), so read offset directly.
+                        LARGE_INTEGER offPos{};
+                        offPos.QuadPart = 8;
+                        uint8_t offBuf[8]{};
+                        if (SetFilePointerEx(rd, offPos, nullptr, FILE_BEGIN) &&
+                            ReadFile(rd, offBuf, 8, &got, nullptr) && got == 8) {
+                            uint64_t v = 0;
+                            for (int i = 0; i < 8; ++i) v |= static_cast<uint64_t>(offBuf[i]) << (i * 8);
+                            walOffsetBeforeWrite = v;
+                        }
+                    }
+                    CloseHandle(rd);
+                }
+            }
+            DWORD written = 0;
+            if (!WriteFile(h, bytes.data(), static_cast<DWORD>(bytes.size()), &written, nullptr)) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
+        rui::fw::Logger walA(MakeTool(), walRes, std::move(walHooksA));
+        REQUIRE(walA.Open());
+        REQUIRE(walA.Write(rui::fw::LogLevel::Information, L"WAL baseline"));
+        const uint64_t walCleanSize = fs::file_size(walLog);
+        captureWalDuringWrite = true;
+        REQUIRE(walA.Write(rui::fw::LogLevel::Success, L"WAL committed"));
+        REQUIRE(walPresentBeforeWrite);
+        REQUIRE(walOffsetBeforeWrite == walCleanSize);
+        // After commit, the WAL marker is cleared back to 0 bytes.
+        REQUIRE(fs::file_size(walLock) == 0);
+        walA.Close();
     }
 
     // 3. A throwing subscriber must NOT leave m_dispatching permanently stuck.

@@ -561,7 +561,7 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
     }
     // Fast shared-read tail check first so a healthy nonempty log can be opened
     // concurrently by multiple loggers without rewriting anything.
-    bool needsRepair = pendingMarkerOffset.has_value() || !m_rejectedTrailingPayload.empty();
+    bool needsRepair = pendingMarkerOffset.has_value();
     if (!needsRepair) {
         HANDLE peekHandle = CreateFileW(
             m_resolution.activeLogPath.c_str(),
@@ -680,32 +680,7 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
                 }
             }
             truncTarget = cleanEnd;
-        } else if (!m_rejectedTrailingPayload.empty() &&
-                   totalBytes == m_rejectedTrailingOffset + m_rejectedTrailingPayload.size()) {
-            // Check whether the file is still at the exact offset + payload written by this
-            // Logger's failed flush; if another writer appended an identically formatted record
-            // later, totalBytes is strictly larger and we never touch that writer's record.
-            const uint64_t checkOff = m_rejectedTrailingOffset;
-            std::string tailBuf(m_rejectedTrailingPayload.size(), '\0');
-            LARGE_INTEGER tailPos{};
-            tailPos.QuadPart = static_cast<LONGLONG>(checkOff);
-            DWORD gotTail = 0;
-            if (!SetFilePointerEx(repairHandle, tailPos, nullptr, FILE_BEGIN) ||
-                !ReadFile(repairHandle, tailBuf.data(), static_cast<DWORD>(tailBuf.size()), &gotTail, nullptr) ||
-                gotTail != tailBuf.size()) {
-                const DWORD readErr = GetLastError();
-                CloseHandle(repairHandle);
-                if (outErr) *outErr = (readErr != ERROR_SUCCESS) ? readErr : ERROR_READ_FAULT;
-                return false;
-            }
-            if (tailBuf == m_rejectedTrailingPayload) {
-                truncTarget = checkOff;
-            }
         }
-        const bool removingRejectedTail =
-            truncTarget.has_value() && !m_rejectedTrailingPayload.empty() &&
-            totalBytes == m_rejectedTrailingOffset + m_rejectedTrailingPayload.size() &&
-            *truncTarget == m_rejectedTrailingOffset;
         if (truncTarget.has_value()) {
             LARGE_INTEGER truncPos{};
             truncPos.QuadPart = static_cast<LONGLONG>(*truncTarget);
@@ -717,17 +692,6 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
                 if (outErr) *outErr = (truncErr != ERROR_SUCCESS) ? truncErr : ERROR_WRITE_FAULT;
                 return false;
             }
-            if (removingRejectedTail) {
-                std::string stripped = m_rejectedTrailingPayload;
-                while (!stripped.empty() && (stripped.back() == '\n' || stripped.back() == '\r')) {
-                    stripped.pop_back();
-                }
-                const std::wstring strippedWide = Utf8ToWide(stripped);
-                auto it = std::find(m_rejectedLines.begin(), m_rejectedLines.end(), strippedWide);
-                if (it != m_rejectedLines.end()) {
-                    m_rejectedLines.erase(it);
-                }
-            }
         }
     }
     if (pendingMarkerOffset.has_value()) {
@@ -738,8 +702,6 @@ bool Logger::VerifyAndRepairTailLocked(DWORD* outErr) {
             return false;
         }
     }
-    m_rejectedTrailingPayload.clear();
-    m_rejectedTrailingOffset = 0;
     CloseHandle(repairHandle);
     DWORD reopenErr = ERROR_SUCCESS;
     HANDLE rh = m_ioHooks.openForAppend
@@ -770,9 +732,6 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
     m_sessionHeaderCommitted = false;
     m_sessionDiskStartOffset = 0;
     m_needsTailRepair = false;
-    m_rejectedTrailingPayload.clear();
-    m_rejectedTrailingOffset = 0;
-    m_rejectedLines.clear();
     (void)ClearPendingTruncateMarkerLocked();
     if (!EnsureOpenLocked()) {
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
@@ -914,7 +873,6 @@ void Logger::ReconcileEntriesFromDiskLocked(uint64_t maxBytes) {
         content.resize(static_cast<size_t>(in.gcount()));
     }
     std::vector<std::wstring> diskLines;
-    std::vector<std::wstring> remainingRejected = m_rejectedLines;
     size_t pos = 0;
     while (pos < content.size()) {
         const size_t eol = content.find('\n', pos);
@@ -925,15 +883,7 @@ void Logger::ReconcileEntriesFromDiskLocked(uint64_t maxBytes) {
         std::string raw = content.substr(pos, eol - pos);
         if (!raw.empty() && raw.back() == '\r') raw.pop_back();
         if (!raw.empty()) {
-            std::wstring wide = Utf8ToWide(raw);
-            auto rejIt = std::find(remainingRejected.begin(), remainingRejected.end(), wide);
-            if (rejIt != remainingRejected.end()) {
-                // Never import a line that this Logger rejected after a failed flush/rollback,
-                // even if another writer appended after it before recovery.
-                remainingRejected.erase(rejIt);
-            } else {
-                diskLines.push_back(std::move(wide));
-            }
+            diskLines.push_back(Utf8ToWide(raw));
         }
         pos = eol + 1;
     }
@@ -996,15 +946,25 @@ bool Logger::WriteSingleLineLocked(
         }
         preWriteSize = *postHdrSize;
     }
+    // Write-ahead durability protocol: persist preWriteSize in the lock sidecar BEFORE writing
+    // a single byte to the active log. If the write fails, flush fails, rollback fails, storage
+    // dies, or the process terminates before commit, the sidecar marker is already durably on
+    // disk so the next opener or writer truncates the uncommitted tail before appending.
+    DWORD walErr = ERROR_SUCCESS;
+    if (!WritePendingTruncateMarkerLocked(preWriteSize, &walErr)) {
+        CloseLocked();
+        RecordWriteFailureLocked(walErr != ERROR_SUCCESS ? walErr : ERROR_WRITE_FAULT, outEvents);
+        return false;
+    }
+
     DWORD writeErr = ERROR_SUCCESS;
     const bool wrote = m_ioHooks.writeBytes ? m_ioHooks.writeBytes(m_handle, payload, writeErr)
                                             : DefaultWriteBytes(m_handle, payload, writeErr);
     if (!wrote) {
-        // Roll back any partial chunk written before failure; if truncation itself fails,
-        // record the authoritative preWriteSize in the lock sidecar so any writer (this
-        // Logger or a sibling) repairs the boundary before appending.
-        if (!RollbackUnflushedWriteLocked(preWriteSize, payload)) {
-            (void)WritePendingTruncateMarkerLocked(preWriteSize);
+        // Attempt immediate rollback; if it succeeds, clear the write-ahead marker. Otherwise
+        // the write-ahead marker stays durably in the lock sidecar for recovery.
+        if (RollbackUnflushedWriteLocked(preWriteSize, payload)) {
+            (void)ClearPendingTruncateMarkerLocked();
         }
         CloseLocked();
         RecordWriteFailureLocked(writeErr, outEvents);
@@ -1016,20 +976,24 @@ bool Logger::WriteSingleLineLocked(
     const bool flushed = m_ioHooks.flushHandle ? m_ioHooks.flushHandle(m_handle, flushErr)
                                                : DefaultFlushHandle(m_handle, flushErr);
     if (!flushed) {
-        // Roll back the unflushed bytes so disk and Entries() never diverge. If rollback
-        // itself fails after a complete CRLF write, persist the authoritative preWriteSize
-        // in the lock sidecar so the next writer (this Logger or any sibling) truncates the
-        // rejected write off disk before appending or reconciling; only fall back to
-        // in-memory rejection tracking if writing the sidecar marker itself fails.
-        if (!RollbackUnflushedWriteLocked(preWriteSize, payload)) {
-            if (!WritePendingTruncateMarkerLocked(preWriteSize)) {
-                m_rejectedTrailingPayload = payload;
-                m_rejectedTrailingOffset = preWriteSize;
-                m_rejectedLines.push_back(formatted);
-            }
+        // Attempt immediate rollback; if it succeeds, clear the write-ahead marker. Otherwise
+        // the write-ahead marker already persisted in the lock sidecar guarantees that any
+        // subsequent writer (this Logger or a sibling) truncates the rejected bytes off disk
+        // before appending or reconciling.
+        if (RollbackUnflushedWriteLocked(preWriteSize, payload)) {
+            (void)ClearPendingTruncateMarkerLocked();
         }
         CloseLocked();
         RecordWriteFailureLocked(flushErr, outEvents);
+        return false;
+    }
+
+    // Commit: clear the write-ahead marker only after FlushFileBuffers succeeded. If clearing
+    // fails, fail closed so disk recovery and Entries() stay consistent.
+    DWORD clearWalErr = ERROR_SUCCESS;
+    if (!ClearPendingTruncateMarkerLocked(&clearWalErr)) {
+        CloseLocked();
+        RecordWriteFailureLocked(clearWalErr != ERROR_SUCCESS ? clearWalErr : ERROR_WRITE_FAULT, outEvents);
         return false;
     }
 
@@ -1445,8 +1409,7 @@ ClearLogResult Logger::ClearLog() {
                 m_sessionHeaderCommitted = false;
                 m_sessionDiskStartOffset = 0;
                 m_needsTailRepair = false;
-                m_rejectedTrailingPayload.clear();
-                m_rejectedLines.clear();
+                (void)ClearPendingTruncateMarkerLocked();
             }
         }
 
