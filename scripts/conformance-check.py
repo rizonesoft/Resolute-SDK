@@ -3026,6 +3026,37 @@ def _split_top_level_call_args(tokens: list[tuple[str, str, int]], open_paren_id
     return _split_top_level_args(tokens, open_paren_idx, "l_paren", "r_paren")
 
 
+def _is_func_body_open_brace(tokens: list[tuple[str, str, int]], brace_idx: int) -> bool:
+    """Return True when tokens[brace_idx] ('{') opens a function/method body (not a control block or initializer)."""
+    j = brace_idx - 1
+    # Skip trailing qualifiers/specifiers between ')' and '{' (const, noexcept, override, final, -> RetType).
+    while j >= 0 and (
+        tokens[j][1] in ("const", "noexcept", "override", "final", "volatile", "mutable")
+        or tokens[j][0] in ("amp", "ampamp")
+    ):
+        j -= 1
+    if j < 0 or tokens[j][0] != "r_paren":
+        return False
+    # Walk back to matching '('.
+    depth = 0
+    open_p = -1
+    while j >= 0:
+        if tokens[j][0] == "r_paren":
+            depth += 1
+        elif tokens[j][0] == "l_paren":
+            depth -= 1
+            if depth == 0:
+                open_p = j
+                break
+        j -= 1
+    if open_p <= 0:
+        return False
+    before_k, before_t, _ = tokens[open_p - 1]
+    if before_k == "raw_identifier" and before_t in ("if", "for", "while", "switch", "catch"):
+        return False
+    return True
+
+
 def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
     """C06: no tool-owned .lng parser or localization loader outside framework/src/localization.cpp."""
     src_rel = spec.get("source_dir")
@@ -3087,29 +3118,36 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                 j -= 1
             return root_ident
 
-        # Single-pass lexical-scope may-taint analysis for .lng paths/handles.
-        lng_scopes: list[dict[str, bool]] = [{}]
+        # Function-scoped monotonic may-taint analysis for .lng paths/handles.
+        # Every function/method body gets its own taint set (discarded at its closing '}'),
+        # while nested blocks/lambdas inside a function share that function's taint set so
+        # multi-declarator (`WIN32_FIND_DATAW first, fd;`) and inner-block updates never lose taint.
+        file_lng_taint: set[str] = set()
+        brace_stack: list[set[str] | None] = []
+        active_func_taint: set[str] | None = None
+
+        def _cur_lng_taint() -> set[str]:
+            return active_func_taint if active_func_taint is not None else file_lng_taint
 
         def _is_lng_tainted(name: str) -> bool:
-            for sc in reversed(lng_scopes):
-                if name in sc:
-                    return sc[name]
-            return False
+            return (active_func_taint is not None and name in active_func_taint) or name in file_lng_taint
 
         def _taint_lng_var(name: str) -> None:
-            for sc in reversed(lng_scopes[1:]):
-                if name in sc:
-                    sc[name] = True
-                    return
-            lng_scopes[-1][name] = True
+            _cur_lng_taint().add(name)
 
         for idx, (kind, text, lineno) in enumerate(tokens):
             if kind == "l_brace":
-                lng_scopes.append({})
+                if active_func_taint is None and _is_func_body_open_brace(tokens, idx):
+                    active_func_taint = set()
+                    brace_stack.append(active_func_taint)
+                else:
+                    brace_stack.append(None)
                 continue
             if kind == "r_brace":
-                if len(lng_scopes) > 1:
-                    lng_scopes.pop()
+                if brace_stack:
+                    popped = brace_stack.pop()
+                    if popped is not None:
+                        active_func_taint = None
                 continue
             # Track variables compared against a .lng literal (e.g., `entry.path().extension() == L".lng"`).
             if kind in ("equalequal", "exclaimequal"):
@@ -3206,7 +3244,6 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                 "goto", "delete", "throw", "co_return", "co_yield", "case",
             )
             if nxt_k == "equal":
-                tainted = False
                 j = idx + 2
                 while j < len(tokens) and tokens[j][0] != "semi":
                     tk, tx, _ = tokens[j]
@@ -3215,16 +3252,11 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                         and (j == idx + 2 or tokens[j - 1][0] not in ("period", "arrow", "coloncolon"))
                         and _is_lng_tainted(tx)
                     ):
-                        tainted = True
+                        _taint_lng_var(text)
                         break
                     j += 1
-                if is_decl:
-                    lng_scopes[-1][text] = tainted
-                elif tainted:
-                    _taint_lng_var(text)
             elif nxt_k in ("l_paren", "l_brace") and is_decl:
                 close_k = "r_paren" if nxt_k == "l_paren" else "r_brace"
-                tainted = False
                 depth = 0
                 for j in range(idx + 1, len(tokens)):
                     tk, tx, _ = tokens[j]
@@ -3242,11 +3274,8 @@ def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
                             and _is_lng_tainted(tx)
                         )
                     ):
-                        tainted = True
+                        _taint_lng_var(text)
                         break
-                lng_scopes[-1][text] = tainted
-            elif nxt_k in ("semi", "comma") and is_decl:
-                lng_scopes[-1][text] = False
 
     if not scanned:
         return ("FAIL", f"no C/C++ source files found under {src_rel}")
@@ -3311,13 +3340,21 @@ def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
                     return (ax, aln)
             return None
 
-        # Track variables carrying raw user-visible text in lexical brace scopes with transitive propagation.
-        scopes: list[dict[str, str]] = [{}]
+        # Function-scoped monotonic may-taint analysis for raw user-visible string literals.
+        # Every function/method body gets its own taint map (discarded at its closing '}'),
+        # while nested blocks/lambdas inside a function share that function's taint map.
+        file_c07_taint: dict[str, str] = {}
+        c07_brace_stack: list[dict[str, str] | None] = []
+        active_c07_func_taint: dict[str, str] | None = None
+
+        def _cur_c07_taint() -> dict[str, str]:
+            return active_c07_func_taint if active_c07_func_taint is not None else file_c07_taint
 
         def _lookup_taint(name: str) -> str | None:
-            for sc in reversed(scopes):
-                if name in sc:
-                    return sc[name] or None
+            if active_c07_func_taint is not None and name in active_c07_func_taint:
+                return active_c07_func_taint[name] or None
+            if name in file_c07_taint:
+                return file_c07_taint[name] or None
             return None
 
         def _find_tainted_var(expr_tokens: list[tuple[str, str, int]]) -> tuple[str, str, int] | None:
@@ -3370,11 +3407,17 @@ def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
 
         for idx, (kind, text, lineno) in enumerate(tokens):
             if kind == "l_brace":
-                scopes.append({})
+                if active_c07_func_taint is None and _is_func_body_open_brace(tokens, idx):
+                    active_c07_func_taint = {}
+                    c07_brace_stack.append(active_c07_func_taint)
+                else:
+                    c07_brace_stack.append(None)
                 continue
             if kind == "r_brace":
-                if len(scopes) > 1:
-                    scopes.pop()
+                if c07_brace_stack:
+                    popped = c07_brace_stack.pop()
+                    if popped is not None:
+                        active_c07_func_taint = None
                 continue
             if kind != "raw_identifier":
                 continue
@@ -3413,20 +3456,10 @@ def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
                     thit = _find_tainted_var(rhs)
                     if thit is not None:
                         taint_val = thit[1]
-                if is_decl:
-                    scopes[-1][text] = taint_val or ""
-                elif taint_val is not None:
-                    # Conservative may-taint: bare assignment propagates taint to the enclosing
-                    # binding and never clears existing taint (including unbraced `if (...) x = ...;`).
-                    target_scope = None
-                    for sc in reversed(scopes[1:]):
-                        if text in sc:
-                            target_scope = sc
-                            break
-                    if target_scope is None:
-                        scopes[-1][text] = taint_val
-                    else:
-                        target_scope[text] = taint_val
+                if taint_val is not None:
+                    _cur_c07_taint()[text] = taint_val
+                elif is_decl and text not in _cur_c07_taint():
+                    _cur_c07_taint()[text] = ""
             elif nxt_k in ("l_paren", "l_brace") and is_decl:
                 close_k = "r_paren" if nxt_k == "l_paren" else "r_brace"
                 init_toks: list[tuple[str, str, int]] = []
@@ -3434,15 +3467,13 @@ def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
                     init_toks.extend(a)
                 hit = _find_unlocalized_literal(init_toks)
                 if hit is not None:
-                    scopes[-1][text] = hit[0]
+                    _cur_c07_taint()[text] = hit[0]
                 else:
                     thit = _find_tainted_var(init_toks)
                     if thit is not None:
-                        scopes[-1][text] = thit[1]
-                    else:
-                        scopes[-1][text] = ""
-            elif nxt_k in ("semi", "comma") and is_decl:
-                scopes[-1][text] = ""
+                        _cur_c07_taint()[text] = thit[1]
+                    elif text not in _cur_c07_taint():
+                        _cur_c07_taint()[text] = ""
 
     if not scanned:
         return ("FAIL", f"no C/C++ source files found under {src_rel}")
@@ -5816,7 +5847,8 @@ def self_test() -> int:
                 '#include <fstream>\n'
                 '#include <windows.h>\n'
                 'void scanEx(bool ready) {\n'
-                '    WIN32_FIND_DATAW fd;\n'
+                '    WIN32_FIND_DATAW first, fd;\n'
+                '    (void)first;\n'
                 '    if (ready) {\n'
                 '        HANDLE h = FindFirstFileExW(L"Language\\\\*.lng", FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, 0);\n'
                 '        if (h == INVALID_HANDLE_VALUE) return;\n'
