@@ -2592,10 +2592,10 @@ def _parse_c05_action_counts(
       pre active, and all lines after that prefix across `.1.log` and active `.log` belong to this run)."""
     if not log_path.is_file():
         return None, f"log file does not exist: {log_path}"
-    if not fresh_run_dir and pre_run_active_lines is None:
+    if not fresh_run_dir and (pre_run_active_lines is None or pre_run_rotated_lines is None):
         return None, (
             "logging_actions must declare either fresh_run_dir=true (isolated empty run directory) "
-            "or pre_run_active_lines (exact pre-run active log baseline) to isolate current-run records"
+            "or both pre_run_active_lines and pre_run_rotated_lines to isolate current-run records"
         )
     stem = log_path.stem
     rotated_re = re.compile(rf"^{re.escape(stem)}\.(\d+)\.log$", re.IGNORECASE)
@@ -2627,9 +2627,9 @@ def _parse_c05_action_counts(
             run_lines.extend(rl)
         run_lines.extend(active_lines)
     else:
-        assert pre_run_active_lines is not None
+        assert pre_run_active_lines is not None and pre_run_rotated_lines is not None
         pre_active = [ln.strip() for ln in pre_run_active_lines if ln.strip()]
-        pre_rotated = [ln.strip() for ln in (pre_run_rotated_lines or []) if ln.strip()]
+        pre_rotated = [ln.strip() for ln in pre_run_rotated_lines if ln.strip()]
         post_rotated_flat: list[str] = []
         for rl in rotated_lines_list:
             post_rotated_flat.extend(rl)
@@ -2642,7 +2642,8 @@ def _parse_c05_action_counts(
             run_lines = active_lines[len(pre_active):]
         # Case 2: one rotation replaced `<stem>.1.log` with the former active log (pre_active is its prefix).
         elif (
-            len(rotated_lines_list) == 1
+            post_rotated_flat != pre_rotated
+            and len(rotated_lines_list) == 1
             and len(rotated_lines_list[0]) >= len(pre_active)
             and rotated_lines_list[0][:len(pre_active)] == pre_active
         ):
@@ -4788,6 +4789,39 @@ def self_test() -> int:
             tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, same_sec_res
         )
         assert v5_same_sec_ok == "PASS", (v5_same_sec_ok, d5_same_sec_ok)
+
+        # Empty active baseline + pre-existing .1.log archive: omitting pre_run_rotated_lines MUST FAIL,
+        # and supplying pre_run_rotated_lines prevents yesterday's archive from certifying an omitted action.
+        rot_file.write_text(old_archive_line + "\n", encoding="utf-8")
+        log_file.write_text('2026-12-07 09:15:03 : Routine heartbeat without action\n', encoding="utf-8")
+        omit_rot_res = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "pre_run_active_lines": [],
+                    "driven_actions": [{"action": "scan", "target": r"C:\Program Files\App"}],
+                }
+            }
+        }
+        v5_omit_rot, d5_omit_rot = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, omit_rot_res
+        )
+        assert v5_omit_rot == "FAIL" and "pre_run_rotated_lines" in d5_omit_rot, (v5_omit_rot, d5_omit_rot)
+
+        with_rot_res = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "pre_run_active_lines": [],
+                    "pre_run_rotated_lines": [old_archive_line],
+                    "driven_actions": [{"action": "scan", "target": r"C:\Program Files\App"}],
+                }
+            }
+        }
+        v5_with_rot, d5_with_rot = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool"}, with_rot_res
+        )
+        assert v5_with_rot == "FAIL" and "expected 1, found 0" in d5_with_rot, (v5_with_rot, d5_with_rot)
 
         # Missing first action with active log still present (no rotated sibling) -> FAIL.
         rot_file.unlink()
