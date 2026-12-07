@@ -177,6 +177,49 @@ bool Application::DefaultInitLogging() {
     return true;
 }
 
+bool Application::DefaultResolveLanguage() {
+    std::filesystem::path toolLangDir = m_hooks.languageDirOverride;
+    if (toolLangDir.empty()) {
+        const std::filesystem::path baseDir =
+            !m_paths.executableDir.empty() ? m_paths.executableDir : m_paths.workingDir;
+        const std::filesystem::path toolSubDir = baseDir / L"Language" / m_descriptor.shortName;
+        std::error_code ec;
+        if (std::filesystem::is_directory(toolSubDir, ec) && !ec) {
+            toolLangDir = toolSubDir;
+        } else {
+            toolLangDir = baseDir / L"Language";
+        }
+    }
+    std::filesystem::path commonLangDir = m_hooks.commonLanguageDirOverride;
+    if (commonLangDir.empty()) {
+        const std::filesystem::path baseDir =
+            !m_paths.executableDir.empty() ? m_paths.executableDir : m_paths.workingDir;
+        const std::filesystem::path rebarDir = baseDir / L"Language" / L"ReBar";
+        std::error_code ec;
+        if (std::filesystem::is_directory(rebarDir, ec) && !ec) {
+            commonLangDir = rebarDir;
+        }
+    }
+
+    m_localization = std::make_unique<Localization>(
+        m_descriptor,
+        std::move(toolLangDir),
+        std::move(commonLangDir),
+        m_hooks.toolBuiltinEnglish,
+        m_logger.get(),
+        m_hooks.localizationIoHooks);
+
+    std::wstring savedLang;
+    if (m_settings) {
+        savedLang = m_settings->GetString(m_settings->DefaultSection(), L"Language", L"");
+    }
+    (void)m_localization->LoadFromSettings(savedLang);
+    if (m_logger && !m_hooks.logPrefixLookup) {
+        m_logger->SetPrefixLookup(m_localization->MakeLogPrefixLookup());
+    }
+    return true;
+}
+
 PersistResult Application::DefaultPersistConfiguration() {
     if (!m_settings) {
         return PersistResult{PersistStatus::Ok, {}};
@@ -407,7 +450,7 @@ int Application::Run() {
     RecordStep(LifecycleStep::ResolveLanguage);
     const bool langOk = m_hooks.resolveLanguage
                             ? m_hooks.resolveLanguage(m_descriptor, m_paths)
-                            : true;
+                            : DefaultResolveLanguage();
     if (!langOk) {
         PerformShutdown(ShutdownReason::ForcedClose);
         return 1;

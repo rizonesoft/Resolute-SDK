@@ -1,5 +1,6 @@
 #pragma once
 
+#include <resolute/framework/localization.h>
 #include <resolute/framework/logging.h>
 #include <resolute/framework/settings.h>
 #include <resolute/framework/tool_descriptor.h>
@@ -87,6 +88,12 @@ struct AppHooks {
     LogPrefixLookup logPrefixLookup;
     // Delivered immediately after InitLogging succeeds (explicit s3 logging handoff).
     std::function<void(const std::wstring&)> onStartupLog;
+    // Shared localization hooks and overrides (D05 T01 s4). Used automatically by Application
+    // when resolveLanguage is not overridden.
+    LocalizationIoHooks localizationIoHooks;
+    std::filesystem::path languageDirOverride;
+    std::filesystem::path commonLanguageDirOverride;
+    StringTable toolBuiltinEnglish;
 };
 
 class Application {
@@ -140,6 +147,8 @@ public:
     [[nodiscard]] const Settings* AppSettings() const noexcept { return m_settings.get(); }
     [[nodiscard]] Logger* AppLogger() noexcept { return m_logger.get(); }
     [[nodiscard]] const Logger* AppLogger() const noexcept { return m_logger.get(); }
+    [[nodiscard]] Localization* AppLocalization() noexcept { return m_localization.get(); }
+    [[nodiscard]] const Localization* AppLocalization() const noexcept { return m_localization.get(); }
     [[nodiscard]] const PriorityState& StartupPriorityState() const noexcept { return m_priorityState; }
     [[nodiscard]] const MemoryTrimConfig& CurrentMemoryTrimConfig() const noexcept { return m_memoryTrimConfig; }
     [[nodiscard]] bool IsMemoryTrimTimerActive() const noexcept { return m_memoryTrimTimerActive; }
@@ -151,6 +160,7 @@ private:
     bool DefaultResolveWorkingDirs(AppPaths& paths) const;
     bool DefaultLoadConfiguration();
     bool DefaultInitLogging();
+    bool DefaultResolveLanguage();
     PersistResult DefaultPersistConfiguration();
     void StartMemoryTrimTimer();
     void EnsureLogWorkerLocked();
@@ -165,6 +175,7 @@ private:
     AppPaths m_paths;
     std::unique_ptr<Settings> m_settings;
     std::unique_ptr<Logger> m_logger;
+    std::unique_ptr<Localization> m_localization;
     std::mutex m_logQueueMutex;
     std::condition_variable m_logQueueCv;
     std::deque<std::function<void()>> m_logTasks;

@@ -172,6 +172,7 @@ public:
     // Subscription management for the per-tool log surface (D05 T02 s1).
     size_t Subscribe(LogSubscriber subscriber);
     void Unsubscribe(size_t token);
+    void SetPrefixLookup(LogPrefixLookup lookup);
 
     [[nodiscard]] const LogDirectoryResolution& Resolution() const noexcept { return m_resolution; }
     [[nodiscard]] const std::filesystem::path& ActiveLogPath() const noexcept { return m_resolution.activeLogPath; }

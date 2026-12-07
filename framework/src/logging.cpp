@@ -1683,6 +1683,11 @@ void Logger::Unsubscribe(size_t token) {
         m_subscribers.end());
 }
 
+void Logger::SetPrefixLookup(LogPrefixLookup lookup) {
+    std::lock_guard<std::mutex> lock(m_mutex);
+    m_prefixLookup = std::move(lookup);
+}
+
 bool Logger::IsEnabled() const {
     std::lock_guard<std::mutex> lock(m_mutex);
     return m_enabled;

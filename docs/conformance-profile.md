@@ -36,8 +36,8 @@ Every tool in the suite, ported or new.
 | C03 | universal | readback | Settings are stored in an `.ini` written by the shared writer, and every value a surface shows is read back from what was written. | Write a value, restart the tool, read it back: it survives and matches. | D05 T01 §2 |
 | C04 | universal | absent | The tool defines no log writer of its own. | No file-append or log-format call exists outside the framework's logging source. | D05 T01 §3 |
 | C05 | universal | count | Every action the tool takes on the user's system produces exactly one log line. | Drive a known number of actions and count the lines: the counts reconcile. | D05 T01 §3 |
-| C06 | universal | absent | The tool defines no localization loader of its own. | No pack parsing exists outside the framework's localization source. | D01 T01 §4 |
-| C07 | universal | search | Every string that reaches a surface resolves through a language pack. | A search of the tool's own source finds no user-visible string literal. | D01 T01 §4 |
+| C06 | universal | absent | The tool defines no localization loader of its own. | No pack parsing exists outside the framework's localization source. | D05 T01 §4 |
+| C07 | universal | search | Every string that reaches a surface resolves through a language pack. | A search of the tool's own source finds no user-visible string literal. | D05 T01 §4 |
 | C08 | universal | exists | The tool ships a language pack, and every pack file name follows the naming convention exactly, including the region casing. | The pack directory exists and is non-empty, and every file name matches the convention. | D08 T01 §3 |
 | C09 | universal | exists | The tool ships its own documentation set. | The tool's documentation directory exists and is non-empty. | D08 T01 §1 |
 | C10 | universal | exists | The tool declares an update short name, and the release produces the matching update file for it. | The short name is declared in the descriptor and the update file is produced by the release run. | D06 T01 §5 |

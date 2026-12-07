@@ -2971,12 +2971,226 @@ def eval_logging_action_count(root: Path, tool: str, spec: dict, result: dict) -
         shutil.rmtree(tmp_run, ignore_errors=True)
 
 
+_C06_PACK_OPEN_IDENTIFIERS = {
+    "CreateFileW", "CreateFileA", "CreateFile2",
+    "fopen", "_wfopen", "fopen_s", "_wfopen_s",
+    "ifstream", "wifstream", "fstream", "wfstream",
+    "GetPrivateProfileStringW", "GetPrivateProfileStringA",
+    "GetPrivateProfileSectionW", "GetPrivateProfileSectionA",
+}
+
+_C06_PRIVATE_LOADER_RE = re.compile(
+    r"^(?:Load|Parse|Read)(?:Language|Lang|Lng|Locale)(?:Pack|File|Strings)?$"
+    r"|^(?:Language|Localization|Lng)Pack(?:Loader|Parser|Reader)$",
+    re.IGNORECASE,
+)
+
+_C07_SURFACE_TEXT_SINKS = {
+    "SetWindowTextW", "SetWindowTextA",
+    "MessageBoxW", "MessageBoxA", "MessageBoxExW", "MessageBoxExA",
+    "AppendMenuW", "AppendMenuA", "ModifyMenuW", "ModifyMenuA",
+    "DrawTextW", "DrawTextA", "TextOutW", "TextOutA",
+    "SetTitle", "SetLabel", "SetText", "SetTooltip", "SetStatusText",
+    "SetHeaderTitle", "SetButtonText", "ShowMessage", "ShowNotice",
+}
+
+
+def _split_top_level_call_args(tokens: list[tuple[str, str, int]], open_paren_idx: int) -> list[list[tuple[str, str, int]]]:
+    args: list[list[tuple[str, str, int]]] = []
+    cur: list[tuple[str, str, int]] = []
+    depth = 0
+    for j in range(open_paren_idx, len(tokens)):
+        tk, tx, ln = tokens[j]
+        if tk == "l_paren":
+            depth += 1
+            if depth == 1:
+                continue
+        elif tk == "r_paren":
+            depth -= 1
+            if depth == 0:
+                if cur:
+                    args.append(cur)
+                break
+        elif tk == "comma" and depth == 1:
+            args.append(cur)
+            cur = []
+            continue
+        if depth >= 1:
+            cur.append((tk, tx, ln))
+    return args
+
+
+def eval_l10n_absent(root: Path, tool: str, spec: dict, cfg: dict):
+    """C06: no tool-owned .lng parser or localization loader outside framework/src/localization.cpp."""
+    src_rel = spec.get("source_dir")
+    if not src_rel:
+        return ("FAIL", f"{tool} conformance entry has no source_dir for C06")
+    src = (root / src_rel).resolve()
+    if not src.exists():
+        return ("FAIL", f"{src_rel} does not exist")
+    clang_exe = _find_clang_cxx()
+    if clang_exe is None:
+        return ("FAIL", "pinned llvm-mingw clang++.exe not found for C06")
+
+    c_suffixes = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
+    scanned: list[Path] = []
+    findings: list[str] = []
+
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
+        rel_parts = f.relative_to(root).parts
+        if "build" in rel_parts or (rel_parts and rel_parts[0] == "sdk"):
+            continue
+        if f.suffix.lower() not in c_suffixes:
+            continue
+        scanned.append(f)
+        tokens = _tokenize_cpp_with_clang(f, clang_exe, keep_strings=True)
+        rel_posix = f.relative_to(root).as_posix()
+
+        def _is_lng_literal(tk: str, tx: str) -> bool:
+            if not tk.endswith("string_literal"):
+                return False
+            low = tx.lower()
+            return ".lng" in low and "*.lng" not in low
+
+        lng_vars: set[str] = set()
+        for idx, (kind, text, _) in enumerate(tokens):
+            if kind != "raw_identifier":
+                continue
+            nxt_k = tokens[idx + 1][0] if idx + 1 < len(tokens) else ""
+            if nxt_k == "equal":
+                j = idx + 2
+                while j < len(tokens) and tokens[j][0] != "semi":
+                    if _is_lng_literal(tokens[j][0], tokens[j][1]):
+                        lng_vars.add(text)
+                        break
+                    j += 1
+            elif nxt_k in ("l_paren", "l_brace"):
+                close_k = "r_paren" if nxt_k == "l_paren" else "r_brace"
+                depth = 0
+                for j in range(idx + 1, len(tokens)):
+                    tk, tx, _ = tokens[j]
+                    if tk == nxt_k:
+                        depth += 1
+                    elif tk == close_k:
+                        depth -= 1
+                        if depth == 0:
+                            break
+                    elif depth >= 1 and _is_lng_literal(tk, tx):
+                        lng_vars.add(text)
+                        break
+
+        for idx, (kind, text, lineno) in enumerate(tokens):
+            if kind != "raw_identifier":
+                continue
+            nxt_k = tokens[idx + 1][0] if idx + 1 < len(tokens) else ""
+            if _C06_PRIVATE_LOADER_RE.match(text):
+                # Flag private localization loader definitions (function or class/struct).
+                prev_k = tokens[idx - 1][0] if idx > 0 else ""
+                prev_t = tokens[idx - 1][1] if idx > 0 else ""
+                if prev_k == "raw_identifier" and prev_t in ("class", "struct"):
+                    findings.append(f"{rel_posix}:{lineno} defines private localization type '{text}'")
+                elif nxt_k == "l_paren":
+                    # Check if followed by '{' after matching ')' (function definition).
+                    depth = 0
+                    end_p = -1
+                    for j in range(idx + 1, len(tokens)):
+                        if tokens[j][0] == "l_paren":
+                            depth += 1
+                        elif tokens[j][0] == "r_paren":
+                            depth -= 1
+                            if depth == 0:
+                                end_p = j
+                                break
+                    if end_p != -1:
+                        k_after = end_p + 1
+                        while k_after < len(tokens) and tokens[k_after][1] in ("const", "noexcept", "override"):
+                            k_after += 1
+                        if k_after < len(tokens) and tokens[k_after][0] == "l_brace":
+                            findings.append(f"{rel_posix}:{lineno} defines private localization loader '{text}()'")
+            if text in _C06_PACK_OPEN_IDENTIFIERS:
+                arg_toks: list[tuple[str, str, int]] = []
+                if nxt_k == "l_paren":
+                    for a in _split_top_level_call_args(tokens, idx + 1):
+                        arg_toks.extend(a)
+                elif text in ("ifstream", "wifstream", "fstream", "wfstream") and nxt_k == "raw_identifier":
+                    k2 = tokens[idx + 2][0] if idx + 2 < len(tokens) else ""
+                    if k2 == "l_paren":
+                        for a in _split_top_level_call_args(tokens, idx + 2):
+                            arg_toks.extend(a)
+                if any(_is_lng_literal(ak, ax) or (ak == "raw_identifier" and ax in lng_vars) for ak, ax, _ in arg_toks):
+                    findings.append(f"{rel_posix}:{lineno} opens .lng pack directly via {text}")
+
+    if not scanned:
+        return ("FAIL", f"no C/C++ source files found under {src_rel}")
+    if findings:
+        return ("FAIL", "; ".join(findings[:5]))
+    return ("PASS", f"no private localization loader or .lng parsing found across {len(scanned)} file(s)")
+
+
+def eval_l10n_surface_strings(root: Path, tool: str, spec: dict, cfg: dict):
+    """C07: no raw user-visible string literal passed directly to UI surface text sinks."""
+    src_rel = spec.get("source_dir")
+    if not src_rel:
+        return ("FAIL", f"{tool} conformance entry has no source_dir for C07")
+    src = (root / src_rel).resolve()
+    if not src.exists():
+        return ("FAIL", f"{src_rel} does not exist")
+    clang_exe = _find_clang_cxx()
+    if clang_exe is None:
+        return ("FAIL", "pinned llvm-mingw clang++.exe not found for C07")
+
+    c_suffixes = {".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx"}
+    scanned: list[Path] = []
+    findings: list[str] = []
+
+    for f in sorted(p for p in src.rglob("*") if p.is_file()):
+        rel_parts = f.relative_to(root).parts
+        if "build" in rel_parts or (rel_parts and rel_parts[0] == "sdk"):
+            continue
+        if f.suffix.lower() not in c_suffixes:
+            continue
+        scanned.append(f)
+        tokens = _tokenize_cpp_with_clang(f, clang_exe, keep_strings=True)
+        rel_posix = f.relative_to(root).as_posix()
+
+        for idx, (kind, text, lineno) in enumerate(tokens):
+            if kind != "raw_identifier" or text not in _C07_SURFACE_TEXT_SINKS:
+                continue
+            if idx + 1 >= len(tokens) or tokens[idx + 1][0] != "l_paren":
+                continue
+            args = _split_top_level_call_args(tokens, idx + 1)
+            for arg in args:
+                # Only inspect top-level tokens of the argument (not arguments inside nested calls
+                # like loc.Get(L"Section", L"Key")).
+                nested = 0
+                for ak, ax, aln in arg:
+                    if ak == "l_paren":
+                        nested += 1
+                    elif ak == "r_paren":
+                        nested -= 1
+                    elif nested == 0 and ak.endswith("string_literal"):
+                        # Strip prefix (L, u8, u, U) and outer quotes.
+                        q = ax.find('"')
+                        inner = ax[q + 1 : -1] if q != -1 and ax.endswith('"') else ""
+                        if any(ch.isalpha() for ch in inner):
+                            findings.append(f"{rel_posix}:{aln} passes raw literal {ax} to {text}()")
+                            break
+
+    if not scanned:
+        return ("FAIL", f"no C/C++ source files found under {src_rel}")
+    if findings:
+        return ("FAIL", "; ".join(findings[:5]))
+    return ("PASS", f"no raw user-visible string literal passed to UI surface sinks across {len(scanned)} file(s)")
+
+
 EVALUATORS = {
     "C01": eval_framework_shell,
     "C02": eval_settings_absent,
     "C03": eval_settings_readback,
     "C04": eval_logging_absent,
     "C05": eval_logging_action_count,
+    "C06": eval_l10n_absent,
+    "C07": eval_l10n_surface_strings,
     "C22": eval_generated_values,
     "C23": eval_layout,
     "C24": eval_build_clean,
@@ -5295,6 +5509,55 @@ def self_test() -> int:
 
     for d in scratch:
         shutil.rmtree(d, ignore_errors=True)
+    # 31. C06 (no private localization loader) and C07 (no raw UI surface string literals).
+    cases += 1
+    try:
+        tmp_l10n = Path(tempfile.mkdtemp(prefix="conformance_c06_c07_"))
+        try:
+            good_dir = tmp_l10n / "extensions" / "GoodL10n"
+            good_dir.mkdir(parents=True)
+            (good_dir / "main.cpp").write_text(
+                '#include <windows.h>\n'
+                'struct Loc { const wchar_t* Get(const wchar_t*, const wchar_t*) { return L""; } };\n'
+                'void update(HWND hwnd, Loc& loc) {\n'
+                '    SetWindowTextW(hwnd, loc.Get(L"Main", L"Title"));\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            v6_ok, d6_ok = eval_l10n_absent(tmp_l10n, "GoodL10n", {"source_dir": "extensions/GoodL10n"}, {})
+            v7_ok, d7_ok = eval_l10n_surface_strings(tmp_l10n, "GoodL10n", {"source_dir": "extensions/GoodL10n"}, {})
+            assert v6_ok == "PASS", (v6_ok, d6_ok)
+            assert v7_ok == "PASS", (v7_ok, d7_ok)
+
+            bad6_dir = tmp_l10n / "extensions" / "BadC06"
+            bad6_dir.mkdir(parents=True)
+            (bad6_dir / "loader.cpp").write_text(
+                '#include <fstream>\n'
+                'void run() {\n'
+                '    const char* p = "Language/de.lng";\n'
+                '    std::ifstream in(p);\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            v6_bad, d6_bad = eval_l10n_absent(tmp_l10n, "BadC06", {"source_dir": "extensions/BadC06"}, {})
+            assert v6_bad == "FAIL" and ".lng" in d6_bad, (v6_bad, d6_bad)
+
+            bad7_dir = tmp_l10n / "extensions" / "BadC07"
+            bad7_dir.mkdir(parents=True)
+            (bad7_dir / "ui.cpp").write_text(
+                '#include <windows.h>\n'
+                'void show(HWND hwnd) {\n'
+                '    SetWindowTextW(hwnd, L"Hardcoded English Title");\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            v7_bad, d7_bad = eval_l10n_surface_strings(tmp_l10n, "BadC07", {"source_dir": "extensions/BadC07"}, {})
+            assert v7_bad == "FAIL" and "Hardcoded English Title" in d7_bad, (v7_bad, d7_bad)
+        finally:
+            shutil.rmtree(tmp_l10n, ignore_errors=True)
+    except Exception as exc:
+        failures.append(f"31 (C06/C07 l10n evaluators): {exc}")
+
     if failures:
         for f in failures:
             print(f"conformance-check self-test FAIL: {f}")
