@@ -1432,9 +1432,6 @@ _C01_CALL_IDENTIFIERS = {
     "GetPrivateProfileInt": "private settings I/O",
     "GetPrivateProfileIntA": "private settings I/O",
     "GetPrivateProfileIntW": "private settings I/O",
-    "WriteLog": "private logger definition",
-    "InitLog": "private logger definition",
-    "OpenLogFile": "private logger definition",
     "LoadLanguagePack": "private localization loader",
     "ParseLngFile": "private localization loader",
     "CheckForUpdates": "private updater implementation",
@@ -1443,6 +1440,12 @@ _C01_CALL_IDENTIFIERS = {
     "PreferencesDialog": "private Preferences/About dialog",
     "ShowAboutDialog": "private Preferences/About dialog",
     "AboutDialog": "private Preferences/About dialog",
+}
+
+_C01_FUNC_DEFINITIONS = {
+    "WriteLog": "private logger definition",
+    "InitLog": "private logger definition",
+    "OpenLogFile": "private logger definition",
 }
 
 _C01_TYPE_DECLARATIONS = {
@@ -1465,10 +1468,7 @@ _CLANG_RAW_TOKEN_RE = re.compile(
 
 def _find_clang_cxx() -> Path | None:
     pinned = SDK_ROOT / "reskit" / "llvm-mingw" / "bin" / ("clang++.exe" if sys.platform == "win32" else "clang++")
-    if pinned.is_file():
-        return pinned
-    found = shutil.which("clang++")
-    return Path(found) if found else None
+    return pinned if pinned.is_file() else None
 
 
 def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str, int]]:
@@ -1488,14 +1488,18 @@ def _tokenize_cpp_with_clang(path: Path, clang_exe: Path) -> list[tuple[str, str
     if proc.returncode != 0:
         raise Refusal(f"C01 Clang lexer failed on {path} (exit {proc.returncode})")
     tokens: list[tuple[str, str, int]] = []
+    parsed_records = 0
     for line in proc.stderr.splitlines():
         m = _CLANG_RAW_TOKEN_RE.match(line)
         if not m:
             continue
+        parsed_records += 1
         kind = m.group("kind")
         if kind in ("unknown", "comment", "eof") or kind.endswith("_literal") or kind.endswith("_constant"):
             continue
         tokens.append((kind, m.group("text"), int(m.group("line"))))
+    if parsed_records == 0 and path.stat().st_size > 0:
+        raise Refusal(f"C01 Clang lexer produced no recognized token records for non-empty file {path}")
     return tokens
 
 
@@ -1527,11 +1531,17 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                 hits.append(f"{bare_label} at {rel_posix}:{lineno}")
                 continue
             nxt_kind, nxt_text, _ = tokens[idx + 1] if idx + 1 < len(tokens) else ("", "", 0)
+            prev_kind, prev_text, _ = tokens[idx - 1] if idx > 0 else ("", "", 0)
             if nxt_kind == "l_paren":
                 call_label = _C01_CALL_IDENTIFIERS.get(text)
                 if call_label is not None:
                     hits.append(f"{call_label} at {rel_posix}:{lineno}")
                     continue
+                if prev_kind == "raw_identifier" and prev_text not in ("return", "else", "case"):
+                    def_label = _C01_FUNC_DEFINITIONS.get(text)
+                    if def_label is not None:
+                        hits.append(f"{def_label} at {rel_posix}:{lineno}")
+                        continue
             if nxt_kind == "raw_identifier":
                 type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
@@ -2793,12 +2803,20 @@ def self_test() -> int:
         (tool_src / "literals_clean.cpp").write_text(
             'const wchar_t* r = LR"(ShowDonate(); WritePrivateProfileStringW();)";\n'
             'const char* u8s = u8"https://rizonesoft.com/ ShowSplash()";\n'
-            "auto n = 1'000 + 0xFF'FF; wchar_t w = L'A'; char q = '\\'';\n",
+            "auto n = 1'000 + 0xFF'FF; wchar_t w = L'A'; char q = '\\'';\n"
+            "void Caller() { WriteLog(1); }\n",
             encoding="utf-8",
         )
         v_clean, d_clean = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_clean == "PASS", (v_clean, d_clean)
         (tool_src / "literals_clean.cpp").unlink()
+        (tool_src / "priv_log.cpp").write_text("void WriteLog(int level) {}\n", encoding="utf-8")
+        v_plog, d_plog = eval_framework_shell(tmp, "SampleTool", spec, {})
+        assert v_plog == "FAIL" and "private logger definition" in d_plog and "priv_log.cpp:1" in d_plog, (
+            v_plog,
+            d_plog,
+        )
+        (tool_src / "priv_log.cpp").unlink()
         for fname, code in (
             ("digit_sep.cpp", "auto limit = 1'000 + 0xFF'FF; ShowDonate();\n"),
             ("wide_char.cpp", "auto c = L'A'; ShowDonate();\n"),
