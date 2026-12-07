@@ -358,6 +358,8 @@ Filed from `D01 T01 §5` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s5.md
 
 ## 13. Verify ToolWindow Capture Provenance Note
 
+> **Started:** 2026-12-07T01:04:30Z
+
 Filed from `D01 T01 §6` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s6.md`): P3 record finding noting `docs/captures/toolwindow-README.md` should describe the live `rui::Chart` as rendering its own memory-usage series while `rui::ListView` binds to the 3-row process model (already clarified in `8bc33f7`; verify provenance accuracy across `docs/captures/toolwindow-README.md` and `tests/toolwindow_test.cpp`).
 
 **Phase:** 2
