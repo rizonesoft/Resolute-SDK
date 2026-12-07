@@ -341,7 +341,9 @@ Filed from `D01 T01 §3` Completion Review (`docs/reviews/01-design/D01-T01-s3.m
 
 ## 12. Chart Headful UIA SetFocus and Review-Record Check
 
-Filed from `D01 T01 §5` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s5.md`): verify the cleaned review history in `docs/reviews/01-design/D01-T01-s5.md` and add a headful-tier UIA `IUIAutomationElement::SetFocus()` test on `Chart` series children (so `UIAutomationCore`'s foreground activation is exercised in the headful focus-guard tier while default headless tests remain focus-safe).
+> **Started:** 2026-12-07T01:12:00Z
+
+Filed from `D01 T01 §5` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s5.md`): verify the cleaned review history in `docs/reviews/01-design/D01-T01-s5.md` and add a headful-tier UIA `IUIAutomationElement::SetFocus()` test on `Chart` series children (so `UIAutomationCore`'s foreground activation is exercised in the headful focus-guard tier while default headless tests remain focus-safe). **Corrected 2026-12-07:** (1) `ctest --preset debug` and `--preset release` exclude `[headful]` (`CMakePresets.json`), so headful execution uses `reskit\cmake\bin\ctest.exe --preset headful-visible -L chart --no-tests=error` (Debug) and `$env:RESOLUTE_HEADFUL='visible'; .\reskit\cmake\bin\ctest.exe --test-dir build/release -L headful -L chart --no-tests=error` (Release) while `ctest --preset debug -L chart` and `--preset release -L chart` verify the default headless tier stays focus-safe. (2) The new test lives in `tests/ui_headful_test.cpp` with tag `[ui][chart][headful][place:primary]`, opens with `RESOLUTE_HEADFUL_GATE()`, places its host window on the primary monitor via `OnPrimary()`, calls `RESOLUTE_HEADFUL_CHECK_INPUT()`, and registers its fenced row in `tests/focus-audit.md`.
 
 **Phase:** 2
 **Needs:** windows-host, display-session
@@ -349,12 +351,12 @@ Filed from `D01 T01 §5` Reconciliation 1 (`docs/reviews/01-design/D01-T01-s5.md
 
 **Build order:**
 
-1. Add a `[ui][chart][headful]` test case in `tests/chart_test.cpp` (or `tests/ui_headful_test.cpp`) exercising `IUIAutomationElement::SetFocus()` on a non-selected `Chart` series child and asserting `GetFocusedElement` / `FocusedSeriesIndex()` and value update. Done when: Debug and Release `-L headful` and `-L chart` pass with zero focus-guard violations.
+1. Add a `[ui][chart][headful][place:primary]` test case in `tests/ui_headful_test.cpp` exercising `IUIAutomationElement::SetFocus()` on a non-selected `Chart` series child (asserting `FocusedSeriesIndex() == 1`, `IUIAutomationValueProvider::get_CurrentValue` containing the target series, and `IUIAutomation::GetFocusedElement` matching the target child), register its fenced row in `tests/focus-audit.md`, and verify `docs/reviews/01-design/D01-T01-s5.md` + `docs/reviews/d01-t01-s5.json` via `todo-graph.py validate` and `receipts`. Done when: Debug and Release headless `-L chart` and headful `-L headful -L chart` pass with zero focus-guard violations.
 
-- [ ] Add a headful-tier UIA `SetFocus()` regression for `Chart` series children verifying `IUIAutomationElement::SetFocus()` selects the target series and updates UIA focus/value without default-tier foreground violations. Done when: `ctest --preset debug -L chart` and `-L headful` pass cleanly in Debug and Release. Cheaper substitute: skipping real `IUIAutomationElement::SetFocus()` coverage in headful tier.
+- [ ] Add a headful-tier UIA `SetFocus()` regression in `tests/ui_headful_test.cpp` (`[ui][chart][headful][place:primary]`) with its `tests/focus-audit.md` row verifying `IUIAutomationElement::SetFocus()` selects the target `Chart` series child and updates UIA focus and value without default-tier foreground violations, and verify `docs/reviews/01-design/D01-T01-s5.md` via `todo-graph.py validate` and `receipts`. Done when: Debug and Release headless `-L chart` and headful `-L chart` pass cleanly with zero focus-guard violations. Cheaper substitute: skipping real `IUIAutomationElement::SetFocus()` coverage in headful tier or omitting the `tests/focus-audit.md` registration.
 - [ ] Commit: `test(ui): add headful UIA SetFocus coverage for Chart series children`
 
-**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L chart` and `-L headful` pass in Debug and Release.
+**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -L chart --no-tests=error`, `reskit\cmake\bin\ctest.exe --preset release -L chart --no-tests=error`, `reskit\cmake\bin\ctest.exe --preset headful-visible -L chart --no-tests=error`, and Release headful (`RESOLUTE_HEADFUL=visible`, `ctest --test-dir build/release -L headful -L chart --no-tests=error`) all pass with zero focus-guard violations, and `python scripts/todo-graph.py validate` + `receipts` pass.
 
 ## 13. Verify ToolWindow Capture Provenance Note
 
