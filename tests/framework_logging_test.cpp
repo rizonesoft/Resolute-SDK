@@ -278,6 +278,64 @@ TEST_CASE("Framework logging: LogAction and child-process TerminateProcess prove
     REQUIRE(afterClearLines[0].find("Log cleared.") != std::string::npos);
     REQUIRE(afterClearLines[1].find("SESSION_START=\"sess-loc\" tool=SampleTool P_SUCCESS=\"OK\"") != std::string::npos);
     REQUIRE(afterClearLines[2] == "2026-12-07 09:15:02 : OK ACTION=\"post-clear\" TARGET=\"C:\\\\Target\" SESSION=\"sess-loc\" LEVEL=\"Success\" | after-clear");
+
+    // Size-triggered rotation emits Rotated -> LineCommitted(SESSION_START) -> LineCommitted(action)
+    // to subscribers, and a flush failure on the rotation header aborts the write cleanly.
+    std::vector<rui::fw::LogEventKind> rotKinds;
+    std::vector<std::wstring> rotTexts;
+    const size_t rotTok = locLogger.Subscribe([&](const rui::fw::LogEvent& ev) {
+        rotKinds.push_back(ev.kind);
+        if (ev.kind == rui::fw::LogEventKind::LineCommitted) {
+            rotTexts.push_back(ev.entry.line);
+        }
+    });
+    REQUIRE(locLogger.Open());
+    locLogger.Reconfigure(true, 100);
+    REQUIRE(locLogger.LogAction(L"post-rotate", L"C:\\Target", rui::fw::LogLevel::Success, L"after-rotate"));
+    locLogger.Unsubscribe(rotTok);
+    locLogger.Close();
+    REQUIRE(rotKinds.size() >= 3);
+    bool sawRotThenHdr = false;
+    for (size_t i = 0; i + 1 < rotKinds.size(); ++i) {
+        if (rotKinds[i] == rui::fw::LogEventKind::Rotated &&
+            rotKinds[i + 1] == rui::fw::LogEventKind::LineCommitted) {
+            sawRotThenHdr = true;
+            break;
+        }
+    }
+    REQUIRE(sawRotThenHdr);
+    REQUIRE_FALSE(rotTexts.empty());
+    REQUIRE(rotTexts.front().find(L"SESSION_START=\"sess-loc\"") != std::wstring::npos);
+
+    // Rotation header flush failure must fail the write and emit RecordingStopped.
+    ScopedTempDir failRotTmp;
+    rui::fw::SettingsResolution failRotRes;
+    failRotRes.ok = true;
+    failRotRes.mode = rui::fw::SettingsMode::Portable;
+    failRotRes.dataDir = failRotTmp.Path();
+    int flushCount = 0;
+    rui::fw::LogIoHooks failRotHooks;
+    failRotHooks.nowLocalTime = []() { return FixedTime(2); };
+    failRotHooks.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
+        ++flushCount;
+        if (flushCount == 2) {
+            err = ERROR_DISK_FULL;
+            return false;
+        }
+        if (!FlushFileBuffers(h)) {
+            err = GetLastError();
+            return false;
+        }
+        return true;
+    };
+    rui::fw::Logger failRotLogger(MakeTool(), failRotRes, std::move(failRotHooks));
+    REQUIRE(failRotLogger.Open());
+    REQUIRE(failRotLogger.Write(rui::fw::LogLevel::Information, L"seed line to trigger rotation"));
+    failRotLogger.Reconfigure(true, 10);
+    // Reconfigure's ForceRotateLocked triggers flush #2 (header flush) -> must enter write-failed state.
+    REQUIRE(failRotLogger.IsWriteFailed());
+    REQUIRE(failRotLogger.LastWriteError() == ERROR_DISK_FULL);
+    failRotLogger.Close();
 }
 
 TEST_CASE("Framework logging: s2 settings live toggle, rotation, and restart read-back", "[framework]") {

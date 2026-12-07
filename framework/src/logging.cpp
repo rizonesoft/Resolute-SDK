@@ -372,16 +372,27 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents, bool emitSessio
         DWORD hdrErr = ERROR_SUCCESS;
         const bool hdrWrote = m_ioHooks.writeBytes ? m_ioHooks.writeBytes(m_handle, headerPayload, hdrErr)
                                                    : DefaultWriteBytes(m_handle, headerPayload, hdrErr);
-        if (hdrWrote) {
-            DWORD hdrFlushErr = ERROR_SUCCESS;
-            const bool hdrFlushed = m_ioHooks.flushHandle ? m_ioHooks.flushHandle(m_handle, hdrFlushErr)
-                                                          : DefaultFlushHandle(m_handle, hdrFlushErr);
-            if (hdrFlushed) {
-                m_entries.push_back(LogEntry{LogLevel::Information, FormatTimestamp(st), headerText});
-            } else {
-                RollbackUnflushedWriteLocked(0);
-            }
+        if (!hdrWrote) {
+            CloseLocked();
+            RecordWriteFailureLocked(hdrErr, outEvents);
+            return false;
         }
+        DWORD hdrFlushErr = ERROR_SUCCESS;
+        const bool hdrFlushed = m_ioHooks.flushHandle ? m_ioHooks.flushHandle(m_handle, hdrFlushErr)
+                                                      : DefaultFlushHandle(m_handle, hdrFlushErr);
+        if (!hdrFlushed) {
+            RollbackUnflushedWriteLocked(0);
+            CloseLocked();
+            RecordWriteFailureLocked(hdrFlushErr, outEvents);
+            return false;
+        }
+        LogEntry entry{LogLevel::Information, FormatTimestamp(st), headerText};
+        m_entries.push_back(entry);
+        LogEvent lineEv{};
+        lineEv.kind = LogEventKind::LineCommitted;
+        lineEv.entry = std::move(entry);
+        lineEv.path = m_resolution.activeLogPath;
+        outEvents.push_back(std::move(lineEv));
     }
     return true;
 }
@@ -872,7 +883,7 @@ ClearLogResult Logger::ClearLog() {
                 res.reopenedAfterClear = WriteSingleLineLocked(
                     LogLevel::Information, L"Log cleared.", false, events);
                 if (res.reopenedAfterClear) {
-                    (void)WriteSingleLineLocked(
+                    res.reopenedAfterClear = WriteSingleLineLocked(
                         LogLevel::Information, SessionStartMessage(), false, events);
                 }
             } else {
