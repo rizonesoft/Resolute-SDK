@@ -193,7 +193,7 @@ private:
     void RecordWriteFailureLocked(DWORD winErr, std::vector<LogEvent>& outEvents);
     void RecordRecoveryLocked(std::vector<LogEvent>& outEvents);
     SYSTEMTIME NowLocalTimeLocked() const;
-    uint64_t QueryActiveFileSizeLocked() const;
+    std::optional<uint64_t> QueryActiveFileSizeLocked(DWORD* outErr = nullptr) const;
 
     ToolDescriptor m_descriptor;
     LogDirectoryResolution m_resolution;

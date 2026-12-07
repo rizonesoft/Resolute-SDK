@@ -267,16 +267,27 @@ SYSTEMTIME Logger::NowLocalTimeLocked() const {
     return st;
 }
 
-uint64_t Logger::QueryActiveFileSizeLocked() const {
+std::optional<uint64_t> Logger::QueryActiveFileSizeLocked(DWORD* outErr) const {
+    if (outErr) *outErr = ERROR_SUCCESS;
     if (m_handle != INVALID_HANDLE_VALUE && !m_ioHooks.openForAppend) {
         LARGE_INTEGER sz{};
         if (GetFileSizeEx(m_handle, &sz) && sz.QuadPart >= 0) {
             return static_cast<uint64_t>(sz.QuadPart);
         }
+        if (outErr) *outErr = GetLastError();
+        return std::nullopt;
     }
     std::error_code ec;
     const auto sz = std::filesystem::file_size(m_resolution.activeLogPath, ec);
-    return ec ? 0ULL : static_cast<uint64_t>(sz);
+    if (!ec) {
+        return static_cast<uint64_t>(sz);
+    }
+    const DWORD err = static_cast<DWORD>(ec.value());
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+        return 0ULL;
+    }
+    if (outErr) *outErr = err;
+    return std::nullopt;
 }
 
 void Logger::CloseLocked() {
@@ -339,8 +350,16 @@ bool Logger::EnsureOpenLocked() {
         // Verify the existing active file ends on a clean newline boundary before appending.
         // If an earlier run left an unterminated partial fragment on disk, truncate back to the
         // last complete '\n' (or 0 if none) so the new session never joins an old fragment.
-        // Any failure to read the tail or scan backward fails closed without truncating.
-        const uint64_t initialSize = QueryActiveFileSizeLocked();
+        // Any failure to query size, read the tail, or scan backward fails closed without truncating.
+        DWORD sizeErr = ERROR_SUCCESS;
+        const auto initialSizeOpt = QueryActiveFileSizeLocked(&sizeErr);
+        if (!initialSizeOpt.has_value()) {
+            CloseLocked();
+            m_lastWriteError = (sizeErr != ERROR_SUCCESS) ? sizeErr : ERROR_READ_FAULT;
+            m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
+            return false;
+        }
+        const uint64_t initialSize = *initialSizeOpt;
         if (initialSize > 0) {
             std::ifstream scan(m_resolution.activeLogPath, std::ios::binary);
             if (!scan.is_open()) {
@@ -407,7 +426,15 @@ bool Logger::EnsureOpenLocked() {
                 }
             }
         }
-        m_sessionDiskStartOffset = QueryActiveFileSizeLocked();
+        DWORD postSizeErr = ERROR_SUCCESS;
+        const auto postSizeOpt = QueryActiveFileSizeLocked(&postSizeErr);
+        if (!postSizeOpt.has_value()) {
+            CloseLocked();
+            m_lastWriteError = (postSizeErr != ERROR_SUCCESS) ? postSizeErr : ERROR_READ_FAULT;
+            m_lastWriteErrorReason = FormatWindowsError(m_lastWriteError);
+            return false;
+        }
+        m_sessionDiskStartOffset = *postSizeOpt;
         m_sessionDiskStartCaptured = true;
     }
     return true;
@@ -444,7 +471,14 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
 
 bool Logger::RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& outEvents) {
     if (m_maxStorageBytes == 0) return true;
-    const uint64_t currentSize = QueryActiveFileSizeLocked();
+    DWORD sizeErr = ERROR_SUCCESS;
+    const auto currentSizeOpt = QueryActiveFileSizeLocked(&sizeErr);
+    if (!currentSizeOpt.has_value()) {
+        CloseLocked();
+        RecordWriteFailureLocked(sizeErr != ERROR_SUCCESS ? sizeErr : ERROR_READ_FAULT, outEvents);
+        return false;
+    }
+    const uint64_t currentSize = *currentSizeOpt;
     if (currentSize > 0 && currentSize + incomingBytes > m_maxStorageBytes) {
         return ForceRotateLocked(outEvents);
     }
@@ -599,7 +633,14 @@ bool Logger::WriteSingleLineLocked(
         }
     }
 
-    const uint64_t preWriteSize = QueryActiveFileSizeLocked();
+    DWORD preSizeErr = ERROR_SUCCESS;
+    const auto preWriteSizeOpt = QueryActiveFileSizeLocked(&preSizeErr);
+    if (!preWriteSizeOpt.has_value()) {
+        CloseLocked();
+        RecordWriteFailureLocked(preSizeErr != ERROR_SUCCESS ? preSizeErr : ERROR_READ_FAULT, outEvents);
+        return false;
+    }
+    const uint64_t preWriteSize = *preWriteSizeOpt;
     DWORD writeErr = ERROR_SUCCESS;
     const bool wrote = m_ioHooks.writeBytes ? m_ioHooks.writeBytes(m_handle, payload, writeErr)
                                             : DefaultWriteBytes(m_handle, payload, writeErr);
@@ -707,7 +748,7 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
             m_enabled = enabled;
             if (!m_enabled) {
                 CloseLocked();
-            } else if (m_handle != INVALID_HANDLE_VALUE && QueryActiveFileSizeLocked() > m_maxStorageBytes) {
+            } else if (m_handle != INVALID_HANDLE_VALUE && QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
                 (void)ForceRotateLocked(events);
             }
         } else if (wasEnabled && !enabled) {
@@ -721,13 +762,13 @@ void Logger::Reconfigure(bool enabled, uint64_t maxStorageBytes) {
                 RecordWriteFailureLocked(m_lastWriteError, events);
             } else {
                 RecordRecoveryLocked(events);
-                if (QueryActiveFileSizeLocked() > m_maxStorageBytes) {
+                if (QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
                     (void)ForceRotateLocked(events);
                 }
             }
         } else {
             m_enabled = enabled;
-            if (m_enabled && QueryActiveFileSizeLocked() > m_maxStorageBytes) {
+            if (m_enabled && QueryActiveFileSizeLocked().value_or(0ULL) > m_maxStorageBytes) {
                 (void)ForceRotateLocked(events);
             }
         }
@@ -1104,7 +1145,7 @@ std::wstring Logger::LastWriteErrorReason() const {
 
 uint64_t Logger::CurrentFileSizeBytes() const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return QueryActiveFileSizeLocked();
+    return QueryActiveFileSizeLocked().value_or(0ULL);
 }
 
 size_t Logger::ErrorCount() const {
