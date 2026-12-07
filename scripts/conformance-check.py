@@ -2562,6 +2562,9 @@ _C05_ACTION_LINE_RE = re.compile(
     r'(?:(?:Success|Warning|Error|Finished): )?'
     r'ACTION="((?:\\.|[^"\\])+)" TARGET="((?:\\.|[^"\\])+)" SESSION="((?:\\.|[^"\\])+)"(?: \| .*)?$'
 )
+_C05_SESSION_START_RE = re.compile(
+    r'^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} : SESSION_START="((?:\\.|[^"\\])+)"(?: |$)'
+)
 
 
 def _unescape_c05_field(raw: str) -> str:
@@ -2615,14 +2618,30 @@ def _reconcile_c05_log_dir(
     run_lines.extend(active_lines)
 
     actual: dict[tuple[str, str], int] = {}
+    latest_session: str | None = None
     for line in run_lines:
+        ms = _C05_SESSION_START_RE.match(line)
+        if ms:
+            latest_session = _unescape_c05_field(ms.group(1))
+            continue
         m = _C05_ACTION_LINE_RE.match(line)
         if m:
             line_session = _unescape_c05_field(m.group(3))
+            if latest_session is None:
+                latest_session = line_session
             if session_id is not None and line_session != session_id:
                 continue
             pair = (_unescape_c05_field(m.group(1)), _unescape_c05_field(m.group(2)))
             actual[pair] = actual.get(pair, 0) + 1
+
+    if session_id is not None:
+        if latest_session is None:
+            return ("FAIL", f"no SESSION_START or action session record found in {tool}.log")
+        if session_id != latest_session:
+            return (
+                "FAIL",
+                f"stale session_id {session_id!r}: latest session recorded in {tool}.log is {latest_session!r}",
+            )
 
     mismatches: list[str] = []
     for pair in sorted(set(expected.keys()) | set(actual.keys())):
@@ -4694,7 +4713,9 @@ def self_test() -> int:
         # 4b. Persistent directory: distinct or same-second archive replaced by rotation + both current-session
         # driven actions logged -> PASS! Prior session's records are ignored by SESSION ID.
         rot_file.write_text(
+            '2026-12-07 09:15:02 : SESSION_START="sess-prior" tool=SampleTool\n'
             '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior" | prior\n'
+            '2026-12-07 09:15:02 : SESSION_START="sess-run2" tool=SampleTool\n'
             '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-run2" | run2\n',
             encoding="utf-8",
         )
@@ -4719,11 +4740,36 @@ def self_test() -> int:
         )
         assert v5_live == "PASS", (v5_live, d5_live)
 
-        # 4c. Prior-session archive record (even in the same second) MUST NOT certify an omitted current-session action.
+        # 4c. Replaying a previous session's template (session_id="sess-prior") after a newer run started
+        # (SESSION_START="sess-run2") MUST FAIL as a stale session even when prior records remain on disk!
         rot_file.write_text(
-            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior" | prior\n',
+            '2026-12-07 09:15:02 : SESSION_START="sess-prior" tool=SampleTool\n'
+            '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-prior" | prior\n'
+            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-prior" | prior\n',
             encoding="utf-8",
         )
+        log_file.write_text(
+            '2026-12-07 09:15:02 : SESSION_START="sess-run2" tool=SampleTool\n',
+            encoding="utf-8",
+        )
+        sub_replay_prior = {
+            "logging_actions": {
+                "SampleTool": {
+                    "log_path": "Logs/SampleTool.log",
+                    "session_id": "sess-prior",
+                    "driven_actions": [
+                        {"action": "scan", "target": r"C:\Program Files\App"},
+                        {"action": "flush-dns", "target": "resolver-cache"},
+                    ],
+                }
+            }
+        }
+        v5_replay, d5_replay = eval_logging_action_count(
+            tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_replay_prior
+        )
+        assert v5_replay == "FAIL" and "stale session_id" in d5_replay, (v5_replay, d5_replay)
+
+        # And submitting current session_id="sess-run2" when run2 omitted its actions ALSO FAILS.
         v5_stale, d5_stale = eval_logging_action_count(
             tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, sub_run2
         )
@@ -4756,7 +4802,12 @@ def self_test() -> int:
 
         # 4e. Graceful exit 0 on probe (instead of forced-termination exit 42) -> FAIL.
         rot_file.write_text(
+            '2026-12-07 09:15:02 : SESSION_START="sess-run2" tool=SampleTool\n'
             '2026-12-07 09:15:02 : ACTION="scan" TARGET="C:\\\\Program Files\\\\App" SESSION="sess-run2" | run2\n',
+            encoding="utf-8",
+        )
+        log_file.write_text(
+            '2026-12-07 09:15:02 : Success: ACTION="flush-dns" TARGET="resolver-cache" SESSION="sess-run2" | run2\n',
             encoding="utf-8",
         )
         graceful_exe = tmp / "graceful_probe.exe"

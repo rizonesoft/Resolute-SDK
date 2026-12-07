@@ -165,6 +165,11 @@ bool Application::DefaultInitLogging() {
     }
     m_logger->ApplySettings(*m_settings);
     (void)m_logger->Open();
+    if (m_logger->IsEnabled()) {
+        (void)m_logger->Write(
+            LogLevel::Information,
+            L"SESSION_START=\"" + m_logger->SessionId() + L"\" tool=" + m_descriptor.shortName);
+    }
     for (const auto& entry : m_pendingStartupLogs) {
         (void)m_logger->Write(LogLevel::Information, entry);
     }
