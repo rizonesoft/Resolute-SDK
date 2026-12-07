@@ -306,12 +306,12 @@ Filed from `D01 T01 §1` Reconciliation 3 P3 finding (`docs/reviews/01-design/D0
 
 **Build order:**
 
-1. Update `tests/ui_render_test.cpp` so each of the four border edges and the caret compares against its immediately adjacent interior pixel (`editTop + 1`, `editBot - 1`, `editLeft + 1`, `editRight - 1`, `caretX + 2`). Done when: `ctest --preset debug -R "ListView inline editor"` passes in Debug and Release.
+1. Update `tests/ui_render_test.cpp` so each of the four border edges and the caret compares against its immediately adjacent interior pixel (`editTop + 1`, `editBot - 1`, `editLeft + 1`, `editRight - 1`, `caretX + 2`). Done when: after rebuilding Debug and Release `resolute_tests`, both `ctest --preset debug -R "ListView inline editor" --no-tests=error` and `ctest --preset release -R "ListView inline editor" --no-tests=error` pass.
 
-- [ ] Update `ListView inline editor keeps >= 3:1 border and caret contrast when system accent matches background` in `tests/ui_render_test.cpp` to sample each border edge and the caret against its directly adjacent interior pixel rather than reusing the cell center. Done when: all five contrast checks pass against their adjacent interior pixels in both Light and Dark on unselected and F2-selected rows. Cheaper substitute: reusing a single center pixel across all five edges.
-- [ ] Commit: `tests: sample adjacent interior pixels for ListView inline-edit border and caret contrast`
+- [x] Update `ListView inline editor keeps >= 3:1 border and caret contrast when system accent matches background` in `tests/ui_render_test.cpp` to sample each border edge and the caret against its directly adjacent interior pixel rather than reusing the cell center. Done when: all five contrast checks pass against their adjacent interior pixels in both Light and Dark on unselected and F2-selected rows. Cheaper substitute: reusing a single center pixel across all five edges.
+- [x] Commit: `tests: sample adjacent interior pixels for ListView inline-edit border and caret contrast`
 
-**Test checkpoint:** `reskit\cmake\bin\ctest.exe --preset debug -R "ListView inline editor"` passes in Debug and Release.
+**Test checkpoint:** After rebuilding Debug and Release `resolute_tests`, both `reskit\cmake\bin\ctest.exe --preset debug -R "ListView inline editor" --no-tests=error` and `reskit\cmake\bin\ctest.exe --preset release -R "ListView inline editor" --no-tests=error` pass.
 
 ## 11. In-Memory Golden Geometry Unit Tests
 

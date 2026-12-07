@@ -914,14 +914,22 @@ TEST_CASE("ListView inline editor keeps >= 3:1 border and caret contrast when sy
             const UINT midY = (editTop + editBot) / 2;
             const UINT caretX = editLeft + 4;
 
-            const COLORREF interior = SamplePixel(img, midX, midY);
-            CHECK(ColorWithin(interior, bg));
+            const COLORREF topAdj   = SamplePixel(img, midX, editTop + 1);
+            const COLORREF botAdj   = SamplePixel(img, midX, editBot - 1);
+            const COLORREF leftAdj  = SamplePixel(img, editLeft + 1, midY);
+            const COLORREF rightAdj = SamplePixel(img, editRight - 1, midY);
+            const COLORREF caretAdj = SamplePixel(img, caretX + 2, midY);
+            CHECK(ColorWithin(topAdj, bg));
+            CHECK(ColorWithin(botAdj, bg));
+            CHECK(ColorWithin(leftAdj, bg));
+            CHECK(ColorWithin(rightAdj, bg));
+            CHECK(ColorWithin(caretAdj, bg));
 
-            const float topBorderCr = rui::Theme::ContrastRatio(SamplePixel(img, midX, editTop), interior);
-            const float botBorderCr = rui::Theme::ContrastRatio(SamplePixel(img, midX, editBot), interior);
-            const float leftBorderCr = rui::Theme::ContrastRatio(SamplePixel(img, editLeft, midY), interior);
-            const float rightBorderCr = rui::Theme::ContrastRatio(SamplePixel(img, editRight, midY), interior);
-            const float caretCr = rui::Theme::ContrastRatio(SamplePixel(img, caretX, midY), interior);
+            const float topBorderCr   = rui::Theme::ContrastRatio(SamplePixel(img, midX, editTop), topAdj);
+            const float botBorderCr   = rui::Theme::ContrastRatio(SamplePixel(img, midX, editBot), botAdj);
+            const float leftBorderCr  = rui::Theme::ContrastRatio(SamplePixel(img, editLeft, midY), leftAdj);
+            const float rightBorderCr = rui::Theme::ContrastRatio(SamplePixel(img, editRight, midY), rightAdj);
+            const float caretCr       = rui::Theme::ContrastRatio(SamplePixel(img, caretX, midY), caretAdj);
 
             CAPTURE(dark, selectedViaF2, topBorderCr, botBorderCr, leftBorderCr, rightBorderCr, caretCr);
             CHECK(topBorderCr >= 3.0f);
