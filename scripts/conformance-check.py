@@ -1557,13 +1557,19 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                                     break
                             j += 1
                         # Now scan at top level (paren depth 0) for '{' before ';',
-                        # skipping any C++20/23 requires-expression ('requires [(...)] {...}').
+                        # distinguishing a C++20/23 requires-clause from a requires-expression.
                         pdepth = 0
+                        in_requires_clause = False
                         is_def = False
                         while j < len(tokens):
                             tk, tval = tokens[j][0], tokens[j][1]
                             if pdepth == 0 and tk == "raw_identifier" and tval == "requires":
                                 j += 1
+                                # A requires-expression either starts with 'requires {' or appears
+                                # inside an already-open requires-clause as 'requires (...) { ... }'.
+                                if not in_requires_clause and j < len(tokens) and tokens[j][0] != "l_brace":
+                                    in_requires_clause = True
+                                    continue
                                 if j < len(tokens) and tokens[j][0] == "l_paren":
                                     rd = 0
                                     while j < len(tokens):
@@ -2866,19 +2872,26 @@ def self_test() -> int:
             "#define LOG_START WriteLog(1)\n"
             "extern void WriteLog(int level);\n"
             "template<class T> void WriteLog(T value) requires requires { value.message(); };\n"
+            "template<class T> void WriteLog(T value) requires requires(T v) { v.message(); };\n"
             "void Caller() { WriteLog(1); }\n",
             encoding="utf-8",
         )
         v_clean, d_clean = eval_framework_shell(tmp, "SampleTool", spec, {})
         assert v_clean == "PASS", (v_clean, d_clean)
         (tool_src / "literals_clean.cpp").unlink()
-        (tool_src / "priv_log.cpp").write_text("void WriteLog(int level) noexcept(true) {}\n", encoding="utf-8")
-        v_plog, d_plog = eval_framework_shell(tmp, "SampleTool", spec, {})
-        assert v_plog == "FAIL" and "private logger definition" in d_plog and "priv_log.cpp:1" in d_plog, (
-            v_plog,
-            d_plog,
-        )
-        (tool_src / "priv_log.cpp").unlink()
+        for fname, code in (
+            ("priv_log.cpp", "void WriteLog(int level) noexcept(true) {}\n"),
+            ("priv_log_req.cpp", "template<class T> void WriteLog(T value) requires (sizeof(T) > 0) {}\n"),
+        ):
+            p = tool_src / fname
+            p.write_text(code, encoding="utf-8")
+            v_plog, d_plog = eval_framework_shell(tmp, "SampleTool", spec, {})
+            assert v_plog == "FAIL" and "private logger definition" in d_plog and f"{fname}:1" in d_plog, (
+                fname,
+                v_plog,
+                d_plog,
+            )
+            p.unlink()
         for fname, code in (
             ("digit_sep.cpp", "auto limit = 1'000 + 0xFF'FF; ShowDonate();\n"),
             ("wide_char.cpp", "auto c = L'A'; ShowDonate();\n"),
