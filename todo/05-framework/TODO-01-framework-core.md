@@ -113,11 +113,7 @@ One log writer (`framework/include/resolute/framework/logging.h`, `framework/src
 
 **Phase:** 3
 **Needs:** windows-host
-**Surface:** yes
-**Fidelity:** log entries and failure/empty states against `DESIGN.md` section 10 and `docs/framework/log-surface.md` (`D01 T03 §4`).
-**Job:** users and support see a durable, structured record of every action taken. Consumer: tools and the shared log surface (`D05 T02 §1`).
-**Treatment:** one `Logger` accepting the five explicit severity levels (`Information`, `Success`, `Warning`, `Error`, `Finished`), one shared `LogAction(action, target, ...)` entry point, flushing each line via `FlushFileBuffers` before returning, and surfacing write/flush failures without crashing. Cheaper substitute that fails the checkpoint: buffered-only logging or free-form strings without levels.
-**Chrome:** log-row presentation lives in `D05 T02 §1` on the shared `ListView` / `ContentView` controls.
+**Surface:** no
 
 **Build order:**
 
