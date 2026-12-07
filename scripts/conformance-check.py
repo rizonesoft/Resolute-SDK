@@ -1542,8 +1542,39 @@ def eval_framework_shell(root: Path, tool, spec, ctx):
                 ):
                     def_label = _C01_FUNC_DEFINITIONS.get(text)
                     if def_label is not None:
-                        hits.append(f"{def_label} at {rel_posix}:{lineno}")
-                        continue
+                        # Advance past balanced (...) and any post-parameter clauses
+                        # (const, noexcept(...), requires, attributes) until '{' (definition) or ';' (declaration).
+                        depth = 0
+                        j = idx + 1
+                        while j < len(tokens):
+                            tk = tokens[j][0]
+                            if tk == "l_paren":
+                                depth += 1
+                            elif tk == "r_paren":
+                                depth -= 1
+                                if depth == 0:
+                                    j += 1
+                                    break
+                            j += 1
+                        # Now scan at top level (paren depth 0) for '{' before ';'.
+                        pdepth = 0
+                        is_def = False
+                        while j < len(tokens):
+                            tk = tokens[j][0]
+                            if tk == "l_paren":
+                                pdepth += 1
+                            elif tk == "r_paren" and pdepth > 0:
+                                pdepth -= 1
+                            elif pdepth == 0:
+                                if tk == "l_brace":
+                                    is_def = True
+                                    break
+                                if tk == "semi":
+                                    break
+                            j += 1
+                        if is_def:
+                            hits.append(f"{def_label} at {rel_posix}:{lineno}")
+                            continue
             if nxt_kind == "raw_identifier":
                 type_label = _C01_TYPE_DECLARATIONS.get((text, nxt_text))
                 if type_label is not None:
@@ -2807,6 +2838,7 @@ def self_test() -> int:
             'const char* u8s = u8"https://rizonesoft.com/ ShowSplash()";\n'
             "auto n = 1'000 + 0xFF'FF; wchar_t w = L'A'; char q = '\\'';\n"
             "#define LOG_START WriteLog(1)\n"
+            "extern void WriteLog(int level);\n"
             "void Caller() { WriteLog(1); }\n",
             encoding="utf-8",
         )
