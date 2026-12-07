@@ -36,7 +36,7 @@ title: "TODO-01 -- The framework and repair contract come home"
 | ----- | ------- | ----------- | ---------- | ------ |
 | 1 | §1 | Framework plan authored from Resolute's domain 01 | -- | [x] |
 | 2 | §2 | Repair contract plan authored from Resolute's domain 02 | §1 | [ ] |
-| 3 | §3 | Reference-data tooling moved from Resolute | -- | [ ] |
+| 3 | §3 | Reference-data tooling moved from Resolute | -- | [x] |
 | 4 | §4 | AutoIt framework reference named | -- | [x] |
 
 ## 1. Framework Plan Authored From Resolute's Domain 01
@@ -109,6 +109,9 @@ Reference data (BIOS beep codes first) is authored in a database, exported to co
 - [x] Commit: `refdata: the embedding rule and its tooling are the SDK's`
 
 **Test checkpoint:** `python scripts/refdata-embed.py --self-test`, `python scripts/refdata-verify.py --self-test`, and `pwsh tools/refdata/server.ps1 -SelfTest` pass here; in `Resolute` against the bumped pin, `ctest --preset debug -L refdata --no-tests=error`, the consumer `refdata-verify.py --require-nonempty` gate (and negative missing-dir proof), `readme-check.py`, and default-path `resolute_embed_refdata()` check pass with zero moved files left in `git ls-files`.
+
+> **Verified:** 2026-12-07 | §3 | 77309e400c5426e67d19b71a2f485f9b9bacf92b
+> **Review:** `docs/reviews/d02-t01-s3.json`
 
 ## 4. AutoIt Framework Reference Named
 

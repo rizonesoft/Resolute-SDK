@@ -1,0 +1,105 @@
+{
+  "ref": "D02 T01 \u00a73",
+  "title": "Reference-Data Tooling Moved From Resolute",
+  "implementation_sha": "77309e400c5426e67d19b71a2f485f9b9bacf92b",
+  "date": "2026-12-07",
+  "reviews": [
+    {
+      "round": 1,
+      "report": "docs/reviews/02-shared-layers/D02-T01-s3.md",
+      "verdict": "fixed"
+    }
+  ],
+  "checks": [
+    "SDK refdata-verify 15/15, refdata-embed 17/17, server.ps1 3/3, default-path embed REFDATA_BULK verified; Resolute 767c9878 ctest -L refdata 6/6, no-arg and dup refdata-verify 2/2, missing-dir exit 1, readme-check 6/6, git ls-files 0 moved files"
+  ],
+  "completion": {
+    "report": "docs/reviews/02-shared-layers/D02-T01-s3.md",
+    "verdict": "reconciled",
+    "candidate": "77309e400c5426e67d19b71a2f485f9b9bacf92b",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "filed": []
+  },
+  "rounds_spent": 1,
+  "round_cap": 33,
+  "plan": {
+    "report": "docs/reviews/02-shared-layers/D02-T01-s3.md",
+    "candidate": "3cdc497356eb2e0a0b7129ce947b8b63d08e4dee",
+    "reviewer": "astra",
+    "model": "gpt-6.2-astra",
+    "effort": "medium",
+    "lenses": [
+      "plan"
+    ]
+  },
+  "schedule_sha": "3cdc497356eb2e0a0b7129ce947b8b63d08e4dee",
+  "schedule": {
+    "policy": "three-pass",
+    "pass_cap": 33,
+    "blocking": [
+      "P1",
+      "P2"
+    ],
+    "plan": {
+      "effort": "medium",
+      "lenses": [
+        "plan"
+      ]
+    },
+    "rounds": [
+      {
+        "effort": "medium",
+        "lenses": [
+          "adversarial",
+          "integration",
+          "source-defect",
+          "consistency",
+          "quality",
+          "optimization",
+          "design"
+        ]
+      }
+    ],
+    "completion": {
+      "effort": "low",
+      "lenses": [
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "reconciliation": {
+      "effort": "low",
+      "lenses": [
+        "adversarial",
+        "integration",
+        "plan-delivery",
+        "record"
+      ]
+    },
+    "lenses": {
+      "thread-safety": "Which state is reached from two threads (UI, worker, callback, timer) without one lock or atomic owning it, and which lock order, wait, cancellation or teardown can deadlock or run after its owner is gone?",
+      "memory-safety": "Which pointer, reference, view, handle or iterator can outlive what it refers to, and which size, index or cast is trusted unchecked?"
+    },
+    "conditional": [
+      {
+        "lenses": [
+          "thread-safety",
+          "memory-safety"
+        ],
+        "passes": [
+          "round",
+          "reconciliation"
+        ],
+        "paths": [
+          "shared/resolute-ui/include/",
+          "shared/resolute-ui/src/",
+          "shared/lucide/include/",
+          "shared/lucide/src/"
+        ]
+      }
+    ]
+  },
+  "passes_spent": 4,
+  "pass_cap": 33
+}
