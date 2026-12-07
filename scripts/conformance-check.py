@@ -2278,7 +2278,7 @@ def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> t
     try:
         tmp_run = Path(tempfile.mkdtemp(prefix=f"resolute_c03_{tool}_"))
     except OSError as exc:
-        return ("FAIL", f"could not create C03 temp directory ({tempfile.gettempdir()}): {exc}")
+        return ("FAIL", f"could not create C03 temp directory: {exc}")
     try:
         rc1, out1 = _run_c03_child([str(exe_path), "--write-setting", str(tmp_run), "C03Probe", nonce], tmp_run)
         if rc1 != 0:
@@ -4179,17 +4179,20 @@ def self_test() -> int:
         finally:
             Path.unlink = orig_unlink
 
-        orig_mkdtemp = tempfile.mkdtemp
+        orig_tempdir = tempfile.tempdir
+        orig_get_default = tempfile._get_default_tempdir
 
-        def _fail_mkdtemp(*args, **kwargs):
-            raise OSError(28, "No space left on device")
+        def _fail_default_tempdir():
+            raise FileNotFoundError(2, "No usable temporary directory found")
 
-        tempfile.mkdtemp = _fail_mkdtemp
+        tempfile.tempdir = None
+        tempfile._get_default_tempdir = _fail_default_tempdir
         try:
             v_td, d_td = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(good_exe)}, typed_ok_res)
-            assert v_td == "FAIL" and "C03 temp directory" in d_td and "No space left on device" in d_td, (v_td, d_td)
+            assert v_td == "FAIL" and "C03 temp directory" in d_td and "No usable temporary directory" in d_td, (v_td, d_td)
         finally:
-            tempfile.mkdtemp = orig_mkdtemp
+            tempfile._get_default_tempdir = orig_get_default
+            tempfile.tempdir = orig_tempdir
 
         # 8. Missing exe -> FAIL.
         v_miss, _ = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": "nonexistent.exe"}, {})
