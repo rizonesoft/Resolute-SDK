@@ -865,6 +865,10 @@ TEST_CASE("Independent child process reads back per-run setting persisted by a s
     const DWORD rc2 = runChild(L"--verify-setting \"" + exeDir.wstring() + L"\" PerRunToken " + perRunToken);
     REQUIRE(rc2 == 0);
 
+    // With the INI still present, verifying a different expected value MUST fail cleanly (exit 12).
+    const DWORD rcWrong = runChild(L"--verify-setting \"" + exeDir.wstring() + L"\" PerRunToken " + perRunToken + L"_wrong");
+    REQUIRE(rcWrong == 12);
+
     // Deleting the .ini file causes the independent reader process to fail (exit 12).
     std::filesystem::remove(iniFile);
     const DWORD rc3 = runChild(L"--verify-setting \"" + exeDir.wstring() + L"\" PerRunToken " + perRunToken);

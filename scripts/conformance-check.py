@@ -2243,8 +2243,9 @@ def _run_c03_child(argv: list[str], cwd: Path, timeout_sec: float = 15.0) -> tup
             k32.TerminateJobObject(job, 1)
             k32.WaitForSingleObject(pi.hProcess, 5000)
             return -1, f"timed out after {timeout_sec}s"
-        exit_code = _ct.c_uint32(0)
-        k32.GetExitCodeProcess(pi.hProcess, _ct.byref(exit_code))
+        exit_code = _ct.c_uint32(0xFFFFFFFF)
+        if not k32.GetExitCodeProcess(pi.hProcess, _ct.byref(exit_code)):
+            return -1, "GetExitCodeProcess failed"
         return int(exit_code.value), ""
     finally:
         k32.TerminateJobObject(job, 1)
@@ -2291,7 +2292,19 @@ def eval_settings_readback(root: Path, tool: str, spec: dict, result: dict) -> t
         if rc2 != 0:
             return ("FAIL", f"C03 fresh reader process failed to recover persisted nonce (exit {rc2}): {out2.strip()[:200]}")
 
-        # Negative proof: deleting <Tool>.ini must cause a fresh reader process to exit with
+        # Negative proof 1 (file present, wrong expected value): proves the reader compares
+        # the actual persisted value rather than merely checking that <Tool>.ini opens.
+        wrong_nonce = f"{nonce}_mismatch"
+        rc_wrong, out_wrong = _run_c03_child(
+            [str(exe_path), "--verify-setting", str(tmp_run), "C03Probe", wrong_nonce], tmp_run
+        )
+        if rc_wrong != 12:
+            return (
+                "FAIL",
+                f"C03 wrong-value probe expected clean refusal exit 12 with {tool}.ini present, got exit {rc_wrong}: {out_wrong.strip()[:200]}",
+            )
+
+        # Negative proof 2: deleting <Tool>.ini must cause a fresh reader process to exit with
         # the designated clean-refusal status (12), never exit 0, crash, or timeout (-1).
         ini_file.unlink()
         rc3, out3 = _run_c03_child([str(exe_path), "--verify-setting", str(tmp_run), "C03Probe", nonce], tmp_run)
@@ -4060,6 +4073,69 @@ def self_test() -> int:
         )
         v_cr, d_cr = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(crash_missing_exe)}, {})
         assert v_cr == "FAIL" and "expected clean refusal exit 12" in d_cr and "got exit 99" in d_cr, (v_cr, d_cr)
+
+        # 5b. Fake consumer that checks only file existence without comparing the persisted value -> FAIL.
+        exists_only_exe = _compile_probe(
+            "c03_exists_only",
+            '#include <filesystem>\n#include <fstream>\n#include <string>\n'
+            'int main(int argc, char** argv) {\n'
+            '  if (argc < 5) return 2;\n'
+            '  std::string mode = argv[1], dir = argv[2], key = argv[3], val = argv[4];\n'
+            '  auto p = std::filesystem::path(dir) / "SampleTool.ini";\n'
+            '  if (mode == "--write-setting") {\n'
+            '    std::ofstream out(p, std::ios::binary | std::ios::trunc);\n'
+            '    out << "[SampleTool]\\r\\n" << key << "=" << val << "\\r\\n";\n'
+            '    return 0;\n'
+            '  }\n'
+            '  if (mode == "--verify-setting") {\n'
+            '    std::ifstream in(p, std::ios::binary);\n'
+            '    return in.good() ? 0 : 12;\n'
+            '  }\n'
+            '  return 4;\n'
+            '}\n',
+        )
+        v_eo, d_eo = eval_settings_readback(tmp, "SampleTool", {"source_dir": "extensions/SampleTool", "exe": str(exists_only_exe)}, typed_ok_res)
+        assert v_eo == "FAIL" and "wrong-value probe expected clean refusal exit 12" in d_eo, (v_eo, d_eo)
+
+        # 5c. Harness regression: _run_c03_child kills an immediately spawned surviving descendant
+        # via its checked Win32 Job Object and captures zero output bytes/files.
+        if sys.platform == "win32":
+            import ctypes as _ct
+
+            desc_exe = _compile_probe(
+                "c03_descendant_probe",
+                '#include <windows.h>\n#include <cstdio>\n#include <fstream>\n#include <string>\n'
+                'int main(int argc, char** argv) {\n'
+                '  if (argc >= 2 && std::string(argv[1]) == "--sleep") { Sleep(30000); return 0; }\n'
+                '  if (argc < 2) return 2;\n'
+                '  std::string cmd = std::string("\\"") + argv[0] + "\\" --sleep";\n'
+                '  STARTUPINFOA si{}; si.cb = sizeof(si); PROCESS_INFORMATION pi{};\n'
+                '  if (!CreateProcessA(argv[0], cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) return 3;\n'
+                '  std::ofstream pf(argv[1], std::ios::trunc); pf << pi.dwProcessId; pf.close();\n'
+                '  for (int i = 0; i < 64; ++i) std::fprintf(stderr, "noise-line-%d\\n", i);\n'
+                '  CloseHandle(pi.hThread); CloseHandle(pi.hProcess);\n'
+                '  return 0;\n'
+                '}\n',
+            )
+            harness_dir = tmp / "c03_harness_check"
+            harness_dir.mkdir(parents=True, exist_ok=True)
+            pid_file = harness_dir / "child.pid"
+            h_rc, h_out = _run_c03_child([str(desc_exe), str(pid_file)], harness_dir, timeout_sec=10.0)
+            assert h_rc == 0 and h_out == "", (h_rc, h_out)
+            assert list(harness_dir.glob("*.log")) == []
+            child_pid = int(pid_file.read_text(encoding="utf-8").strip())
+            k32 = _ct.windll.kernel32
+            k32.OpenProcess.argtypes = [_ct.c_uint32, _ct.c_int, _ct.c_uint32]
+            k32.OpenProcess.restype = _ct.c_void_p
+            k32.WaitForSingleObject.argtypes = [_ct.c_void_p, _ct.c_uint32]
+            k32.WaitForSingleObject.restype = _ct.c_uint32
+            k32.CloseHandle.argtypes = [_ct.c_void_p]
+            k32.CloseHandle.restype = _ct.c_int
+            hp = k32.OpenProcess(0x00100000, 0, child_pid)  # SYNCHRONIZE
+            if hp:
+                w = k32.WaitForSingleObject(hp, 2000)
+                k32.CloseHandle(hp)
+                assert w == 0, f"descendant pid {child_pid} survived _run_c03_child job teardown (wait={w})"
 
         # 6. Typed setting mismatch (int 1 vs bool True) MUST FAIL even when the string nonce survives.
         typed_bad_res = {
