@@ -116,7 +116,7 @@ std::wstring GenerateSessionId() {
 HANDLE DefaultOpenForAppend(const std::filesystem::path& path, DWORD& winErr) {
     winErr = ERROR_SUCCESS;
     HANDLE h = CreateFileW(
-        path.c_str(), FILE_APPEND_DATA | FILE_WRITE_DATA | SYNCHRONIZE,
+        path.c_str(), FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
         FILE_ATTRIBUTE_NORMAL, nullptr);
     if (h == INVALID_HANDLE_VALUE) {
@@ -338,7 +338,7 @@ bool Logger::EnsureOpenLocked() {
     return true;
 }
 
-bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents, bool emitSessionHeader) {
+bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents) {
     CloseLocked();
     const std::filesystem::path rotatedPath = m_resolution.logDir / (m_descriptor.shortName + L".1.log");
     std::error_code ec;
@@ -352,6 +352,7 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents, bool emitSessio
         }
     }
     m_entries.clear();
+    m_sessionHeaderCommitted = false;
     if (!EnsureOpenLocked()) {
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
         return false;
@@ -361,50 +362,14 @@ bool Logger::ForceRotateLocked(std::vector<LogEvent>& outEvents, bool emitSessio
     rotEv.path = m_resolution.activeLogPath;
     rotEv.detail = rotatedPath.wstring();
     outEvents.push_back(std::move(rotEv));
-
-    // Re-emit the session header (with localized level prefixes) into the fresh active file
-    // so C05 prefix resolution survives rotation that drops the original startup file, unless
-    // the caller is itself writing a SESSION_START line.
-    if (emitSessionHeader) {
-        const SYSTEMTIME st = NowLocalTimeLocked();
-        const std::wstring headerText = FormatLogLine(st, LogLevel::Information, SessionStartMessage(), {});
-        const std::string headerPayload = WideToUtf8(headerText) + "\r\n";
-        DWORD hdrErr = ERROR_SUCCESS;
-        const bool hdrWrote = m_ioHooks.writeBytes ? m_ioHooks.writeBytes(m_handle, headerPayload, hdrErr)
-                                                   : DefaultWriteBytes(m_handle, headerPayload, hdrErr);
-        if (!hdrWrote) {
-            CloseLocked();
-            RecordWriteFailureLocked(hdrErr, outEvents);
-            return false;
-        }
-        DWORD hdrFlushErr = ERROR_SUCCESS;
-        const bool hdrFlushed = m_ioHooks.flushHandle ? m_ioHooks.flushHandle(m_handle, hdrFlushErr)
-                                                      : DefaultFlushHandle(m_handle, hdrFlushErr);
-        if (!hdrFlushed) {
-            RollbackUnflushedWriteLocked(0);
-            CloseLocked();
-            RecordWriteFailureLocked(hdrFlushErr, outEvents);
-            return false;
-        }
-        LogEntry entry{LogLevel::Information, FormatTimestamp(st), headerText};
-        m_entries.push_back(entry);
-        LogEvent lineEv{};
-        lineEv.kind = LogEventKind::LineCommitted;
-        lineEv.entry = std::move(entry);
-        lineEv.path = m_resolution.activeLogPath;
-        outEvents.push_back(std::move(lineEv));
-    }
     return true;
 }
 
-bool Logger::RotateIfNeededLocked(
-    size_t incomingBytes,
-    std::vector<LogEvent>& outEvents,
-    bool emitSessionHeader) {
+bool Logger::RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& outEvents) {
     if (m_maxStorageBytes == 0) return true;
     const uint64_t currentSize = QueryActiveFileSizeLocked();
     if (currentSize > 0 && currentSize + incomingBytes > m_maxStorageBytes) {
-        return ForceRotateLocked(outEvents, emitSessionHeader);
+        return ForceRotateLocked(outEvents);
     }
     return true;
 }
@@ -467,7 +432,15 @@ bool Logger::WriteSingleLineLocked(
     LogLevel level,
     std::wstring_view message,
     bool countErrorLevel,
-    std::vector<LogEvent>& outEvents) {
+    std::vector<LogEvent>& outEvents,
+    bool requireSessionHeader) {
+    const bool isSessionStart = message.starts_with(L"SESSION_START=\"");
+    if (requireSessionHeader && !m_sessionHeaderCommitted && !isSessionStart) {
+        if (!WriteSingleLineLocked(LogLevel::Information, SessionStartMessage(), false, outEvents, false)) {
+            return false;
+        }
+    }
+
     const SYSTEMTIME st = NowLocalTimeLocked();
     const std::wstring formatted = FormatLogLine(st, level, message, m_prefixLookup);
     const std::string payload = WideToUtf8(formatted) + "\r\n";
@@ -476,9 +449,15 @@ bool Logger::WriteSingleLineLocked(
         RecordWriteFailureLocked(m_lastWriteError, outEvents);
         return false;
     }
-    const bool isSessionStart = message.starts_with(L"SESSION_START=\"");
-    if (!RotateIfNeededLocked(payload.size(), outEvents, !isSessionStart)) {
+    if (!RotateIfNeededLocked(payload.size(), outEvents)) {
         return false;
+    }
+    if (requireSessionHeader && !m_sessionHeaderCommitted && !isSessionStart) {
+        // Rotation above opened a fresh active file and reset m_sessionHeaderCommitted; commit the
+        // session header first so the new active file always carries its localized prefix map.
+        if (!WriteSingleLineLocked(LogLevel::Information, SessionStartMessage(), false, outEvents, false)) {
+            return false;
+        }
     }
 
     const uint64_t preWriteSize = QueryActiveFileSizeLocked();
@@ -503,6 +482,9 @@ bool Logger::WriteSingleLineLocked(
         return false;
     }
 
+    if (isSessionStart) {
+        m_sessionHeaderCommitted = true;
+    }
     if (m_writeFailed) {
         ReconcileEntriesFromDiskLocked(preWriteSize);
     }
@@ -731,7 +713,7 @@ bool Logger::LogAction(
         std::lock_guard<std::mutex> lock(m_mutex);
         if (!m_enabled) return true;
         std::vector<LogEvent> events;
-        ok = WriteSingleLineLocked(level, msg, true, events);
+        ok = WriteSingleLineLocked(level, msg, true, events, true);
         QueueEventsLocked(std::move(events));
     }
     DrainNotifications();
@@ -868,6 +850,7 @@ ClearLogResult Logger::ClearLog() {
             }
             if (activeFileDeleted) {
                 m_entries.clear();
+                m_sessionHeaderCommitted = false;
             }
         }
 
@@ -882,10 +865,6 @@ ClearLogResult Logger::ClearLog() {
             if (EnsureOpenLocked()) {
                 res.reopenedAfterClear = WriteSingleLineLocked(
                     LogLevel::Information, L"Log cleared.", false, events);
-                if (res.reopenedAfterClear) {
-                    res.reopenedAfterClear = WriteSingleLineLocked(
-                        LogLevel::Information, SessionStartMessage(), false, events);
-                }
             } else {
                 res.reopenedAfterClear = false;
                 RecordWriteFailureLocked(m_lastWriteError, events);

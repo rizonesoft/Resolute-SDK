@@ -175,16 +175,14 @@ public:
 private:
     bool EnsureOpenLocked();
     void CloseLocked();
-    bool RotateIfNeededLocked(
-        size_t incomingBytes,
-        std::vector<LogEvent>& outEvents,
-        bool emitSessionHeader = true);
-    bool ForceRotateLocked(std::vector<LogEvent>& outEvents, bool emitSessionHeader = true);
+    bool RotateIfNeededLocked(size_t incomingBytes, std::vector<LogEvent>& outEvents);
+    bool ForceRotateLocked(std::vector<LogEvent>& outEvents);
     bool WriteSingleLineLocked(
         LogLevel level,
         std::wstring_view message,
         bool countErrorLevel,
-        std::vector<LogEvent>& outEvents);
+        std::vector<LogEvent>& outEvents,
+        bool requireSessionHeader = false);
     bool IsOwnedLogFileName(std::wstring_view filename) const;
     void QueueEventsLocked(std::vector<LogEvent>&& events);
     void DrainNotifications();
@@ -205,6 +203,7 @@ private:
     HANDLE m_handle = INVALID_HANDLE_VALUE;
     bool m_initialized = false;
     bool m_enabled = true;
+    bool m_sessionHeaderCommitted = false;
     uint64_t m_maxStorageBytes = kDefaultMaxStorageBytes;
     bool m_writeFailed = false;
     DWORD m_lastWriteError = ERROR_SUCCESS;

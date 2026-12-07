@@ -307,18 +307,20 @@ TEST_CASE("Framework logging: LogAction and child-process TerminateProcess prove
     REQUIRE_FALSE(rotTexts.empty());
     REQUIRE(rotTexts.front().find(L"SESSION_START=\"sess-loc\"") != std::wstring::npos);
 
-    // Rotation header flush failure must fail the write and emit RecordingStopped.
+    // Clear -> header flush failure -> TryAgain() -> LogAction recovery MUST emit SESSION_START
+    // before the recovered localized action so C05 always resolves the localized prefix.
     ScopedTempDir failRotTmp;
     rui::fw::SettingsResolution failRotRes;
     failRotRes.ok = true;
     failRotRes.mode = rui::fw::SettingsMode::Portable;
     failRotRes.dataDir = failRotTmp.Path();
-    int flushCount = 0;
+    bool failNextFlush = false;
     rui::fw::LogIoHooks failRotHooks;
     failRotHooks.nowLocalTime = []() { return FixedTime(2); };
+    failRotHooks.sessionIdOverride = L"sess-recover";
     failRotHooks.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
-        ++flushCount;
-        if (flushCount == 2) {
+        if (failNextFlush) {
+            failNextFlush = false;
             err = ERROR_DISK_FULL;
             return false;
         }
@@ -328,14 +330,26 @@ TEST_CASE("Framework logging: LogAction and child-process TerminateProcess prove
         }
         return true;
     };
-    rui::fw::Logger failRotLogger(MakeTool(), failRotRes, std::move(failRotHooks));
+    auto okPack = [](rui::fw::LogLevel lvl) -> std::wstring {
+        return (lvl == rui::fw::LogLevel::Success) ? L"OK" : L"";
+    };
+    rui::fw::Logger failRotLogger(MakeTool(), failRotRes, std::move(failRotHooks), std::move(okPack));
     REQUIRE(failRotLogger.Open());
-    REQUIRE(failRotLogger.Write(rui::fw::LogLevel::Information, L"seed line to trigger rotation"));
-    failRotLogger.Reconfigure(true, 10);
-    // Reconfigure's ForceRotateLocked triggers flush #2 (header flush) -> must enter write-failed state.
+    REQUIRE(failRotLogger.Write(rui::fw::LogLevel::Information, L"seed"));
+    REQUIRE(failRotLogger.ClearLog().status == rui::fw::ClearLogStatus::Cleared);
+    failNextFlush = true;
+    REQUIRE_FALSE(failRotLogger.LogAction(L"op1", L"T", rui::fw::LogLevel::Success));
     REQUIRE(failRotLogger.IsWriteFailed());
     REQUIRE(failRotLogger.LastWriteError() == ERROR_DISK_FULL);
+    REQUIRE(failRotLogger.TryAgain());
+    REQUIRE_FALSE(failRotLogger.IsWriteFailed());
+    REQUIRE(failRotLogger.LogAction(L"op2", L"T", rui::fw::LogLevel::Success));
     failRotLogger.Close();
+    const auto recLines = ReadLines(failRotTmp.Path() / L"Logs" / L"SampleTool.log");
+    REQUIRE(recLines.size() == 3);
+    REQUIRE(recLines[0].find("Log cleared.") != std::string::npos);
+    REQUIRE(recLines[1].find("SESSION_START=\"sess-recover\" tool=SampleTool P_SUCCESS=\"OK\"") != std::string::npos);
+    REQUIRE(recLines[2] == "2026-12-07 09:15:02 : OK ACTION=\"op2\" TARGET=\"T\" SESSION=\"sess-recover\" LEVEL=\"Success\"");
 }
 
 TEST_CASE("Framework logging: s2 settings live toggle, rotation, and restart read-back", "[framework]") {
@@ -457,9 +471,8 @@ TEST_CASE("Framework logging: ClearLog removes only own files, handles locked fi
     REQUIRE(fs::exists(unrelatedPath));
     REQUIRE_FALSE(fs::exists(rotatedPath));
     const auto reopenedLines = ReadLines(logger.ActiveLogPath());
-    REQUIRE(reopenedLines.size() == 2);
+    REQUIRE(reopenedLines.size() == 1);
     REQUIRE(reopenedLines[0].find("Log cleared.") != std::string::npos);
-    REQUIRE(reopenedLines[1].find("SESSION_START=\"") != std::string::npos);
 
     // Clear while disabled -> deletes file, does not recreate, second clear reports NothingToClear.
     logger.Reconfigure(false, rui::fw::Logger::kDefaultMaxStorageBytes);
