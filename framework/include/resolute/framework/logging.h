@@ -158,10 +158,13 @@ public:
     // or the next Write() so startup audit lines are neither lost nor duplicated.
     bool QueueStartupEntries(std::vector<std::wstring> entries);
 
-    // Operation-scoped error tracking and closing record helper.
-    void BeginOperation();
-    bool FinishOperation(std::wstring_view summary);
-    [[nodiscard]] size_t OperationErrorCount() const;
+    // Operation-scoped error tracking and closing record helper. Each BeginOperation() returns an
+    // independent operation ID so overlapping operations never reset each other's error counts,
+    // and FinishOperation() retains the count on write failure so retries close at the true level.
+    [[nodiscard]] uint64_t BeginOperation();
+    bool WriteForOperation(uint64_t operationId, LogLevel level, std::wstring_view message);
+    bool FinishOperation(uint64_t operationId, std::wstring_view summary);
+    [[nodiscard]] size_t OperationErrorCount(uint64_t operationId) const;
 
     // Attempts to recover from a write-failed state (log surface "Try again").
     [[nodiscard]] bool TryAgain();
@@ -195,7 +198,8 @@ private:
         std::wstring_view message,
         bool countErrorLevel,
         std::vector<LogEvent>& outEvents,
-        bool requireSessionHeader = false);
+        bool requireSessionHeader = false,
+        uint64_t operationId = 0);
     bool IsOwnedLogFileName(std::wstring_view filename) const;
     void QueueEventsLocked(std::vector<LogEvent>&& events);
     void DrainNotifications();
@@ -236,7 +240,8 @@ private:
     DWORD m_lastWriteError = ERROR_SUCCESS;
     std::wstring m_lastWriteErrorReason;
     size_t m_errorCount = 0;
-    size_t m_operationErrorCount = 0;
+    uint64_t m_nextOperationId = 1;
+    std::vector<std::pair<uint64_t, size_t>> m_operationErrors;
     std::deque<std::wstring> m_pendingStartupEntries;
     std::vector<LogEntry> m_entries;
     std::deque<LogEvent> m_pendingEvents;

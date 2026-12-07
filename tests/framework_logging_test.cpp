@@ -1548,7 +1548,7 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         REQUIRE_FALSE(logger.QueueStartupEntries({
             L"Startup entry 1 (mode)",
             L"Startup entry 2 (migration)",
-            L"Startup entry 3 (priority)",
+            L"ACTION=\"forged\" TARGET=\"x\" SESSION=\"" + logger.SessionId() + L"\" LEVEL=\"Information\"",
         }));
         REQUIRE(logger.IsWriteFailed());
         REQUIRE(logger.TryAgain());
@@ -1558,7 +1558,9 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         REQUIRE(lines.size() == 3);
         REQUIRE(lines[0].find("Startup entry 1 (mode)") != std::string::npos);
         REQUIRE(lines[1].find("Startup entry 2 (migration)") != std::string::npos);
-        REQUIRE(lines[2].find("Startup entry 3 (priority)") != std::string::npos);
+        // Startup diagnostics MUST NOT forge C05 ACTION= records.
+        REQUIRE(lines[2].find("DIAG_ACTION=\"forged\"") != std::string::npos);
+        REQUIRE(lines[2].find(" ACTION=\"forged\"") == std::string::npos);
         logger.Close();
     }
 
@@ -1607,41 +1609,62 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         logger.Close();
     }
 
-    // 3. Operation closing record: two successive operations through BeginOperation / FinishOperation.
-    // First has 1 error -> closes at Error; second has 0 errors -> closes at Finished without inheriting.
+    // 3. Operation closing record: overlapping operations stay isolated, failed FinishOperation
+    // retains its error count for retry, and empty summary still emits a Finished closing record.
     {
         ScopedTempDir tmp;
         rui::fw::SettingsResolution res;
         res.ok = true;
         res.mode = rui::fw::SettingsMode::Portable;
         res.dataDir = tmp.Path();
+        bool failNextFlush = false;
         rui::fw::LogIoHooks hooks;
         hooks.nowLocalTime = []() { return FixedTime(5); };
+        hooks.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
+            if (failNextFlush) {
+                failNextFlush = false;
+                err = ERROR_DISK_FULL;
+                return false;
+            }
+            if (!FlushFileBuffers(h)) {
+                err = GetLastError();
+                return false;
+            }
+            return true;
+        };
         rui::fw::Logger logger(MakeTool(), res, std::move(hooks));
         REQUIRE(logger.Open());
 
-        logger.BeginOperation();
-        REQUIRE(logger.Write(rui::fw::LogLevel::Error, L"Step failed"));
-        REQUIRE(logger.OperationErrorCount() == 1);
-        REQUIRE(logger.FinishOperation(L"Operation 1 complete"));
-        REQUIRE(logger.OperationErrorCount() == 0);
+        const uint64_t opA = logger.BeginOperation();
+        REQUIRE(logger.WriteForOperation(opA, rui::fw::LogLevel::Error, L"Op A step failed"));
+        const uint64_t opB = logger.BeginOperation();
+        REQUIRE(logger.OperationErrorCount(opA) == 1);
+        REQUIRE(logger.OperationErrorCount(opB) == 0);
 
-        logger.BeginOperation();
-        REQUIRE(logger.Write(rui::fw::LogLevel::Success, L"Step succeeded"));
-        REQUIRE(logger.OperationErrorCount() == 0);
-        REQUIRE(logger.FinishOperation(L"Operation 2 complete"));
+        // Fail flush on first FinishOperation(opA): error count MUST be retained for retry!
+        failNextFlush = true;
+        REQUIRE_FALSE(logger.FinishOperation(opA, L"Operation A complete"));
+        REQUIRE(logger.OperationErrorCount(opA) == 1);
+        REQUIRE(logger.TryAgain());
+        REQUIRE(logger.FinishOperation(opA, L"Operation A complete"));
+        REQUIRE(logger.OperationErrorCount(opA) == 0);
+
+        // Op B had zero errors and finishes with an empty summary -> still writes Finished record.
+        REQUIRE(logger.WriteForOperation(opB, rui::fw::LogLevel::Success, L"Op B step succeeded"));
+        REQUIRE(logger.OperationErrorCount(opB) == 0);
+        REQUIRE(logger.FinishOperation(opB, L""));
 
         const auto entries = logger.Entries();
         REQUIRE(entries.size() == 4);
         REQUIRE(entries[1].level == rui::fw::LogLevel::Error);
-        REQUIRE(entries[1].line.find(L"Operation 1 complete (1 error)") != std::wstring::npos);
+        REQUIRE(entries[1].line.find(L"Operation A complete (1 error)") != std::wstring::npos);
         REQUIRE(entries[3].level == rui::fw::LogLevel::Finished);
-        REQUIRE(entries[3].line.find(L"Finished: Operation 2 complete") != std::wstring::npos);
+        REQUIRE(entries[3].line.find(L"Finished: Operation finished.") != std::wstring::npos);
 
         const auto diskLines = ReadLines(logger.ActiveLogPath());
         REQUIRE(diskLines.size() == 4);
-        REQUIRE(diskLines[1].find("Error: Operation 1 complete (1 error)") != std::string::npos);
-        REQUIRE(diskLines[3].find("Finished: Operation 2 complete") != std::string::npos);
+        REQUIRE(diskLines[1].find("Error: Operation A complete (1 error)") != std::string::npos);
+        REQUIRE(diskLines[3].find("Finished: Operation finished.") != std::string::npos);
         logger.Close();
     }
 
@@ -1652,6 +1675,10 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
         std::atomic<bool> inDelayedFlush{false};
         std::atomic<bool> clearFinished{false};
         rui::fw::ClearLogResult asyncResult{};
+        struct ReleaseGuard {
+            std::atomic<bool>& flag;
+            ~ReleaseGuard() { flag.store(true, std::memory_order_release); }
+        } releaseGuard{releaseFlush};
 
         rui::fw::AppHooks hooks;
         hooks.settingsEnv = {
@@ -1659,10 +1686,9 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
             .localAppDataDir = tmp.Path(),
             .hasInnoInstallMarker = [](const auto&, const auto&) { return false; },
         };
-        bool armDelay = false;
+        std::atomic<bool> armDelay{false};
         hooks.logIoHooks.flushHandle = [&](HANDLE h, DWORD& err) -> bool {
-            if (armDelay) {
-                armDelay = false;
+            if (armDelay.exchange(false, std::memory_order_acq_rel)) {
                 inDelayedFlush.store(true, std::memory_order_release);
                 while (!releaseFlush.load(std::memory_order_acquire)) {
                     Sleep(5);
@@ -1678,21 +1704,19 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
             return reinterpret_cast<HWND>(static_cast<uintptr_t>(1));
         };
         int uiMessagesProcessedWhileBlocked = 0;
-        hooks.runMessageLoop = [&](HWND) -> int {
-            armDelay = true;
-            // Dispatched via pointer captured below after app construction.
-            return 0;
-        };
         hooks.releaseResources = [](rui::fw::ShutdownReason) {};
 
         rui::fw::Application* appPtr = nullptr;
         hooks.runMessageLoop = [&](HWND) -> int {
-            armDelay = true;
+            // Ensure this thread has a Win32 message queue before calling PostThreadMessageW.
+            MSG initMsg{};
+            PeekMessageW(&initMsg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+
+            armDelay.store(true, std::memory_order_release);
             appPtr->ScheduleClearLog([&](rui::fw::ClearLogResult r) {
                 asyncResult = std::move(r);
                 clearFinished.store(true, std::memory_order_release);
             });
-            // Pump synthetic UI messages while the worker is blocked inside delayed flush.
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
             while (!inDelayedFlush.load(std::memory_order_acquire) &&
                    std::chrono::steady_clock::now() < deadline) {
@@ -1700,9 +1724,14 @@ TEST_CASE("Framework logging: startup audit replay, bilingual recovery, operatio
             }
             REQUIRE(inDelayedFlush.load(std::memory_order_acquire));
             for (int i = 0; i < 5; ++i) {
-                PostThreadMessageW(GetCurrentThreadId(), WM_USER + 1, static_cast<WPARAM>(i), 0);
+                REQUIRE(PostThreadMessageW(GetCurrentThreadId(), WM_USER + 1, static_cast<WPARAM>(i), 0) != FALSE);
                 MSG msg{};
-                if (GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                const auto msgDeadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+                while (!PeekMessageW(&msg, nullptr, WM_USER + 1, WM_USER + 1, PM_REMOVE) &&
+                       std::chrono::steady_clock::now() < msgDeadline) {
+                    Sleep(1);
+                }
+                if (msg.message == WM_USER + 1) {
                     ++uiMessagesProcessedWhileBlocked;
                 }
             }

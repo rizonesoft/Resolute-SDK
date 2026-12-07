@@ -925,7 +925,8 @@ bool Logger::WriteSingleLineLocked(
     std::wstring_view message,
     bool countErrorLevel,
     std::vector<LogEvent>& outEvents,
-    bool requireSessionHeader) {
+    bool requireSessionHeader,
+    uint64_t operationId) {
     FileLockGuard fileLock(*this);
     if (!fileLock.Acquired()) {
         RecordWriteFailureLocked(fileLock.Error(), outEvents);
@@ -1035,7 +1036,19 @@ bool Logger::WriteSingleLineLocked(
 
     if (countErrorLevel && level == LogLevel::Error) {
         ++m_errorCount;
-        ++m_operationErrorCount;
+        if (operationId != 0) {
+            for (auto& [id, count] : m_operationErrors) {
+                if (id == operationId) {
+                    ++count;
+                    break;
+                }
+            }
+        } else {
+            for (auto& [id, count] : m_operationErrors) {
+                (void)id;
+                ++count;
+            }
+        }
     }
     LogEntry entry{level, FormatTimestamp(st), formatted};
     m_entries.push_back(entry);
@@ -1223,7 +1236,10 @@ static std::wstring SanitizeDiagnosticActionTokens(std::wstring_view seg) {
 bool Logger::FlushPendingStartupEntriesLocked(std::vector<LogEvent>& outEvents) {
     while (!m_pendingStartupEntries.empty()) {
         const std::wstring nextEntry = m_pendingStartupEntries.front();
-        if (!WriteSingleLineLocked(LogLevel::Information, nextEntry, false, outEvents)) {
+        const std::wstring safeEntry = nextEntry.starts_with(L"SESSION_START=\"")
+                                           ? nextEntry
+                                           : SanitizeDiagnosticActionTokens(nextEntry);
+        if (!WriteSingleLineLocked(LogLevel::Information, safeEntry, false, outEvents)) {
             return false;
         }
         m_pendingStartupEntries.pop_front();
@@ -1252,46 +1268,106 @@ bool Logger::QueueStartupEntries(std::vector<std::wstring> entries) {
     return allOk;
 }
 
-void Logger::BeginOperation() {
+uint64_t Logger::BeginOperation() {
     std::lock_guard<std::mutex> lock(m_mutex);
-    m_operationErrorCount = 0;
+    const uint64_t opId = m_nextOperationId++;
+    m_operationErrors.emplace_back(opId, 0u);
+    return opId;
 }
 
-bool Logger::FinishOperation(std::wstring_view summary) {
-    size_t opErrors = 0;
+bool Logger::WriteForOperation(uint64_t operationId, LogLevel level, std::wstring_view message) {
+    bool allOk = true;
     {
         std::lock_guard<std::mutex> lock(m_mutex);
-        opErrors = m_operationErrorCount;
-        m_operationErrorCount = 0;
-    }
-    if (opErrors > 0) {
-        std::wstring msg(summary);
-        msg.append(L" (");
-        msg.append(std::to_wstring(opErrors));
-        msg.append(opErrors == 1 ? L" error)" : L" errors)");
-        bool ok = false;
-        {
-            std::lock_guard<std::mutex> lock(m_mutex);
-            if (!m_enabled) return true;
-            std::vector<LogEvent> events;
-            if (!FlushPendingStartupEntriesLocked(events)) {
-                QueueEventsLocked(std::move(events));
-                ok = false;
-            } else {
-                // Closing record reflects the operation's error count without double-counting itself.
-                ok = WriteSingleLineLocked(LogLevel::Error, SanitizeDiagnosticActionTokens(msg), false, events);
-                QueueEventsLocked(std::move(events));
+        if (!m_enabled) return true;
+        std::vector<LogEvent> events;
+        if (!FlushPendingStartupEntriesLocked(events)) {
+            QueueEventsLocked(std::move(events));
+            allOk = false;
+        } else {
+            size_t pos = 0;
+            bool wroteAny = false;
+            while (pos <= message.size()) {
+                size_t eol = message.find(L'\n', pos);
+                const bool hasNl = (eol != std::wstring_view::npos);
+                if (!hasNl) eol = message.size();
+                std::wstring_view seg = message.substr(pos, eol - pos);
+                if (!seg.empty() && seg.back() == L'\r') seg.remove_suffix(1);
+                pos = hasNl ? (eol + 1) : (message.size() + 1);
+                if (seg.empty()) continue;
+                wroteAny = true;
+                const std::wstring safeSeg = SanitizeDiagnosticActionTokens(seg);
+                if (!WriteSingleLineLocked(level, safeSeg, true, events, false, operationId)) {
+                    allOk = false;
+                    break;
+                }
             }
+            if (!wroteAny && !message.empty()) {
+                const std::wstring safeMsg = SanitizeDiagnosticActionTokens(message);
+                allOk = WriteSingleLineLocked(level, safeMsg, true, events, false, operationId);
+            }
+            QueueEventsLocked(std::move(events));
         }
-        DrainNotifications();
-        return ok;
     }
-    return Write(LogLevel::Finished, summary);
+    DrainNotifications();
+    return allOk;
 }
 
-size_t Logger::OperationErrorCount() const {
+bool Logger::FinishOperation(uint64_t operationId, std::wstring_view summary) {
+    bool ok = false;
+    {
+        std::lock_guard<std::mutex> lock(m_mutex);
+        size_t opErrors = 0;
+        for (const auto& [id, count] : m_operationErrors) {
+            if (id == operationId) {
+                opErrors = count;
+                break;
+            }
+        }
+        if (!m_enabled) {
+            m_operationErrors.erase(
+                std::remove_if(
+                    m_operationErrors.begin(), m_operationErrors.end(),
+                    [operationId](const auto& pair) { return pair.first == operationId; }),
+                m_operationErrors.end());
+            return true;
+        }
+        const std::wstring_view effectiveSummary = summary.empty() ? L"Operation finished." : summary;
+        std::vector<LogEvent> events;
+        if (!FlushPendingStartupEntriesLocked(events)) {
+            QueueEventsLocked(std::move(events));
+            ok = false;
+        } else if (opErrors > 0) {
+            std::wstring msg(effectiveSummary);
+            msg.append(L" (");
+            msg.append(std::to_wstring(opErrors));
+            msg.append(opErrors == 1 ? L" error)" : L" errors)");
+            ok = WriteSingleLineLocked(LogLevel::Error, SanitizeDiagnosticActionTokens(msg), false, events);
+            QueueEventsLocked(std::move(events));
+        } else {
+            ok = WriteSingleLineLocked(
+                LogLevel::Finished, SanitizeDiagnosticActionTokens(effectiveSummary), false, events);
+            QueueEventsLocked(std::move(events));
+        }
+        // Only discard the operation's error counter once the closing record has durably committed.
+        if (ok) {
+            m_operationErrors.erase(
+                std::remove_if(
+                    m_operationErrors.begin(), m_operationErrors.end(),
+                    [operationId](const auto& pair) { return pair.first == operationId; }),
+                m_operationErrors.end());
+        }
+    }
+    DrainNotifications();
+    return ok;
+}
+
+size_t Logger::OperationErrorCount(uint64_t operationId) const {
     std::lock_guard<std::mutex> lock(m_mutex);
-    return m_operationErrorCount;
+    for (const auto& [id, count] : m_operationErrors) {
+        if (id == operationId) return count;
+    }
+    return 0;
 }
 
 bool Logger::Write(LogLevel level, std::wstring_view message) {
